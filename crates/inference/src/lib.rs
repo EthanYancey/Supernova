@@ -118,8 +118,14 @@ impl ObservedStructureEngine {
                 }
             }
             let occlusion_ratio = (occluded_area / bbox.area()).clamp(0.0, 1.0);
-            let visible_ratio = 1.0 - occlusion_ratio;
-            let visibility = if !raw.visible || visible_ratio <= 0.01 {
+            let visible_ratio = if raw.visible {
+                1.0 - occlusion_ratio
+            } else {
+                0.0
+            };
+            let visibility = if !raw.visible {
+                Visibility::Unknown
+            } else if visible_ratio <= 0.01 {
                 Visibility::FullyOccluded
             } else if visible_ratio < 0.99 {
                 Visibility::PartiallyOccluded
@@ -485,6 +491,20 @@ mod tests {
         assert_eq!(under.visibility, Visibility::PartiallyOccluded);
         assert_eq!(under.occluded_by, vec!["ax:over"]);
         assert_eq!(under.provenance, Provenance::Observed);
+        structure.validate_base_tree().unwrap();
+    }
+
+    #[test]
+    fn invisible_accessibility_node_is_unknown_not_fake_observed_visibility() {
+        let evidence = evidence();
+        let mut invisible = node("hidden", 0.0, 0.0, 100.0, 100.0, 0);
+        invisible.visible = false;
+        let structure = ObservedStructureEngine
+            .build(&evidence, &snapshot(&evidence, vec![invisible]))
+            .unwrap();
+        let node = structure.nodes.get("ax:hidden").unwrap();
+        assert_eq!(node.visibility, Visibility::Unknown);
+        assert_eq!(node.visible_ratio, 0.0);
         structure.validate_base_tree().unwrap();
     }
 

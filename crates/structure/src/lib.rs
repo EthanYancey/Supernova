@@ -197,6 +197,7 @@ impl ObservedStructure {
 
         for (key, node) in &self.nodes {
             if key != &node.target_id
+                || !self.analyzed_frame_ids.contains(&node.frame_id)
                 || node.role.trim().is_empty()
                 || node.mask_ref.trim().is_empty()
                 || node.crop_ref.trim().is_empty()
@@ -249,6 +250,7 @@ impl ObservedStructure {
 
         for (key, unknown) in &self.unknowns {
             if key != &unknown.unknown_id
+                || !self.analyzed_frame_ids.contains(&unknown.frame_id)
                 || unknown.mask_ref.trim().is_empty()
                 || unknown.provenance != Provenance::Unknown
                 || unknown
