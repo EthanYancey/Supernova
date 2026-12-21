@@ -37,8 +37,9 @@
 - `supernova-observation::freeze_and_build` 在冻结后立即抓取无障碍快照并构建结构/资产，最终再次校验 evidence、主帧、无障碍快照和结构输出全部绑定一致。
 - 新增 `structure_bench` 可复现暖引擎基准；Apple M4 上 128 节点/1440x900/含 831 个 PNG 资产的合成输入 P95 为 545.186 ms，记录见 `docs/bench/0004-structure-engine-lower-bound.md`。该结果仅是暖引擎下限，不替代真实任务、冷启动或 Windows 验证。
 - `build_temporal` 可在主帧结构之外记录其他冻结帧的身份 IoU、状态变化、可见性变化及非主帧出现项；不会用后续帧覆盖主帧状态、几何或遮挡结论。
+- 新增 `structure_eval` 数据集评测器，输出 precision/recall、角色/状态/父子/可见性、bbox IoU、来源冒充和空树失败；合成样例工具验证记录见 `docs/bench/0004-evaluation-harness-sample.md`。
 - 2 秒结果中的生成内容会被拒绝；空无障碍结果不会伪装成成功空树，而是产出明确 `unknown` 区域。
-- 当前未完成：复杂透明/遮挡/语义shape mask（当前为确定性对比 mask）；300 项基准与双平台 P95 测量；macOS 真实授权窗口端到端验证；Windows 实机运行验证。
+- 当前未完成：复杂透明/遮挡/语义shape mask（当前为确定性对比 mask）；300 项真实任务数据与双平台 P95 测量；macOS 真实授权窗口端到端验证；Windows 实机运行验证。
 
 ## 风险
 

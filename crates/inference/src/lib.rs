@@ -692,6 +692,7 @@ pub enum InferenceError {
 }
 
 mod assets;
+pub mod evaluation;
 
 #[cfg(test)]
 mod tests {

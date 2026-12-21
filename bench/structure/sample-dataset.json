@@ -1,0 +1,96 @@
+[
+  {
+    "case_id": "overlap-buttons",
+    "platform": "synthetic",
+    "width": 100,
+    "height": 100,
+    "snapshot_nodes": [
+      {
+        "stable_id": "under",
+        "parent_id": null,
+        "role": "button",
+        "label": "Under",
+        "state": "enabled",
+        "pixel_bbox": { "x": 0.0, "y": 0.0, "width": 50.0, "height": 30.0 },
+        "z_index": 0,
+        "visible": true
+      },
+      {
+        "stable_id": "over",
+        "parent_id": null,
+        "role": "button",
+        "label": "Over",
+        "state": "enabled",
+        "pixel_bbox": { "x": 25.0, "y": 0.0, "width": 50.0, "height": 30.0 },
+        "z_index": 1,
+        "visible": true
+      }
+    ],
+    "inaccessible_regions": [],
+    "expected_nodes": [
+      {
+        "stable_id": "under",
+        "role": "button",
+        "state": "enabled",
+        "parent_stable_id": null,
+        "pixel_bbox": { "x": 0.0, "y": 0.0, "width": 50.0, "height": 30.0 },
+        "visibility": "partially_occluded"
+      },
+      {
+        "stable_id": "over",
+        "role": "button",
+        "state": "enabled",
+        "parent_stable_id": null,
+        "pixel_bbox": { "x": 25.0, "y": 0.0, "width": 50.0, "height": 30.0 },
+        "visibility": "visible"
+      }
+    ]
+  },
+  {
+    "case_id": "parent-child",
+    "platform": "synthetic",
+    "width": 100,
+    "height": 100,
+    "snapshot_nodes": [
+      {
+        "stable_id": "root",
+        "parent_id": null,
+        "role": "window",
+        "label": "Root",
+        "state": "enabled",
+        "pixel_bbox": { "x": 0.0, "y": 0.0, "width": 100.0, "height": 100.0 },
+        "z_index": 0,
+        "visible": true
+      },
+      {
+        "stable_id": "child",
+        "parent_id": "root",
+        "role": "text",
+        "label": "Child",
+        "state": "disabled",
+        "pixel_bbox": { "x": 10.0, "y": 10.0, "width": 20.0, "height": 10.0 },
+        "z_index": 1,
+        "visible": true
+      }
+    ],
+    "inaccessible_regions": [],
+    "expected_nodes": [
+      {
+        "stable_id": "root",
+        "role": "window",
+        "state": "enabled",
+        "parent_stable_id": null,
+        "pixel_bbox": { "x": 0.0, "y": 0.0, "width": 100.0, "height": 100.0 },
+        "visibility": "visible"
+      },
+      {
+        "stable_id": "child",
+        "role": "text",
+        "state": "disabled",
+        "parent_stable_id": "root",
+        "pixel_bbox": { "x": 10.0, "y": 10.0, "width": 20.0, "height": 10.0 },
+        "visibility": "visible"
+      }
+    ]
+  }
+]
