@@ -97,6 +97,17 @@ fn validate_bindings(
     {
         return Err(ObservationError::BindingMismatch);
     }
+    if artifacts.structure.nodes.values().any(|node| {
+        !artifacts.assets.contains_key(&node.crop_ref)
+            || !artifacts.assets.contains_key(&node.mask_ref)
+    }) || artifacts
+        .structure
+        .unknowns
+        .values()
+        .any(|unknown| !artifacts.assets.contains_key(&unknown.mask_ref))
+    {
+        return Err(ObservationError::BindingMismatch);
+    }
     Ok(())
 }
 
@@ -122,7 +133,7 @@ pub enum ObservationError {
 mod tests {
     use super::*;
     use supernova_capture::CapturedFrame;
-    use supernova_evidence::{EvidenceFrame, FrameId};
+    use supernova_evidence::{EvidenceFrame, FrameId, WindowRef};
     use supernova_inference::{
         AccessibilityNode, AccessibilityTarget, CapturedAccessibilitySnapshot, PixelRect,
     };
@@ -174,7 +185,11 @@ mod tests {
             height: 3,
             scale: 1.0,
             display_id: "window-1".into(),
-            source_window: None,
+            source_window: Some(WindowRef {
+                application_id: "Example".into(),
+                window_id: "window-1".into(),
+                title: None,
+            }),
             frame_hash: frame.content_hash().into(),
             asset_ref: "frames/test.rgba".into(),
         };

@@ -2,7 +2,7 @@ use std::ffi::c_void;
 
 use windows::Win32::Foundation::{HWND, RECT, RPC_E_CHANGED_MODE};
 use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomationElement, IUIAutomationTreeWalker, UIA_ButtonControlTypeId,
@@ -20,6 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::IsWindow;
 use crate::{
     AccessibilityNode, AccessibilitySnapshotSource, AccessibilityTarget,
     CapturedAccessibilitySnapshot, InferenceError, MAX_ACCESSIBILITY_NODES, PixelRect,
+    Z_INDEX_UNKNOWN,
 };
 
 const MAX_DEPTH: usize = 12;
@@ -46,6 +47,7 @@ impl AccessibilitySnapshotSource for WindowsAccessibilitySource {
         if initialized.is_err() && initialized != RPC_E_CHANGED_MODE {
             return Err(accessibility_error());
         }
+        let _com = initialized.ok().map(|_| ComInitialization);
         // SAFETY: COM is initialized above and CUIAutomation is registered.
         let automation: windows::Win32::UI::Accessibility::IUIAutomation =
             unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
@@ -108,11 +110,6 @@ impl NodeCollector<'_> {
                 limit: MAX_ACCESSIBILITY_NODES,
             });
         }
-        let rect =
-            unsafe { element.CurrentBoundingRectangle() }.map_err(|_| accessibility_error())?;
-        let Some(bbox) = self.window.local_rect(rect, self.scale_x, self.scale_y) else {
-            return Ok(());
-        };
         let control_type =
             unsafe { element.CurrentControlType() }.map_err(|_| accessibility_error())?;
         let name = unsafe { element.CurrentName() }
@@ -151,18 +148,23 @@ impl NodeCollector<'_> {
         if offscreen {
             states.push("offscreen");
         }
-        self.nodes.push(AccessibilityNode {
-            stable_id: stable_id.clone(),
-            parent_id: parent_id.map(str::to_owned),
-            role: control_type_name(control_type.0).into(),
-            label: (!name.trim().is_empty())
-                .then_some(name)
-                .or_else(|| (!automation_id.trim().is_empty()).then_some(automation_id)),
-            state: Some(states.join(",")),
-            pixel_bbox: bbox,
-            z_index: 0,
-            visible: !offscreen,
-        });
+        let rect =
+            unsafe { element.CurrentBoundingRectangle() }.map_err(|_| accessibility_error())?;
+        let bbox = self.window.local_rect(rect, self.scale_x, self.scale_y);
+        if let Some(pixel_bbox) = bbox {
+            self.nodes.push(AccessibilityNode {
+                stable_id: stable_id.clone(),
+                parent_id: parent_id.map(str::to_owned),
+                role: control_type_name(control_type.0).into(),
+                label: (!name.trim().is_empty())
+                    .then_some(name)
+                    .or_else(|| (!automation_id.trim().is_empty()).then_some(automation_id)),
+                state: Some(states.join(",")),
+                pixel_bbox,
+                z_index: Z_INDEX_UNKNOWN,
+                visible: !offscreen,
+            });
+        }
 
         let mut child_index = 0;
         let mut child = optional_walker(unsafe { self.walker.GetFirstChildElement(element) })?;
@@ -209,7 +211,10 @@ impl WindowRect {
         let scale_x = target_width as f64 / (self.right - self.left) as f64;
         let scale_y = target_height as f64 / (self.bottom - self.top) as f64;
         let relative_delta = (scale_x - scale_y).abs() / scale_x.max(scale_y);
-        (relative_delta <= 0.05).then_some((scale_x, scale_y))
+        let supported_scale = [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0]
+            .iter()
+            .any(|supported| (scale_x - supported).abs() / supported <= 0.03);
+        (relative_delta <= 0.03 && supported_scale).then_some((scale_x, scale_y))
     }
 
     fn local_rect(self, rect: RECT, scale_x: f64, scale_y: f64) -> Option<PixelRect> {
@@ -296,6 +301,16 @@ fn accessibility_error() -> InferenceError {
     InferenceError::AccessibilityUnavailable("Windows UI Automation")
 }
 
+struct ComInitialization;
+
+impl Drop for ComInitialization {
+    fn drop(&mut self) {
+        // SAFETY: This guard is created only after a successful
+        // CoInitializeEx on the same thread and drops exactly once.
+        unsafe { CoUninitialize() };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -330,6 +345,8 @@ mod tests {
             }
         );
         assert!(window.scale(1000, 800).is_some());
+        assert!(window.scale(750, 600).is_some());
+        assert!(window.scale(800, 640).is_none());
         assert!(window.scale(1000, 1000).is_none());
     }
 

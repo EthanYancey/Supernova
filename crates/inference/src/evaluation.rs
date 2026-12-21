@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use supernova_evidence::{EvidenceFrame, EvidenceSnapshot, FrameId};
 use supernova_model::Provenance;
@@ -47,6 +49,46 @@ pub struct EvaluationReport {
     pub min_bbox_iou: f64,
     pub provenance_violations: usize,
     pub empty_success_failures: usize,
+    pub by_platform: BTreeMap<String, PlatformMetrics>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlatformMetrics {
+    pub cases: usize,
+    pub expected_nodes: usize,
+    pub predicted_nodes: usize,
+    pub matched_nodes: usize,
+    pub precision: f64,
+    pub recall: f64,
+    pub role_accuracy: f64,
+    pub state_accuracy: f64,
+    pub parent_accuracy: f64,
+    pub visibility_accuracy: f64,
+    pub mean_bbox_iou: f64,
+    pub min_bbox_iou: f64,
+    pub provenance_violations: usize,
+    pub empty_success_failures: usize,
+}
+
+impl From<&EvaluationReport> for PlatformMetrics {
+    fn from(report: &EvaluationReport) -> Self {
+        Self {
+            cases: report.cases,
+            expected_nodes: report.expected_nodes,
+            predicted_nodes: report.predicted_nodes,
+            matched_nodes: report.matched_nodes,
+            precision: report.precision,
+            recall: report.recall,
+            role_accuracy: report.role_accuracy,
+            state_accuracy: report.state_accuracy,
+            parent_accuracy: report.parent_accuracy,
+            visibility_accuracy: report.visibility_accuracy,
+            mean_bbox_iou: report.mean_bbox_iou,
+            min_bbox_iou: report.min_bbox_iou,
+            provenance_violations: report.provenance_violations,
+            empty_success_failures: report.empty_success_failures,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -65,6 +107,27 @@ struct Totals {
 }
 
 pub fn evaluate_cases(
+    engine: &ObservedStructureEngine,
+    cases: &[EvaluationCase],
+) -> Result<EvaluationReport, EvaluationError> {
+    let mut report = evaluate_cases_flat(engine, cases)?;
+    let platforms: std::collections::BTreeSet<String> =
+        cases.iter().map(|case| case.platform.clone()).collect();
+    for platform in platforms {
+        let subset: Vec<EvaluationCase> = cases
+            .iter()
+            .filter(|case| case.platform == platform)
+            .cloned()
+            .collect();
+        let group = evaluate_cases_flat(engine, &subset)?;
+        report
+            .by_platform
+            .insert(platform, PlatformMetrics::from(&group));
+    }
+    Ok(report)
+}
+
+fn evaluate_cases_flat(
     engine: &ObservedStructureEngine,
     cases: &[EvaluationCase],
 ) -> Result<EvaluationReport, EvaluationError> {
@@ -145,8 +208,16 @@ pub fn evaluate_cases(
         expected_nodes: totals.expected,
         predicted_nodes: totals.predicted,
         matched_nodes: totals.matched,
-        precision: ratio(totals.matched, totals.predicted),
-        recall: ratio(totals.matched, totals.expected),
+        precision: if totals.predicted == 0 {
+            if totals.expected == 0 { 1.0 } else { 0.0 }
+        } else {
+            totals.matched as f64 / totals.predicted as f64
+        },
+        recall: if totals.expected == 0 {
+            1.0
+        } else {
+            totals.matched as f64 / totals.expected as f64
+        },
         role_accuracy: accuracy(totals.role, totals.matched),
         state_accuracy: accuracy(totals.state, totals.matched),
         parent_accuracy: accuracy(totals.parent, totals.matched),
@@ -155,19 +226,12 @@ pub fn evaluate_cases(
         min_bbox_iou: totals.min_iou.unwrap_or(0.0),
         provenance_violations: totals.provenance_violations,
         empty_success_failures: totals.empty_failures,
+        by_platform: BTreeMap::new(),
     })
 }
 
 fn strip_ax(value: &str) -> &str {
     value.strip_prefix("ax:").unwrap_or(value)
-}
-
-fn ratio(numerator: usize, denominator: usize) -> f64 {
-    if denominator == 0 {
-        1.0
-    } else {
-        numerator as f64 / denominator as f64
-    }
 }
 
 fn accuracy(numerator: usize, denominator: usize) -> f64 {
@@ -262,6 +326,7 @@ mod tests {
         assert_eq!(report.mean_bbox_iou, 1.0);
         assert_eq!(report.provenance_violations, 0);
         assert_eq!(report.empty_success_failures, 0);
+        assert_eq!(report.by_platform["synthetic"].matched_nodes, 1);
     }
 
     #[test]

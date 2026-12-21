@@ -28,7 +28,25 @@ cargo run -q -p supernova-inference --example structure_eval -- \
   "mean_bbox_iou": 1.0,
   "min_bbox_iou": 1.0,
   "provenance_violations": 0,
-  "empty_success_failures": 0
+  "empty_success_failures": 0,
+  "by_platform": {
+    "synthetic": {
+      "cases": 2,
+      "expected_nodes": 4,
+      "predicted_nodes": 4,
+      "matched_nodes": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "role_accuracy": 1.0,
+      "state_accuracy": 1.0,
+      "parent_accuracy": 1.0,
+      "visibility_accuracy": 1.0,
+      "mean_bbox_iou": 1.0,
+      "min_bbox_iou": 1.0,
+      "provenance_violations": 0,
+      "empty_success_failures": 0
+    }
+  }
 }
 ```
 

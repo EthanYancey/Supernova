@@ -18,7 +18,12 @@ pub(crate) fn attach_rect_assets(
     let mut assets = BTreeMap::new();
     for node in structure.nodes.values_mut() {
         let rect = pixel_rect(node.bbox, frame)?;
-        let prefix = asset_prefix("node", &node.target_id);
+        let prefix = asset_prefix(
+            structure.evidence_id.as_str(),
+            structure.primary_frame_id.as_str(),
+            "node",
+            &node.target_id,
+        );
         let crop_ref = format!("assets/crops/{prefix}.png");
         let mask_ref = format!("assets/masks/contrast-v1/{prefix}.png");
         assets.insert(crop_ref.clone(), encode_crop(frame, rect)?);
@@ -28,7 +33,12 @@ pub(crate) fn attach_rect_assets(
     }
     for unknown in structure.unknowns.values_mut() {
         let rect = pixel_rect(unknown.bbox, frame)?;
-        let prefix = asset_prefix("unknown", &unknown.unknown_id);
+        let prefix = asset_prefix(
+            structure.evidence_id.as_str(),
+            structure.primary_frame_id.as_str(),
+            "unknown",
+            &unknown.unknown_id,
+        );
         let mask_ref = format!("assets/masks/region-v1/{prefix}.png");
         assets.insert(mask_ref.clone(), encode_mask(rect.width, rect.height)?);
         unknown.mask_ref = mask_ref;
@@ -171,8 +181,12 @@ fn encode_png(
     Ok(output)
 }
 
-fn asset_prefix(kind: &str, id: &str) -> String {
+fn asset_prefix(evidence_id: &str, frame_id: &str, kind: &str, id: &str) -> String {
     let mut hash = Sha256::new();
+    hash.update(evidence_id.as_bytes());
+    hash.update([0]);
+    hash.update(frame_id.as_bytes());
+    hash.update([0]);
     hash.update(kind.as_bytes());
     hash.update([0]);
     hash.update(id.as_bytes());

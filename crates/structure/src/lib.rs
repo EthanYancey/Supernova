@@ -275,7 +275,7 @@ impl ObservedStructure {
                 || node.crop_ref.trim().is_empty()
                 || !(0.0..=1.0).contains(&node.confidence)
                 || !(0.0..=1.0).contains(&node.visible_ratio)
-                || node.z_index < 0
+                || node.z_index < -1
             {
                 return Err(StructureError::InvalidNode(key.clone()));
             }
@@ -373,7 +373,7 @@ impl ObservedStructure {
                     role: Some(node.role.clone()),
                     state: node.state.clone(),
                     parent_id: node.parent_id.clone(),
-                    z_index: Some(node.z_index),
+                    z_index: (node.z_index >= 0).then_some(node.z_index),
                     provenance: node.provenance,
                     notes: Vec::new(),
                     excluded: matches!(
@@ -448,8 +448,62 @@ impl ObservedStructure {
         if primary_nodes.is_empty() && primary_unknowns.is_empty() {
             return Err(StructureError::EmptyPrimaryObservation);
         }
+        let rectangles: Vec<NormalizedRect> = primary_nodes
+            .iter()
+            .map(|node| node.bbox)
+            .chain(primary_unknowns.iter().map(|unknown| unknown.bbox))
+            .collect();
+        let covered = rect_union_area(&rectangles);
+        if covered < 1.0 - 0.001 {
+            return Err(StructureError::IncompleteCoverage { covered });
+        }
         Ok(())
     }
+}
+
+fn rect_union_area(rectangles: &[NormalizedRect]) -> f64 {
+    if rectangles.is_empty() {
+        return 0.0;
+    }
+    let mut x_edges = Vec::with_capacity(rectangles.len() * 2);
+    for rectangle in rectangles {
+        x_edges.push(rectangle.x_min);
+        x_edges.push(rectangle.x_max);
+    }
+    x_edges.sort_by(f64::total_cmp);
+    x_edges.dedup_by(|left, right| (*left - *right).abs() <= f64::EPSILON);
+    let mut area = 0.0;
+    for pair in x_edges.windows(2) {
+        let width = pair[1] - pair[0];
+        if width <= f64::EPSILON {
+            continue;
+        }
+        let midpoint = (pair[0] + pair[1]) / 2.0;
+        let mut intervals: Vec<(f64, f64)> = rectangles
+            .iter()
+            .filter(|rectangle| midpoint >= rectangle.x_min && midpoint <= rectangle.x_max)
+            .map(|rectangle| (rectangle.y_min, rectangle.y_max))
+            .collect();
+        intervals.sort_by(|left, right| left.0.total_cmp(&right.0));
+        if intervals.is_empty() {
+            continue;
+        }
+        let mut start = intervals[0].0;
+        let mut end = intervals[0].1;
+        let mut height = 0.0;
+        for (next_start, next_end) in intervals.into_iter().skip(1) {
+            if next_start <= end {
+                end = end.max(next_end);
+            } else {
+                height += end - start;
+                start = next_start;
+                end = next_end;
+            }
+        }
+        height += end - start;
+        area += width * height;
+    }
+    area
 }
 
 impl UnknownReason {
@@ -497,6 +551,8 @@ pub enum StructureError {
     FrameMismatch(String),
     #[error("primary frame has no observed nodes or explicit unknown regions")]
     EmptyPrimaryObservation,
+    #[error("primary frame coverage is incomplete: {covered:.6}")]
+    IncompleteCoverage { covered: f64 },
     #[error("temporal summary references an unanalyzed frame: {0}")]
     InvalidTemporalFrame(FrameId),
     #[error("temporal node summary is invalid: {0}")]
@@ -573,9 +629,20 @@ mod tests {
         occluded.occluded_by = vec!["parent".into()];
         structure.insert_node(occluded).unwrap();
         structure.nodes.get_mut("parent").unwrap().z_index = 2;
+        structure
+            .insert_unknown(UnknownRegion {
+                unknown_id: "unknown:background".into(),
+                frame_id: frame_id.clone(),
+                bbox: NormalizedRect::full(),
+                mask_ref: "mask://region/background".into(),
+                reason: UnknownReason::NoSemanticSignal,
+                related_target_ids: Vec::new(),
+                provenance: Provenance::Unknown,
+            })
+            .unwrap();
         structure.validate_base_tree().unwrap();
         let tree = structure.into_structure_tree().unwrap();
-        assert_eq!(tree.len(), 2);
+        assert_eq!(tree.len(), 3);
         assert_eq!(
             tree.target("child").unwrap().parent_id.as_deref(),
             Some("parent")
@@ -615,6 +682,12 @@ mod tests {
                 NormalizedRect::new(0.0, 0.0, 0.5, 0.5).unwrap(),
             ))
             .unwrap();
+        let mut incomplete = structure.clone();
+        incomplete.unknowns.clear();
+        assert!(matches!(
+            incomplete.validate_base_tree(),
+            Err(StructureError::IncompleteCoverage { .. })
+        ));
         let mut wire = serde_json::to_value(structure).unwrap();
         wire["engine_version"] = serde_json::json!("");
         assert!(serde_json::from_value::<ObservedStructure>(wire).is_err());

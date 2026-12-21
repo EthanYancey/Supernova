@@ -12,6 +12,7 @@ use thiserror::Error;
 
 pub const MAX_ACCESSIBILITY_NODES: usize = 512;
 pub const ENGINE_VERSION: &str = "accessibility-first/deterministic-v1";
+pub const Z_INDEX_UNKNOWN: i64 = -1;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AccessibilitySnapshot {
@@ -59,7 +60,7 @@ impl CapturedAccessibilitySnapshot {
         let window_matches = frame
             .source_window
             .as_ref()
-            .is_none_or(|window| window.window_id == self.target.window_id);
+            .is_some_and(|window| window.window_id == self.target.window_id);
         if !window_matches {
             return Err(InferenceError::AccessibilityWindowChanged);
         }
@@ -238,6 +239,8 @@ impl ObservedStructureEngine {
             let mut overlaps = Vec::new();
             for (higher, other_bbox) in candidates.iter().skip(index + 1) {
                 if higher.z_index <= raw.z_index
+                    || raw.z_index < 0
+                    || higher.z_index < 0
                     || !bbox.intersects(*other_bbox)
                     || ancestry_related(&raw.stable_id, &higher.stable_id, &parent_by_id)
                 {
@@ -250,12 +253,21 @@ impl ObservedStructureEngine {
             }
             let occluded_area = rect_union_area(&overlaps);
             let occlusion_ratio = (occluded_area / bbox.area()).clamp(0.0, 1.0);
-            let visible_ratio = if raw.visible {
+            let unknown_z_overlap = raw.z_index < 0
+                && candidates
+                    .iter()
+                    .enumerate()
+                    .any(|(other_index, (other, other_bbox))| {
+                        other_index != index
+                            && bbox.intersects(*other_bbox)
+                            && !ancestry_related(&raw.stable_id, &other.stable_id, &parent_by_id)
+                    });
+            let visible_ratio = if raw.visible && !unknown_z_overlap {
                 1.0 - occlusion_ratio
             } else {
                 0.0
             };
-            let visibility = if !raw.visible {
+            let visibility = if !raw.visible || unknown_z_overlap {
                 Visibility::Unknown
             } else if visible_ratio <= 0.01 {
                 Visibility::FullyOccluded
@@ -280,7 +292,7 @@ impl ObservedStructureEngine {
                     target_id: target_id.clone(),
                     frame_id: snapshot.frame_id.clone(),
                     parent_id,
-                    z_index: raw.z_index.max(0),
+                    z_index: raw.z_index,
                     role: non_empty(&raw.role, "unknown_accessibility_node"),
                     label: raw.label.clone().filter(|value| !value.trim().is_empty()),
                     state: raw.state.clone().filter(|value| !value.trim().is_empty()),
@@ -323,7 +335,7 @@ impl ObservedStructureEngine {
                         target_id: region.region_id.clone(),
                         frame_id: snapshot.frame_id.clone(),
                         parent_id: None,
-                        z_index: 0,
+                        z_index: Z_INDEX_UNKNOWN,
                         role: "visual_region".into(),
                         label: None,
                         state: None,
@@ -406,6 +418,9 @@ impl ObservedStructureEngine {
                 .iter()
                 .find(|frame| frame.frame_id == snapshot.frame_id)
                 .ok_or_else(|| InferenceError::UnknownFrame(snapshot.frame_id.clone()))?;
+            if snapshot.captured_at_ms < frame.captured_at_ms {
+                return Err(InferenceError::SnapshotOutsideFrozenWindow);
+            }
             let observed = visibility_for_frame(&snapshot.nodes, frame.width, frame.height);
             for (target_id, node) in &mut structure.nodes {
                 let stable_id = target_id
@@ -684,6 +699,8 @@ fn visibility_for_frame(
         let mut overlaps = Vec::new();
         for (higher, other_bbox) in candidates.iter().skip(index + 1) {
             if higher.z_index <= raw.z_index
+                || raw.z_index < 0
+                || higher.z_index < 0
                 || !bbox.intersects(*other_bbox)
                 || ancestry_related(&raw.stable_id, &higher.stable_id, &parent_by_id)
             {
@@ -694,12 +711,21 @@ fn visibility_for_frame(
             }
         }
         let occluded_area = rect_union_area(&overlaps);
-        let visible_ratio = if raw.visible {
+        let unknown_z_overlap = raw.z_index < 0
+            && candidates
+                .iter()
+                .enumerate()
+                .any(|(other_index, (other, other_bbox))| {
+                    other_index != index
+                        && bbox.intersects(*other_bbox)
+                        && !ancestry_related(&raw.stable_id, &other.stable_id, &parent_by_id)
+                });
+        let visible_ratio = if raw.visible && !unknown_z_overlap {
             (1.0 - occluded_area / bbox.area()).clamp(0.0, 1.0)
         } else {
             0.0
         };
-        let visibility = if !raw.visible {
+        let visibility = if !raw.visible || unknown_z_overlap {
             Visibility::Unknown
         } else if visible_ratio <= 0.01 {
             Visibility::FullyOccluded
@@ -1013,6 +1039,27 @@ mod tests {
     }
 
     #[test]
+    fn missing_z_order_marks_overlaps_unknown_instead_of_visible() {
+        let evidence = evidence();
+        let mut first = node("first", 0.0, 0.0, 50.0, 30.0, -1);
+        first.z_index = Z_INDEX_UNKNOWN;
+        let mut second = node("second", 25.0, 0.0, 50.0, 30.0, -1);
+        second.z_index = Z_INDEX_UNKNOWN;
+        let structure = ObservedStructureEngine
+            .build(&evidence, &snapshot(&evidence, vec![first, second]))
+            .unwrap();
+        assert_eq!(
+            structure.nodes.get("ax:first").unwrap().visibility,
+            Visibility::Unknown
+        );
+        assert_eq!(
+            structure.nodes.get("ax:second").unwrap().visibility,
+            Visibility::Unknown
+        );
+        structure.validate_base_tree().unwrap();
+    }
+
+    #[test]
     fn invisible_accessibility_node_is_unknown_not_fake_observed_visibility() {
         let evidence = evidence();
         let mut invisible = node("hidden", 0.0, 0.0, 100.0, 100.0, 0);
@@ -1057,6 +1104,26 @@ mod tests {
         assert!(matches!(
             result,
             Err(InferenceError::InvalidAccessibilityNode(id)) if id == "broken"
+        ));
+    }
+
+    #[test]
+    fn raw_accessibility_requires_a_source_window_to_bind_to_evidence() {
+        let evidence = evidence();
+        let raw = CapturedAccessibilitySnapshot {
+            target: AccessibilityTarget {
+                window_id: "window-1".into(),
+                width: 1000,
+                height: 500,
+            },
+            captured_at_ms: 10,
+            provider_version: "fixture/v1".into(),
+            nodes: Vec::new(),
+            inaccessible_regions: Vec::new(),
+        };
+        assert!(matches!(
+            raw.bind(&evidence, evidence.primary_frame_id().clone()),
+            Err(InferenceError::AccessibilityWindowChanged)
         ));
     }
 

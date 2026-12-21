@@ -10,6 +10,7 @@ use objc2_core_graphics::{CGWindowListCopyWindowInfo, CGWindowListOption};
 use crate::{
     AccessibilityNode, AccessibilitySnapshotSource, AccessibilityTarget,
     CapturedAccessibilitySnapshot, InferenceError, MAX_ACCESSIBILITY_NODES, PixelRect,
+    Z_INDEX_UNKNOWN,
 };
 
 const MAX_DEPTH: usize = 12;
@@ -135,19 +136,7 @@ impl<'a> NodeCollector<'a> {
         if !self.visited.insert(element as usize) {
             return Ok(());
         }
-        let Some((position, size)) = element_frame(element)? else {
-            return Ok(());
-        };
-        let Some(bbox) = window_relative_bbox(
-            position,
-            size,
-            self.window,
-            self.target_width,
-            self.target_height,
-        ) else {
-            return Ok(());
-        };
-        let role = attribute_string(element, "AXRole")?.unwrap_or_else(|| "unknown".into());
+        let role = normalize_role(&attribute_string(element, "AXRole")?.unwrap_or_default());
         let label = first_attribute_string(
             element,
             &["AXTitle", "AXDescription", "AXValue", "AXIdentifier"],
@@ -170,16 +159,27 @@ impl<'a> NodeCollector<'a> {
             stable_id = format!("{base_id}:{suffix}");
             suffix += 1;
         }
-        self.nodes.push(AccessibilityNode {
-            stable_id: stable_id.clone(),
-            parent_id: parent_id.map(str::to_owned),
-            role,
-            label,
-            state,
-            pixel_bbox: bbox,
-            z_index: 0,
-            visible: !hidden,
+        let bbox = element_frame(element)?.and_then(|(position, size)| {
+            window_relative_bbox(
+                position,
+                size,
+                self.window,
+                self.target_width,
+                self.target_height,
+            )
         });
+        if let Some(pixel_bbox) = bbox {
+            self.nodes.push(AccessibilityNode {
+                stable_id: stable_id.clone(),
+                parent_id: parent_id.map(str::to_owned),
+                role,
+                label,
+                state,
+                pixel_bbox,
+                z_index: Z_INDEX_UNKNOWN,
+                visible: !hidden,
+            });
+        }
         let Some(children) = copy_attribute(element, "AXChildren")? else {
             return Ok(());
         };
@@ -221,6 +221,32 @@ fn accessibility_state(element: *const c_void) -> Result<Option<String>, Inferen
         states.push(if expanded { "expanded" } else { "collapsed" });
     }
     Ok((!states.is_empty()).then(|| states.join(",")))
+}
+
+fn normalize_role(role: &str) -> String {
+    let mapped = match role.trim() {
+        "AXWindow" => "window",
+        "AXButton" => "button",
+        "AXCheckBox" => "checkbox",
+        "AXRadioButton" => "radio_button",
+        "AXTextField" | "AXTextArea" | "AXStaticText" => "text",
+        "AXImage" => "image",
+        "AXGroup" => "group",
+        "AXScrollArea" => "scroll_area",
+        "AXList" => "list",
+        "AXRow" => "list_item",
+        "AXMenuItem" => "menu_item",
+        "AXTabGroup" => "tab_group",
+        "AXRadioGroup" => "radio_group",
+        "AXSlider" => "slider",
+        "AXProgressIndicator" => "progress_bar",
+        "AXLink" => "hyperlink",
+        "AXTable" => "table",
+        "AXOutline" => "tree",
+        "" => "unknown",
+        other => other.strip_prefix("AX").unwrap_or(other),
+    };
+    mapped.to_ascii_lowercase()
 }
 
 fn first_attribute_string(
@@ -324,7 +350,10 @@ fn window_scale(window: WindowBounds, target_width: u32, target_height: u32) -> 
     let scale_x = target_width as f64 / window.width;
     let scale_y = target_height as f64 / window.height;
     let relative_delta = (scale_x - scale_y).abs() / scale_x.max(scale_y);
-    (scale_x.is_finite() && scale_y.is_finite() && relative_delta <= 0.02)
+    let supported_scale = [1.0, 2.0]
+        .iter()
+        .any(|supported| (scale_x - supported).abs() / supported <= 0.02);
+    (scale_x.is_finite() && scale_y.is_finite() && relative_delta <= 0.02 && supported_scale)
         .then_some((scale_x, scale_y))
 }
 
@@ -572,6 +601,19 @@ mod tests {
             )
             .is_none()
         );
+        assert!(
+            window_scale(
+                WindowBounds {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 500.0,
+                    height: 400.0,
+                },
+                250,
+                200,
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -601,5 +643,12 @@ mod tests {
                 height: 100.0
             }
         );
+    }
+
+    #[test]
+    fn normalizes_accessibility_roles_across_platforms() {
+        assert_eq!(normalize_role("AXWindow"), "window");
+        assert_eq!(normalize_role("AXButton"), "button");
+        assert_eq!(normalize_role("AXTextField"), "text");
     }
 }
