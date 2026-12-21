@@ -35,7 +35,7 @@
 - Windows 已实现 `WindowsAccessibilitySource`：通过 UI Automation 原始视图遍历控件，读取 Common Control Type、名称、Automation ID、启用/焦点/离屏状态，并按目标帧比例校验/转换窗口相对布局；已通过 `x86_64-pc-windows-gnu` 交叉编译检查。
 - `build_with_assets` 可基于哈希绑定的主帧 RGBA 生成真实 PNG crop 与 mask；节点使用确定性 `contrast-v1` 前景对比 mask，未知区域使用 `region-v1`，无对比时回退全量 mask；输入像素尺寸或帧哈希不一致时拒绝生成。
 - `supernova-observation::freeze_and_build` 在任何冻结前先抓取未绑定无障碍快照，再冻结像素并绑定 evidence/主帧，拒绝时间在帧之前或冻结之后的快照，最终构建结构/资产并再次校验全部绑定一致。
-- 新增 `structure_bench` 可复现暖引擎基准；Apple M4 上 128 节点/1440x900 合成输入 P95 为 578.933 ms，512 节点上限检查 P95 为 729.239 ms，记录见 `docs/bench/0004-structure-engine-lower-bound.md`。该结果仅是暖引擎下限，不替代真实任务、冷启动或 Windows 验证。
+- 新增 `structure_bench` 可复现暖引擎基准；Apple M4 上 128 节点/1440x900 合成输入 P95 为 543.559 ms，512 节点上限检查 P95 为 673.783 ms，记录见 `docs/bench/0004-structure-engine-lower-bound.md`。该结果仅是暖引擎下限，不替代真实任务、冷启动或 Windows 验证。
 - `build_temporal` 可在主帧结构之外记录其他冻结帧的身份 IoU、状态变化、可见性变化及非主帧出现项；不会用后续帧覆盖主帧状态、几何或遮挡结论。
 - 新增 `structure_eval` 数据集评测器，输出 precision/recall、角色/状态/父子/可见性、bbox IoU、来源冒充和空树失败；合成样例工具验证记录见 `docs/bench/0004-evaluation-harness-sample.md`。
 - `build_with_assets` 增加确定性像素/布局兜底：对 AX 未覆盖且不属于显式未知区的高对比区域生成 `visual_region` 节点；不使用语义猜测，来源为 `observed`，最多 32 个区域，其余空间继续保留 `unknown`。

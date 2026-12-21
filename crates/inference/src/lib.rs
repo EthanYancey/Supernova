@@ -599,23 +599,16 @@ fn add_unknown_residue(
             return Err(InferenceError::InvalidUnknownRegion);
         }
     }
-    const EDGE_SCALE: f64 = 1_000_000.0;
-    let mut x_edges: BTreeSet<u64> = [0, 1_000_000].into_iter().collect();
-    let mut y_edges: BTreeSet<u64> = [0, 1_000_000].into_iter().collect();
+    let mut x_edges = vec![0.0, 1.0];
+    let mut y_edges = vec![0.0, 1.0];
     for bbox in &covered {
-        x_edges.insert((bbox.x_min * EDGE_SCALE).round() as u64);
-        x_edges.insert((bbox.x_max * EDGE_SCALE).round() as u64);
-        y_edges.insert((bbox.y_min * EDGE_SCALE).round() as u64);
-        y_edges.insert((bbox.y_max * EDGE_SCALE).round() as u64);
+        x_edges.extend([bbox.x_min, bbox.x_max]);
+        y_edges.extend([bbox.y_min, bbox.y_max]);
     }
-    let x_edges: Vec<_> = x_edges
-        .into_iter()
-        .map(|edge| edge as f64 / EDGE_SCALE)
-        .collect();
-    let y_edges: Vec<_> = y_edges
-        .into_iter()
-        .map(|edge| edge as f64 / EDGE_SCALE)
-        .collect();
+    x_edges.sort_by(f64::total_cmp);
+    x_edges.dedup_by(|left, right| (*left - *right).abs() <= f64::EPSILON);
+    y_edges.sort_by(f64::total_cmp);
+    y_edges.dedup_by(|left, right| (*left - *right).abs() <= f64::EPSILON);
     for y_pair in y_edges.windows(2) {
         let y_min = y_pair[0];
         let y_max = y_pair[1];

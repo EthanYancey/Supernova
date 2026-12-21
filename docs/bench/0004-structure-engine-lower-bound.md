@@ -31,12 +31,12 @@ cargo run -q -p supernova-inference --example structure_bench -- \
 
 | Metric | Value |
 | --- | ---: |
-| P50 | 567.808 ms |
-| P95 | 578.933 ms |
-| P99 | 591.403 ms |
-| Max | 591.403 ms |
-| Generated assets | 791 |
-| Asset bytes | 95,627 |
+| P50 | 535.830 ms |
+| P95 | 543.559 ms |
+| P99 | 554.693 ms |
+| Max | 554.693 ms |
+| Generated assets | 663 |
+| Asset bytes | 81,154 |
 
 The warm synthetic lower bound is below 2 seconds on this host. Real accessibility trees, real window pixels, cold model/runtime startup, and Windows validation remain required before the SPEC threshold can be claimed.
 
@@ -51,12 +51,12 @@ cargo run -q -p supernova-inference --example structure_bench -- \
 
 | Metric | Value |
 | --- | ---: |
-| P50 | 721.740 ms |
-| P95 | 729.239 ms |
-| P99 | 729.239 ms |
-| Max | 729.239 ms |
-| Generated assets | 3,192 |
-| Asset bytes | 297,074 |
+| P50 | 669.059 ms |
+| P95 | 673.783 ms |
+| P99 | 673.783 ms |
+| Max | 673.783 ms |
+| Generated assets | 2,680 |
+| Asset bytes | 249,792 |
 | Input hash | `c96714de77dbfcd06816680db86fc13a758b088b2d7679cdf2936cc44166e738` |
 
 The 512-node scaling check also remains below 2 seconds on this host.
