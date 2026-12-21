@@ -1,0 +1,17 @@
+[package]
+name = "supernova-context-bridge"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+supernova-model = { path = "../model" }
+supernova-task-contract = { path = "../task-contract" }
+thiserror.workspace = true
+
+[dev-dependencies]
+supernova-evidence = { path = "../evidence" }
+tempfile.workspace = true

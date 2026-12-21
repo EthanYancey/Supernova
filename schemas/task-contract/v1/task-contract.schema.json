@@ -1,0 +1,403 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://supernova.local/schemas/task-contract/v1/task-contract.schema.json",
+  "title": "Supernova Task Contract v1",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema_version",
+    "contract_id",
+    "status",
+    "created_at_ms",
+    "updated_at_ms",
+    "goal",
+    "targets",
+    "operation",
+    "scope",
+    "forbidden",
+    "completion_criteria",
+    "evidence",
+    "field_provenance",
+    "unknowns",
+    "clarifications",
+    "approval"
+  ],
+  "properties": {
+    "schema_version": { "const": "supernova.task/v1" },
+    "contract_id": { "$ref": "#/$defs/task_id" },
+    "status": { "enum": ["draft", "requires_clarification", "approved"] },
+    "created_at_ms": { "type": "integer" },
+    "updated_at_ms": { "type": "integer" },
+    "goal": {
+      "oneOf": [{ "$ref": "#/$defs/text_value" }, { "type": "null" }]
+    },
+    "targets": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/target_citation" }
+    },
+    "operation": {
+      "oneOf": [{ "$ref": "#/$defs/operation" }, { "type": "null" }]
+    },
+    "scope": {
+      "oneOf": [{ "$ref": "#/$defs/scope" }, { "type": "null" }]
+    },
+    "forbidden": {
+      "oneOf": [
+        {
+          "type": "array",
+          "items": { "$ref": "#/$defs/forbidden_constraint" }
+        },
+        { "type": "null" }
+      ]
+    },
+    "completion_criteria": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/completion_criterion" }
+    },
+    "evidence": {
+      "oneOf": [{ "$ref": "#/$defs/evidence" }, { "type": "null" }]
+    },
+    "field_provenance": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/provenance"
+      }
+    },
+    "unknowns": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/unknown_item" }
+    },
+    "clarifications": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/clarification_question" }
+    },
+    "approval": {
+      "oneOf": [{ "$ref": "#/$defs/approval" }, { "type": "null" }]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "status": { "const": "approved" } },
+        "required": ["status"]
+      },
+      "then": {
+        "properties": {
+          "goal": { "$ref": "#/$defs/text_value" },
+          "targets": { "minItems": 1 },
+          "operation": { "$ref": "#/$defs/operation" },
+          "scope": { "$ref": "#/$defs/scope" },
+          "forbidden": { "type": "array" },
+          "completion_criteria": { "minItems": 1 },
+          "evidence": { "$ref": "#/$defs/evidence" },
+          "field_provenance": {
+            "required": [
+              "goal",
+              "targets",
+              "operation",
+              "scope",
+              "forbidden",
+              "completion_criteria",
+              "evidence"
+            ],
+            "properties": {
+              "goal": { "$ref": "#/$defs/approved_provenance" },
+              "targets": { "$ref": "#/$defs/approved_provenance" },
+              "operation": { "$ref": "#/$defs/approved_provenance" },
+              "scope": { "$ref": "#/$defs/approved_provenance" },
+              "forbidden": { "$ref": "#/$defs/approved_provenance" },
+              "completion_criteria": {
+                "$ref": "#/$defs/approved_provenance"
+              },
+              "evidence": { "$ref": "#/$defs/approved_provenance" }
+            }
+          },
+          "approval": { "$ref": "#/$defs/approval" }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "task_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]+$"
+    },
+    "frame_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "provenance": {
+      "enum": [
+        "observed",
+        "user_provided",
+        "inferred",
+        "generated",
+        "unknown"
+      ]
+    },
+    "approved_provenance": {
+      "enum": [
+        "observed",
+        "user_provided",
+        "inferred",
+        "generated"
+      ]
+    },
+    "text_value": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["text", "provenance"],
+      "properties": {
+        "text": { "type": "string", "minLength": 1 },
+        "provenance": { "$ref": "#/$defs/provenance" }
+      }
+    },
+    "normalized_rect": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["x_min", "y_min", "x_max", "y_max"],
+      "properties": {
+        "x_min": { "type": "number", "minimum": 0, "maximum": 1 },
+        "y_min": { "type": "number", "minimum": 0, "maximum": 1 },
+        "x_max": { "type": "number", "minimum": 0, "maximum": 1 },
+        "y_max": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
+    "target_citation": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "target_id",
+        "frame_id",
+        "bbox",
+        "mask_ref",
+        "crop_ref",
+        "evidence_hash",
+        "provenance",
+        "confidence"
+      ],
+      "properties": {
+        "target_id": { "type": "string", "minLength": 1 },
+        "frame_id": { "$ref": "#/$defs/frame_id" },
+        "bbox": { "$ref": "#/$defs/normalized_rect" },
+        "mask_ref": { "type": "string", "minLength": 1 },
+        "crop_ref": { "type": "string", "minLength": 1 },
+        "evidence_hash": { "type": "string", "minLength": 1 },
+        "provenance": { "$ref": "#/$defs/provenance" },
+        "confidence": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "maximum": 1
+        }
+      }
+    },
+    "operation_kind": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": true,
+          "required": ["type"],
+          "properties": {
+            "type": {
+              "enum": [
+                "inspect",
+                "locate",
+                "activate",
+                "toggle",
+                "set_value",
+                "select",
+                "scroll",
+                "drag",
+                "annotate"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": true,
+          "required": ["type", "namespace", "name"],
+          "properties": {
+            "type": { "const": "extension" },
+            "namespace": { "type": "string", "minLength": 1 },
+            "name": { "type": "string", "minLength": 1 }
+          }
+        }
+      ]
+    },
+    "operation": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["kind", "target_ids", "description"],
+      "properties": {
+        "kind": { "$ref": "#/$defs/operation_kind" },
+        "target_ids": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "description": {
+          "oneOf": [{ "$ref": "#/$defs/text_value" }, { "type": "null" }]
+        }
+      }
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["include_target_ids", "exclude_target_ids", "description"],
+      "properties": {
+        "include_target_ids": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "exclude_target_ids": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "description": {
+          "oneOf": [{ "$ref": "#/$defs/text_value" }, { "type": "null" }]
+        }
+      }
+    },
+    "forbidden_constraint": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["constraint_id", "description", "target_ids"],
+      "properties": {
+        "constraint_id": { "type": "string", "minLength": 1 },
+        "description": { "$ref": "#/$defs/text_value" },
+        "target_ids": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "completion_criterion": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": true,
+          "required": ["type", "target_id", "provenance"],
+          "properties": {
+            "type": { "enum": ["object_exists", "object_disappeared"] },
+            "target_id": { "type": "string", "minLength": 1 },
+            "provenance": { "$ref": "#/$defs/provenance" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": true,
+          "required": ["type", "target_id", "expected", "provenance"],
+          "properties": {
+            "type": {
+              "enum": ["text_matches", "state_equals", "value_equals"]
+            },
+            "target_id": { "type": "string", "minLength": 1 },
+            "expected": { "type": "string", "minLength": 1 },
+            "provenance": { "$ref": "#/$defs/provenance" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": true,
+          "required": ["type", "region_id", "expectation", "provenance"],
+          "properties": {
+            "type": { "const": "screenshot_delta" },
+            "region_id": { "type": "string", "minLength": 1 },
+            "expectation": { "type": "string", "minLength": 1 },
+            "provenance": { "$ref": "#/$defs/provenance" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": true,
+          "required": ["type", "description", "provenance"],
+          "properties": {
+            "type": { "const": "manual_confirmation_required" },
+            "description": { "type": "string", "minLength": 1 },
+            "provenance": { "$ref": "#/$defs/provenance" }
+          }
+        }
+      ]
+    },
+    "size": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["width", "height"],
+      "properties": {
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "frame_citation": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["frame_id", "frame_hash", "captured_at_ms"],
+      "properties": {
+        "frame_id": { "$ref": "#/$defs/frame_id" },
+        "frame_hash": { "type": "string", "minLength": 1 },
+        "captured_at_ms": { "type": "integer" }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "evidence_id",
+        "evidence_hash",
+        "primary_frame_id",
+        "primary_size",
+        "primary_asset_ref",
+        "primary_asset_sha256",
+        "coordinate_space",
+        "frames"
+      ],
+      "properties": {
+        "evidence_id": { "type": "string", "minLength": 1 },
+        "evidence_hash": { "type": "string", "minLength": 1 },
+        "primary_frame_id": { "$ref": "#/$defs/frame_id" },
+        "primary_size": { "$ref": "#/$defs/size" },
+        "primary_asset_ref": { "type": "string", "minLength": 1 },
+        "primary_asset_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "coordinate_space": { "const": "normalized_top_left" },
+        "frames": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/frame_citation" }
+        }
+      }
+    },
+    "unknown_item": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["unknown_id", "description", "required_for_approval"],
+      "properties": {
+        "unknown_id": { "type": "string", "minLength": 1 },
+        "description": { "type": "string", "minLength": 1 },
+        "required_for_approval": { "type": "boolean" }
+      }
+    },
+    "clarification_question": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["question_id", "prompt", "resolved"],
+      "properties": {
+        "question_id": { "type": "string", "minLength": 1 },
+        "prompt": { "type": "string", "minLength": 1 },
+        "resolved": { "type": "boolean" }
+      }
+    },
+    "approval": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["approved_at_ms", "approved_by"],
+      "properties": {
+        "approved_at_ms": { "type": "integer" },
+        "approved_by": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

@@ -29,7 +29,7 @@
 - 目标包含稳定 `target_id`、证据哈希、帧尺寸、坐标空间、归一化 bbox、mask 和裁片；坐标明确只作提示。
 - 完成条件为结构化谓词；不可自动验证时标记 `manual_confirmation_required`。
 - JSON 是事实源；Markdown 从 JSON 生成。协议有版本、兼容规则和 JSON Schema 校验。
-- 导出写入 `<context-dir>/.supernova/tasks/<task_id>/`，同时复制简短引用到剪贴板。
+- 导出写入 `<context-dir>/.supernova/tasks/<task_id>/` 并返回可复制的简短引用；真正的系统剪贴板写入由 ticket 0005 的桌面 UI 层负责。
 - 文件包含 `manifest.json`、`task.json`、`task.md`、证据图和 `assets/`；包可整体移动。
 - 独立消费者只读任务卡即可理解，无需 SDK、MCP 或服务端；执行前仍必须重新检查当前页面。
 
