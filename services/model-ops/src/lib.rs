@@ -402,8 +402,9 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
     pub fn authorize_package(
         &self,
         request: PackageRequest,
+        clock: &TrustedClock,
     ) -> Result<MinimalDataPackage, OpsError> {
-        Ok(self.consent.authorize_package(request)?)
+        Ok(self.consent.authorize_package(request, clock)?)
     }
 
     pub fn consent(&self) -> &ConsentRegistry {
@@ -455,7 +456,11 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
         Ok(())
     }
 
-    pub fn sweep_expired(&mut self, now_ms: i64) -> Result<Vec<OperationId>, OpsError> {
+    pub fn sweep_expired(&mut self, clock: &TrustedClock) -> Result<Vec<OperationId>, OpsError> {
+        self.sweep_expired_at(clock.now_ms())
+    }
+
+    fn sweep_expired_at(&mut self, now_ms: i64) -> Result<Vec<OperationId>, OpsError> {
         let expired: Vec<_> = self
             .packages
             .iter()
@@ -1385,19 +1390,22 @@ mod tests {
         .unwrap()
         .evidence_id()
         .clone();
+        let clock = TrustedClock::system();
         registry
-            .authorize_package(PackageRequest {
-                package_id: PackageId::new(format!("pkg-{created}-{purpose:?}")).unwrap(),
-                account_id: account,
-                device_id: DeviceId::new("device-1").unwrap(),
-                purpose,
-                source_evidence_id: evidence_id,
-                source_record_ids: vec!["record-1".into()],
-                opaque_payload_ref: "opaque://redacted".into(),
-                content_sha256: "a".repeat(64),
-                created_at_ms: created,
-                training_kind: Some(TrainingEvidenceKind::VerifiedCorrection),
-            })
+            .authorize_package(
+                PackageRequest {
+                    package_id: PackageId::new(format!("pkg-{created}-{purpose:?}")).unwrap(),
+                    account_id: account,
+                    device_id: DeviceId::new("device-1").unwrap(),
+                    purpose,
+                    source_evidence_id: evidence_id,
+                    source_record_ids: vec!["record-1".into()],
+                    opaque_payload_ref: "opaque://redacted".into(),
+                    content_sha256: "a".repeat(64),
+                    training_kind: Some(TrainingEvidenceKind::VerifiedCorrection),
+                },
+                &clock,
+            )
             .unwrap()
     }
 
@@ -1447,8 +1455,14 @@ mod tests {
         let mut ops = authorized();
         let inference = package(PackagePurpose::Inference, 1);
         let training = package(PackagePurpose::Training, 1);
-        assert_eq!(inference.expires_at_ms(), 86_400_001);
-        assert_eq!(training.expires_at_ms(), 5_184_000_001);
+        assert_eq!(
+            inference.expires_at_ms() - inference.created_at_ms(),
+            86_400_000
+        );
+        assert_eq!(
+            training.expires_at_ms() - training.created_at_ms(),
+            5_184_000_000
+        );
         ops.intake(inference.clone(), 1).unwrap();
         ops.intake(training.clone(), 1).unwrap();
         ops.record_data_access(inference.package_id(), "worker-1", 2)
@@ -1458,10 +1472,11 @@ mod tests {
                 .iter()
                 .any(|entry| entry.action == AuditAction::DataAccessed)
         );
-        let jobs = ops.sweep_expired(86_400_001).unwrap();
+        let expiry = inference.expires_at_ms();
+        let jobs = ops.sweep_expired_at(expiry).unwrap();
         assert_eq!(jobs.len(), 1);
         let job = ops.deletion_job(&jobs[0]).unwrap();
-        assert_eq!(job.backup_due_at_ms, 86_400_001 + BACKUP_DELETION_WINDOW_MS);
+        assert_eq!(job.backup_due_at_ms, expiry + BACKUP_DELETION_WINDOW_MS);
         for scope in [
             DeletionScope::Online,
             DeletionScope::Index,
@@ -1749,16 +1764,15 @@ mod tests {
             source_record_ids: vec!["record-runtime".into()],
             opaque_payload_ref: "opaque://runtime".into(),
             content_sha256: "d".repeat(64),
-            created_at_ms: 21,
             training_kind: None,
         };
+        let clock = TrustedClock::system();
         let mut ops = DeterministicModelOps::deterministic(ConsentRegistry::default());
         assert!(matches!(
-            ops.authorize_package(request.clone()),
+            ops.authorize_package(request.clone(), &clock),
             Err(OpsError::Router(RouterError::ConsentRequired))
         ));
         ops.enable_cloud_inference(template.account_id().clone(), 22);
-        let clock = TrustedClock::system();
         let route = ops
             .choose_inference_route(
                 &RouteInput {
@@ -1772,7 +1786,7 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(&route, RouteDecision::CloudInference(_)));
-        let authorized = ops.authorize_package(request).unwrap();
+        let authorized = ops.authorize_package(request, &clock).unwrap();
         if let RouteDecision::CloudInference(grant) = route {
             assert_eq!(grant.consent_epoch(), authorized.consent_epoch());
         }

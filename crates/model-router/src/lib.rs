@@ -158,7 +158,7 @@ impl AccountConsent {
     }
 }
 
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
 pub struct ConsentRegistry {
     accounts: BTreeMap<AccountId, AccountConsent>,
     route_nonce: u64,
@@ -346,7 +346,6 @@ pub struct PackageRequest {
     pub source_record_ids: Vec<String>,
     pub opaque_payload_ref: String,
     pub content_sha256: String,
-    pub created_at_ms: i64,
     pub training_kind: Option<TrainingEvidenceKind>,
 }
 
@@ -354,6 +353,7 @@ impl ConsentRegistry {
     pub fn authorize_package(
         &self,
         request: PackageRequest,
+        clock: &TrustedClock,
     ) -> Result<MinimalDataPackage, RouterError> {
         let consent = self
             .accounts
@@ -383,7 +383,7 @@ impl ConsentRegistry {
             source_record_ids: request.source_record_ids,
             opaque_payload_ref: request.opaque_payload_ref,
             content_sha256: request.content_sha256,
-            created_at_ms: request.created_at_ms,
+            created_at_ms: clock.now_ms(),
             confirmed_for_training,
             consent_epoch,
         };
@@ -579,9 +579,15 @@ mod tests {
             source_record_ids: vec!["correction-1".into()],
             opaque_payload_ref: "opaque://redacted/package-1".into(),
             content_sha256: "a".repeat(64),
-            created_at_ms: 10,
             training_kind: Some(TrainingEvidenceKind::VerifiedCorrection),
         }
+    }
+
+    fn authorize(
+        registry: &ConsentRegistry,
+        request: PackageRequest,
+    ) -> Result<MinimalDataPackage, RouterError> {
+        registry.authorize_package(request, &TrustedClock::system())
     }
 
     #[test]
@@ -589,7 +595,7 @@ mod tests {
         let account = AccountId::new("account-1").unwrap();
         let mut registry = ConsentRegistry::default();
         assert_eq!(
-            registry.authorize_package(package_request(PackagePurpose::Inference)),
+            authorize(&registry, package_request(PackagePurpose::Inference)),
             Err(RouterError::ConsentRequired)
         );
         registry.enable_cloud_inference(account.clone(), 1);
@@ -599,22 +605,28 @@ mod tests {
         assert!(!consent.training_granted());
         assert!(
             registry
-                .authorize_package(package_request(PackagePurpose::Inference))
+                .authorize_package(
+                    package_request(PackagePurpose::Inference),
+                    &TrustedClock::system()
+                )
                 .is_ok()
         );
         assert_eq!(
-            registry.authorize_package(package_request(PackagePurpose::Training)),
+            authorize(&registry, package_request(PackagePurpose::Training)),
             Err(RouterError::TrainingConsentRequired)
         );
         registry.grant_training(account.clone(), 2);
         assert!(
             registry
-                .authorize_package(package_request(PackagePurpose::Training))
+                .authorize_package(
+                    package_request(PackagePurpose::Training),
+                    &TrustedClock::system()
+                )
                 .is_ok()
         );
         registry.revoke_training(&account);
         assert_eq!(
-            registry.authorize_package(package_request(PackagePurpose::Training)),
+            authorize(&registry, package_request(PackagePurpose::Training)),
             Err(RouterError::TrainingConsentRequired)
         );
     }
@@ -627,7 +639,7 @@ mod tests {
         let mut request = package_request(PackagePurpose::Training);
         request.training_kind = Some(TrainingEvidenceKind::CandidateOutput);
         assert_eq!(
-            registry.authorize_package(request),
+            authorize(&registry, request),
             Err(RouterError::UnverifiedTrainingRecord)
         );
     }
@@ -664,7 +676,10 @@ mod tests {
             RouteDecision::CloudInference(_)
         ));
         let package = registry
-            .authorize_package(package_request(PackagePurpose::Inference))
+            .authorize_package(
+                package_request(PackagePurpose::Inference),
+                &TrustedClock::system(),
+            )
             .unwrap();
         assert_eq!(package.expires_at_ms() - package.created_at_ms, 86_400_000);
         assert!(!package.confirmed_for_training());

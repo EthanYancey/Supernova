@@ -522,18 +522,20 @@ mod tests {
             panic!("expected cloud inference grant");
         };
         let package = consent
-            .authorize_package(PackageRequest {
-                package_id: PackageId::new("package-1").unwrap(),
-                account_id: account,
-                device_id: DeviceId::new("device-1").unwrap(),
-                purpose: PackagePurpose::Inference,
-                source_evidence_id: base.evidence_id.clone(),
-                source_record_ids: vec!["frame-1".into()],
-                opaque_payload_ref: "opaque://candidate-input".into(),
-                content_sha256: "a".repeat(64),
-                created_at_ms: 1,
-                training_kind: None,
-            })
+            .authorize_package(
+                PackageRequest {
+                    package_id: PackageId::new("package-1").unwrap(),
+                    account_id: account,
+                    device_id: DeviceId::new("device-1").unwrap(),
+                    purpose: PackagePurpose::Inference,
+                    source_evidence_id: base.evidence_id.clone(),
+                    source_record_ids: vec!["frame-1".into()],
+                    opaque_payload_ref: "opaque://candidate-input".into(),
+                    content_sha256: "a".repeat(64),
+                    training_kind: None,
+                },
+                &clock,
+            )
             .unwrap();
         let mut job =
             CandidateJob::after_base(CandidateJobId::new("job-model").unwrap(), &base).unwrap();
