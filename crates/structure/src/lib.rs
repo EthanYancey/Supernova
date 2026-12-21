@@ -139,6 +139,27 @@ pub struct UnknownRegion {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TemporalNodeObservation {
+    pub frame_id: FrameId,
+    pub state: Option<String>,
+    pub visibility: Visibility,
+    pub visible_ratio: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TemporalNodeSummary {
+    pub observations: Vec<TemporalNodeObservation>,
+    pub identity_min_iou: f64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TemporalSummary {
+    pub evaluated_frame_ids: Vec<FrameId>,
+    pub nodes: BTreeMap<String, TemporalNodeSummary>,
+    pub appeared_outside_primary: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ObservedStructure {
     pub schema_version: String,
     pub evidence_id: EvidenceId,
@@ -147,6 +168,8 @@ pub struct ObservedStructure {
     pub nodes: BTreeMap<String, ObservedNode>,
     pub unknowns: BTreeMap<String, UnknownRegion>,
     pub analyzed_frame_ids: Vec<FrameId>,
+    #[serde(default)]
+    pub temporal: TemporalSummary,
 }
 
 impl ObservedStructure {
@@ -163,6 +186,7 @@ impl ObservedStructure {
             engine_version: engine_version.into(),
             nodes: BTreeMap::new(),
             unknowns: BTreeMap::new(),
+            temporal: TemporalSummary::default(),
         }
     }
 
@@ -259,6 +283,24 @@ impl ObservedStructure {
                     .any(|id| !self.nodes.contains_key(id))
             {
                 return Err(StructureError::InvalidUnknown(key.clone()));
+            }
+        }
+
+        for frame_id in &self.temporal.evaluated_frame_ids {
+            if !self.analyzed_frame_ids.contains(frame_id) {
+                return Err(StructureError::InvalidTemporalFrame(frame_id.clone()));
+            }
+        }
+        for (target_id, summary) in &self.temporal.nodes {
+            if !self.nodes.contains_key(target_id)
+                || !summary.identity_min_iou.is_finite()
+                || !(0.0..=1.0).contains(&summary.identity_min_iou)
+                || summary.observations.iter().any(|observation| {
+                    !self.analyzed_frame_ids.contains(&observation.frame_id)
+                        || !(0.0..=1.0).contains(&observation.visible_ratio)
+                })
+            {
+                return Err(StructureError::InvalidTemporalNode(target_id.clone()));
             }
         }
 
@@ -402,6 +444,10 @@ pub enum StructureError {
     FrameMismatch(String),
     #[error("primary frame has no observed nodes or explicit unknown regions")]
     EmptyPrimaryObservation,
+    #[error("temporal summary references an unanalyzed frame: {0}")]
+    InvalidTemporalFrame(FrameId),
+    #[error("temporal node summary is invalid: {0}")]
+    InvalidTemporalNode(String),
 }
 
 #[cfg(test)]

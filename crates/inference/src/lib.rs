@@ -247,6 +247,99 @@ impl ObservedStructureEngine {
         Ok(structure)
     }
 
+    /// Enriches a primary-frame structure with short temporal evidence without
+    /// replacing primary visibility, state, or geometry.
+    pub fn build_temporal(
+        &self,
+        evidence: &EvidenceSnapshot,
+        primary: &AccessibilitySnapshot,
+        additional: &[AccessibilitySnapshot],
+    ) -> Result<ObservedStructure, InferenceError> {
+        let mut structure = self.build(evidence, primary)?;
+        structure
+            .temporal
+            .evaluated_frame_ids
+            .push(primary.frame_id.clone());
+        let mut primary_ids = BTreeSet::new();
+        for (target_id, node) in &structure.nodes {
+            let stable_id = target_id
+                .strip_prefix("ax:")
+                .ok_or_else(|| InferenceError::InvalidTemporalIdentity(target_id.clone()))?;
+            primary_ids.insert(stable_id.to_owned());
+            structure.temporal.nodes.insert(
+                target_id.clone(),
+                supernova_structure::TemporalNodeSummary {
+                    observations: vec![supernova_structure::TemporalNodeObservation {
+                        frame_id: node.frame_id.clone(),
+                        state: node.state.clone(),
+                        visibility: node.visibility,
+                        visible_ratio: node.visible_ratio,
+                    }],
+                    identity_min_iou: 1.0,
+                },
+            );
+        }
+
+        for snapshot in additional {
+            if snapshot.evidence_id != *evidence.evidence_id() {
+                return Err(InferenceError::EvidenceMismatch);
+            }
+            if snapshot.captured_at_ms > evidence.created_at_ms() {
+                return Err(InferenceError::SnapshotAfterFreeze);
+            }
+            if structure
+                .temporal
+                .evaluated_frame_ids
+                .contains(&snapshot.frame_id)
+            {
+                continue;
+            }
+            let frame = evidence
+                .frames()
+                .iter()
+                .find(|frame| frame.frame_id == snapshot.frame_id)
+                .ok_or_else(|| InferenceError::UnknownFrame(snapshot.frame_id.clone()))?;
+            let observed = visibility_for_frame(&snapshot.nodes, frame.width, frame.height);
+            for (target_id, node) in &mut structure.nodes {
+                let stable_id = target_id
+                    .strip_prefix("ax:")
+                    .ok_or_else(|| InferenceError::InvalidTemporalIdentity(target_id.clone()))?;
+                let Some(observation) = observed.get(stable_id) else {
+                    continue;
+                };
+                let iou = bbox_iou(node.bbox, observation.bbox);
+                if let Some(summary) = structure.temporal.nodes.get_mut(target_id) {
+                    summary.identity_min_iou = summary.identity_min_iou.min(iou);
+                    summary
+                        .observations
+                        .push(supernova_structure::TemporalNodeObservation {
+                            frame_id: snapshot.frame_id.clone(),
+                            state: observation.state.clone(),
+                            visibility: observation.visibility,
+                            visible_ratio: observation.visible_ratio,
+                        });
+                }
+            }
+            for stable_id in observed.keys() {
+                if !primary_ids.contains(stable_id) {
+                    structure
+                        .temporal
+                        .appeared_outside_primary
+                        .insert(stable_id.clone());
+                }
+            }
+            structure.analyzed_frame_ids.push(snapshot.frame_id.clone());
+            structure
+                .temporal
+                .evaluated_frame_ids
+                .push(snapshot.frame_id.clone());
+        }
+        structure
+            .validate_base_tree()
+            .map_err(InferenceError::Structure)?;
+        Ok(structure)
+    }
+
     pub fn build_with_assets(
         &self,
         evidence: &EvidenceSnapshot,
@@ -453,6 +546,90 @@ fn non_empty(value: &str, fallback: &str) -> String {
     }
 }
 
+struct TemporalVisibility {
+    bbox: NormalizedRect,
+    state: Option<String>,
+    visibility: Visibility,
+    visible_ratio: f64,
+}
+
+fn visibility_for_frame(
+    nodes: &[AccessibilityNode],
+    width: u32,
+    height: u32,
+) -> BTreeMap<String, TemporalVisibility> {
+    let mut candidates = Vec::new();
+    for raw in nodes {
+        if let Some(bbox) = normalize_node(raw, width as f64, height as f64) {
+            candidates.push((raw, bbox));
+        }
+    }
+    candidates.sort_by(|(left, _), (right, _)| {
+        left.z_index
+            .cmp(&right.z_index)
+            .then_with(|| left.stable_id.cmp(&right.stable_id))
+    });
+    let parent_by_id: BTreeMap<&str, &str> = candidates
+        .iter()
+        .filter_map(|(node, _)| {
+            node.parent_id
+                .as_deref()
+                .map(|parent| (node.stable_id.as_str(), parent))
+        })
+        .collect();
+    let mut result = BTreeMap::new();
+    for (index, (raw, bbox)) in candidates.iter().enumerate() {
+        let mut occluded_area = 0.0;
+        for (higher, other_bbox) in candidates.iter().skip(index + 1) {
+            if higher.z_index <= raw.z_index
+                || !bbox.intersects(*other_bbox)
+                || ancestry_related(&raw.stable_id, &higher.stable_id, &parent_by_id)
+            {
+                continue;
+            }
+            if let Some(overlap) = bbox.intersection(*other_bbox) {
+                occluded_area += overlap.area();
+            }
+        }
+        let visible_ratio = if raw.visible {
+            (1.0 - occluded_area / bbox.area()).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let visibility = if !raw.visible {
+            Visibility::Unknown
+        } else if visible_ratio <= 0.01 {
+            Visibility::FullyOccluded
+        } else if visible_ratio < 0.99 {
+            Visibility::PartiallyOccluded
+        } else {
+            Visibility::Visible
+        };
+        result.insert(
+            raw.stable_id.clone(),
+            TemporalVisibility {
+                bbox: *bbox,
+                state: raw.state.clone(),
+                visibility,
+                visible_ratio,
+            },
+        );
+    }
+    result
+}
+
+fn bbox_iou(left: NormalizedRect, right: NormalizedRect) -> f64 {
+    let Some(intersection) = left.intersection(right) else {
+        return 0.0;
+    };
+    let union = left.area() + right.area() - intersection.area();
+    if union <= 0.0 {
+        0.0
+    } else {
+        (intersection.area() / union).clamp(0.0, 1.0)
+    }
+}
+
 fn ancestry_related(left: &str, right: &str, parents: &BTreeMap<&str, &str>) -> bool {
     is_ancestor(left, right, parents) || is_ancestor(right, left, parents)
 }
@@ -508,6 +685,8 @@ pub enum InferenceError {
     AccessibilityPermissionDenied,
     #[error("accessibility data is unavailable: {0}")]
     AccessibilityUnavailable(&'static str),
+    #[error("temporal identity is not an accessibility node: {0}")]
+    InvalidTemporalIdentity(String),
     #[error(transparent)]
     Structure(#[from] StructureError),
 }
@@ -730,5 +909,76 @@ mod tests {
                 .values()
                 .all(|unknown| artifacts.assets.contains_key(&unknown.mask_ref))
         );
+    }
+
+    #[test]
+    fn temporal_enhancement_records_state_identity_and_appearance_without_overwriting_primary() {
+        let frame_one = FrameId::new("frame-1").unwrap();
+        let frame_two = FrameId::new("frame-2").unwrap();
+        let evidence = EvidenceSnapshot::freeze(
+            frame_two.clone(),
+            vec![
+                EvidenceFrame {
+                    frame_id: frame_one.clone(),
+                    captured_at_ms: 10,
+                    width: 100,
+                    height: 100,
+                    scale: 1.0,
+                    display_id: "display".into(),
+                    source_window: None,
+                    frame_hash: "hash-1".into(),
+                    asset_ref: "frames/frame-1.rgba".into(),
+                },
+                EvidenceFrame {
+                    frame_id: frame_two.clone(),
+                    captured_at_ms: 20,
+                    width: 100,
+                    height: 100,
+                    scale: 1.0,
+                    display_id: "display".into(),
+                    source_window: None,
+                    frame_hash: "hash-2".into(),
+                    asset_ref: "frames/frame-2.rgba".into(),
+                },
+            ],
+            30,
+            "privacy/v1",
+        )
+        .unwrap();
+        let primary = AccessibilitySnapshot {
+            evidence_id: evidence.evidence_id().clone(),
+            frame_id: frame_two,
+            captured_at_ms: 20,
+            provider_version: "fixture/v1".into(),
+            nodes: vec![node("save", 10.0, 10.0, 40.0, 20.0, 1)],
+            inaccessible_regions: Vec::new(),
+        };
+        let mut earlier = node("save", 9.0, 10.0, 40.0, 20.0, 1);
+        earlier.state = Some("disabled".into());
+        let earlier = AccessibilitySnapshot {
+            evidence_id: evidence.evidence_id().clone(),
+            frame_id: frame_one,
+            captured_at_ms: 10,
+            provider_version: "fixture/v1".into(),
+            nodes: vec![earlier, node("appeared", 60.0, 10.0, 20.0, 20.0, 2)],
+            inaccessible_regions: Vec::new(),
+        };
+        let structure = ObservedStructureEngine
+            .build_temporal(&evidence, &primary, &[earlier])
+            .unwrap();
+        let primary_node = structure.nodes.get("ax:save").unwrap();
+        assert_eq!(primary_node.state.as_deref(), Some("enabled"));
+        let summary = structure.temporal.nodes.get("ax:save").unwrap();
+        assert_eq!(summary.observations.len(), 2);
+        assert_eq!(summary.observations[1].state.as_deref(), Some("disabled"));
+        assert!(summary.identity_min_iou < 1.0);
+        assert!(summary.identity_min_iou > 0.8);
+        assert!(
+            structure
+                .temporal
+                .appeared_outside_primary
+                .contains("appeared")
+        );
+        structure.validate_base_tree().unwrap();
     }
 }
