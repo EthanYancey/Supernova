@@ -147,6 +147,10 @@ impl CapturedFrame {
         self.pixels.len()
     }
 
+    pub fn rgba(&self) -> &[u8] {
+        self.pixels.as_ref()
+    }
+
     pub fn content_hash(&self) -> &str {
         &self.content_hash
     }

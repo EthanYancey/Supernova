@@ -1,0 +1,10 @@
+[package]
+name = "supernova-observation"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+supernova-capture = { path = "../capture" }
+supernova-evidence = { path = "../evidence" }
+supernova-inference = { path = "../inference" }
+thiserror.workspace = true

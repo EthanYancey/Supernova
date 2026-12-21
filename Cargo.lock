@@ -1777,6 +1777,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "supernova-observation"
+version = "0.1.0"
+dependencies = [
+ "supernova-capture",
+ "supernova-evidence",
+ "supernova-inference",
+ "thiserror",
+]
+
+[[package]]
 name = "supernova-path-safety"
 version = "0.1.0"
 
