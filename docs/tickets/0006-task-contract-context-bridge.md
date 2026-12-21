@@ -1,0 +1,38 @@
+# 0006 - 声明式任务合同与上下文桥接
+
+## 范围
+
+实现任务合同起草、来源标记、歧义追问、用户修改、`draft/requires_clarification/approved` 状态机，以及上下文目录任务卡和剪贴板引用。
+
+不执行合同，也不生成鼠标键盘步骤。
+
+## 依赖
+
+- `0003`
+- `0004`
+- `0005`
+
+## 影响模块
+
+- `crates/task-contract`
+- `crates/context-bridge`
+- `schemas/task-contract/v1/`
+- `docs/protocol/`
+
+## 验收
+
+- 系统只生成草稿；关键字段缺失或存在歧义时为 `requires_clarification`。
+- 只有用户确认后的合同变为 `approved`，才进入下游可检索索引。
+- 最低字段齐全：目标、目标对象、请求动作、作用范围、禁止项、完成条件、证据、来源、不确定项。
+- 所有字段记录 `observed/user_provided/inferred/generated/unknown`；模型补充不得冒充用户原话。
+- 动作使用小型核心词表和命名空间扩展；不支持的动作品必须拒绝或澄清。
+- 目标包含稳定 `target_id`、证据哈希、帧尺寸、坐标空间、归一化 bbox、mask 和裁片；坐标明确只作提示。
+- 完成条件为结构化谓词；不可自动验证时标记 `manual_confirmation_required`。
+- JSON 是事实源；Markdown 从 JSON 生成。协议有版本、兼容规则和 JSON Schema 校验。
+- 导出写入 `<context-dir>/.supernova/tasks/<task_id>/`，同时复制简短引用到剪贴板。
+- 文件包含 `manifest.json`、`task.json`、`task.md`、证据图和 `assets/`；包可整体移动。
+- 独立消费者只读任务卡即可理解，无需 SDK、MCP 或服务端；执行前仍必须重新检查当前页面。
+
+## 风险
+
+**高，one-way-door。** 公开合同兼容性、动作语义、下游理解和误执行边界都会影响生态与用户信任。
