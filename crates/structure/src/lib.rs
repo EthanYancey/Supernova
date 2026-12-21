@@ -239,7 +239,10 @@ impl ObservedStructure {
     }
 
     pub fn insert_node(&mut self, node: ObservedNode) -> Result<(), StructureError> {
-        if node.target_id.trim().is_empty() || self.nodes.contains_key(&node.target_id) {
+        if node.target_id.trim().is_empty()
+            || self.nodes.contains_key(&node.target_id)
+            || self.unknowns.contains_key(&node.target_id)
+        {
             return Err(StructureError::InvalidNodeId(node.target_id));
         }
         self.nodes.insert(node.target_id.clone(), node);
@@ -255,6 +258,17 @@ impl ObservedStructure {
         }
         self.unknowns.insert(unknown.unknown_id.clone(), unknown);
         Ok(())
+    }
+
+    pub fn referenced_asset_refs(&self) -> impl Iterator<Item = &str> + '_ {
+        self.nodes
+            .values()
+            .flat_map(|node| [node.crop_ref.as_str(), node.mask_ref.as_str()])
+            .chain(
+                self.unknowns
+                    .values()
+                    .map(|unknown| unknown.mask_ref.as_str()),
+            )
     }
 
     /// Enforces the trust rules for a 2-second base tree.
@@ -276,6 +290,7 @@ impl ObservedStructure {
                 || !(0.0..=1.0).contains(&node.confidence)
                 || !(0.0..=1.0).contains(&node.visible_ratio)
                 || node.z_index < -1
+                || self.unknowns.contains_key(key)
             {
                 return Err(StructureError::InvalidNode(key.clone()));
             }
@@ -325,6 +340,7 @@ impl ObservedStructure {
                 || !self.analyzed_frame_ids.contains(&unknown.frame_id)
                 || unknown.mask_ref.trim().is_empty()
                 || unknown.provenance != Provenance::Unknown
+                || self.nodes.contains_key(&unknown.unknown_id)
                 || unknown
                     .related_target_ids
                     .iter()
@@ -694,6 +710,37 @@ mod tests {
         ));
         let mut wire = serde_json::to_value(structure).unwrap();
         wire["engine_version"] = serde_json::json!("");
+        assert!(serde_json::from_value::<ObservedStructure>(wire).is_err());
+    }
+
+    #[test]
+    fn rejects_observed_unknown_id_collisions_in_memory_and_on_load() {
+        let (evidence_id, frame_id) = ids();
+        let unknown = UnknownRegion {
+            unknown_id: "button".into(),
+            frame_id: frame_id.clone(),
+            bbox: NormalizedRect::full(),
+            mask_ref: "masks/button-unknown.png".into(),
+            reason: UnknownReason::EngineLimited,
+            related_target_ids: Vec::new(),
+            provenance: Provenance::Unknown,
+        };
+
+        let mut structure = ObservedStructure::new(evidence_id.clone(), frame_id.clone(), "engine");
+        structure.insert_unknown(unknown.clone()).unwrap();
+        assert_eq!(
+            structure
+                .insert_node(node(frame_id.clone(), "button", NormalizedRect::full()))
+                .unwrap_err(),
+            StructureError::InvalidNodeId("button".into())
+        );
+
+        let mut structure = ObservedStructure::new(evidence_id, frame_id.clone(), "engine");
+        structure
+            .insert_node(node(frame_id, "button", NormalizedRect::full()))
+            .unwrap();
+        let mut wire = serde_json::to_value(structure).unwrap();
+        wire["unknowns"]["button"] = serde_json::to_value(unknown).unwrap();
         assert!(serde_json::from_value::<ObservedStructure>(wire).is_err());
     }
 }

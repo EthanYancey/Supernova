@@ -292,6 +292,9 @@ impl ProjectDocument {
                     return Err(ProjectError::FrameHashMismatch(frame.asset_ref.clone()));
                 }
             }
+            for version in evidence.versions().versions() {
+                referenced.extend(version.referenced_asset_refs().map(str::to_owned));
+            }
         }
         for contract in self.contracts.values() {
             for target in contract.targets() {
@@ -677,7 +680,9 @@ mod tests {
     };
     use supernova_evidence::{EvidenceFrame, EvidenceSnapshot, FrameId};
     use supernova_model::Provenance;
-    use supernova_structure::{ObservedNode, ObservedStructure, Visibility};
+    use supernova_structure::{
+        ObservedNode, ObservedStructure, UnknownReason, UnknownRegion, Visibility,
+    };
     use supernova_task_contract::{
         CompletionCriterion, ContractStatus, CoordinateSpace, ForbiddenConstraint, FrameCitation,
         NormalizedRect, Operation, OperationKind, Scope, Size, TargetCitation, TaskContract,
@@ -926,6 +931,81 @@ mod tests {
         let moved_project = ProjectStore::load(&moved).unwrap();
         assert_eq!(moved_project.revision, 2);
         assert!(moved_project.document.replay_evidence(&evidence_id).is_ok());
+    }
+
+    #[test]
+    fn requires_authoritative_structure_assets_without_contract_references() {
+        let root = tempfile::tempdir().unwrap();
+        let project_dir = root.path().join("missing-node-mask.supernova");
+        let (mut document, mut assets, _, _) = fixture();
+        document.contracts.clear();
+        assets.retain(|asset| asset.path != "assets/mask.png");
+
+        let error = ProjectStore::save(&project_dir, &mut document, assets, 10).unwrap_err();
+        assert!(matches!(
+            error,
+            ProjectError::MissingAsset(ref path) if path == "assets/mask.png"
+        ));
+        assert!(!project_dir.exists());
+
+        let project_dir = root.path().join("missing-unknown-mask.supernova");
+        let (document, assets, evidence_id, _) = fixture();
+        let snapshot = document
+            .archive()
+            .get(&evidence_id)
+            .unwrap()
+            .snapshot()
+            .clone();
+        let evidence_asset = assets
+            .into_iter()
+            .find(|asset| asset.path == "evidence.png")
+            .unwrap();
+        let mut unknown_document = ProjectDocument::new(ProjectId::new("unknown_only").unwrap(), 1);
+        unknown_document
+            .archive_mut()
+            .insert_snapshot(snapshot.clone())
+            .unwrap();
+        let frame_id = snapshot.primary_frame_id().clone();
+        let mut structure =
+            ObservedStructure::new(evidence_id.clone(), frame_id.clone(), "test-engine");
+        structure
+            .insert_unknown(UnknownRegion {
+                unknown_id: "unknown:full-frame".into(),
+                frame_id,
+                bbox: supernova_structure::NormalizedRect::full(),
+                mask_ref: "assets/unknown-mask.png".into(),
+                reason: UnknownReason::NoSemanticSignal,
+                related_target_ids: Vec::new(),
+                provenance: Provenance::Unknown,
+            })
+            .unwrap();
+        unknown_document
+            .archive_mut()
+            .create_root(
+                &evidence_id,
+                VersionId::new("v1").unwrap(),
+                1,
+                GenerationMetadata {
+                    model_version: "model-1".into(),
+                    pipeline_version: "pipeline-1".into(),
+                    generated_at_ms: 1,
+                },
+                structure,
+            )
+            .unwrap();
+
+        let error = ProjectStore::save(
+            &project_dir,
+            &mut unknown_document,
+            vec![evidence_asset],
+            10,
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            ProjectError::MissingAsset(ref path) if path == "assets/unknown-mask.png"
+        ));
+        assert!(!project_dir.exists());
     }
 
     #[test]

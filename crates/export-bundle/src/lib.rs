@@ -187,13 +187,7 @@ pub fn publish(
         referenced_assets.insert(frame.asset_ref.clone());
     }
     for version in replay.evidence.versions().versions() {
-        for node in version.tree_payload.nodes.values() {
-            referenced_assets.insert(node.crop_ref.clone());
-            referenced_assets.insert(node.mask_ref.clone());
-        }
-        for unknown in version.tree_payload.unknowns.values() {
-            referenced_assets.insert(unknown.mask_ref.clone());
-        }
+        referenced_assets.extend(version.referenced_asset_refs().map(str::to_owned));
     }
     for target in contract.targets() {
         referenced_assets.insert(target.crop_ref.clone());

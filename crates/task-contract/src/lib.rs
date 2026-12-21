@@ -1069,16 +1069,6 @@ pub struct DraftInput {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct DraftTargetGeometry {
-    pub target_id: String,
-    pub frame_id: FrameId,
-    pub bbox: NormalizedRect,
-    pub mask_ref: String,
-    pub crop_ref: String,
-    pub confidence: Option<f64>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
 pub struct DraftContextInput {
     pub contract_id: TaskId,
     pub created_at_ms: i64,
@@ -1086,36 +1076,49 @@ pub struct DraftContextInput {
     pub selected_target_ids: Vec<String>,
     pub structure: ObservedStructure,
     pub evidence: TaskEvidence,
-    pub target_geometry: Vec<DraftTargetGeometry>,
 }
 
 /// Builds a conservative system draft from visual structure and a user note.
 /// It never invents forbidden actions or completion criteria; missing pieces
 /// become explicit unknowns and clarification questions.
 pub fn draft_from_context(input: DraftContextInput) -> TaskContract {
-    let geometry: BTreeMap<_, _> = input
-        .target_geometry
-        .into_iter()
-        .map(|target| (target.target_id.clone(), target))
-        .collect();
     let selected: BTreeSet<_> = input.selected_target_ids.iter().cloned().collect();
     let mut targets = Vec::new();
     let mut unknowns = Vec::new();
     let mut clarifications = Vec::new();
+    let structure_matches_evidence = input.structure.evidence_id == input.evidence.evidence_id
+        && input.structure.validate_base_tree().is_ok();
 
     for target_id in selected {
-        let target = input.structure.nodes.get(&target_id);
-        let target_geometry = geometry.get(&target_id);
-        match (target, target_geometry) {
-            (Some(target), Some(geometry)) => targets.push(TargetCitation {
+        let target = structure_matches_evidence
+            .then(|| input.structure.nodes.get(&target_id))
+            .flatten();
+        let bbox = target.and_then(|node| {
+            NormalizedRect::new(
+                node.bbox.x_min,
+                node.bbox.y_min,
+                node.bbox.x_max,
+                node.bbox.y_max,
+            )
+            .ok()
+        });
+        let frame_cited = target.is_some_and(|node| {
+            input
+                .evidence
+                .frames
+                .iter()
+                .any(|frame| frame.frame_id == node.frame_id)
+        });
+        match (target, bbox, frame_cited) {
+            (Some(target), Some(bbox), true) => targets.push(TargetCitation {
                 target_id: target_id.clone(),
-                frame_id: geometry.frame_id.clone(),
-                bbox: geometry.bbox,
-                mask_ref: geometry.mask_ref.clone(),
-                crop_ref: geometry.crop_ref.clone(),
+                frame_id: target.frame_id.clone(),
+                bbox,
+                mask_ref: target.mask_ref.clone(),
+                crop_ref: target.crop_ref.clone(),
                 evidence_hash: input.evidence.evidence_hash.clone(),
                 provenance: target.provenance,
-                confidence: geometry.confidence,
+                confidence: Some(target.confidence),
             }),
             _ => unknowns.push(UnknownItem {
                 unknown_id: format!("target:{target_id}"),
@@ -1660,14 +1663,6 @@ mod tests {
             selected_target_ids: vec!["enable-1048".into()],
             structure,
             evidence,
-            target_geometry: vec![DraftTargetGeometry {
-                target_id: "enable-1048".into(),
-                frame_id: FrameId::new("frame-1").unwrap(),
-                bbox: NormalizedRect::new(0.8, 0.4, 0.9, 0.45).unwrap(),
-                mask_ref: "assets/mask.png".into(),
-                crop_ref: "assets/crop.png".into(),
-                confidence: Some(0.99),
-            }],
         });
 
         assert_eq!(draft.status(), ContractStatus::RequiresClarification);
@@ -1679,6 +1674,13 @@ mod tests {
         assert!(draft.forbidden().is_none());
         assert!(draft.completion_criteria().is_empty());
         assert_eq!(draft.targets()[0].evidence_hash, evidence_hash);
+        assert_eq!(draft.targets()[0].bbox.x_min, 0.0);
+        assert_eq!(draft.targets()[0].bbox.y_min, 0.0);
+        assert_eq!(draft.targets()[0].bbox.x_max, 1.0);
+        assert_eq!(draft.targets()[0].bbox.y_max, 1.0);
+        assert_eq!(draft.targets()[0].mask_ref, "assets/mask.png");
+        assert_eq!(draft.targets()[0].crop_ref, "assets/crop.png");
+        assert_eq!(draft.targets()[0].confidence, Some(1.0));
         assert_eq!(draft.clarifications().len(), 2);
 
         let mut draft = draft;
@@ -1708,7 +1710,6 @@ mod tests {
             selected_target_ids: vec![],
             structure: observed_structure(&evidence, &["other"]),
             evidence: evidence.clone(),
-            target_geometry: vec![],
         });
         assert!(draft.operation().is_none());
         assert_eq!(draft.status(), ContractStatus::RequiresClarification);

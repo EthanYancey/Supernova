@@ -52,11 +52,36 @@ impl ArchivedEvidence {
             .unwrap_or(&[])
     }
 
+    fn validate_structure_payload(
+        &self,
+        version_id: &VersionId,
+        payload: &ObservedStructure,
+    ) -> Result<(), ArchiveError> {
+        let snapshot_frames: BTreeSet<_> = self
+            .snapshot
+            .frames()
+            .iter()
+            .map(|frame| &frame.frame_id)
+            .collect();
+        if &payload.primary_frame_id != self.snapshot.primary_frame_id()
+            || payload
+                .analyzed_frame_ids
+                .iter()
+                .any(|frame_id| !snapshot_frames.contains(frame_id))
+        {
+            return Err(ArchiveError::StructureSnapshotMismatch(version_id.clone()));
+        }
+        Ok(())
+    }
+
     fn validate(&self) -> Result<(), ArchiveError> {
         if self.snapshot.evidence_id() != &self.versions.evidence_id {
             return Err(ArchiveError::EvidenceTreeMismatch);
         }
         self.versions.validate()?;
+        for version in self.versions.versions() {
+            self.validate_structure_payload(&version.version_id, &version.tree_payload)?;
+        }
 
         let version_ids: BTreeSet<_> = self.versions.versions().map(|v| &v.version_id).collect();
         let mut patch_ids = BTreeSet::new();
@@ -175,6 +200,7 @@ impl EvidenceArchive {
             .records
             .get_mut(evidence_id)
             .ok_or_else(|| ArchiveError::UnknownEvidence(evidence_id.clone()))?;
+        record.validate_structure_payload(&version_id, &tree_payload)?;
         Ok(record
             .versions
             .create_root(version_id, created_at_ms, generation, tree_payload)?)
@@ -188,6 +214,7 @@ impl EvidenceArchive {
             .records
             .get_mut(&request.evidence_id)
             .ok_or_else(|| ArchiveError::UnknownEvidence(request.evidence_id.clone()))?;
+        record.validate_structure_payload(&request.new_version_id, &request.tree_payload)?;
         Ok(record.versions.regenerate(
             &request.parent_version_id,
             request.new_version_id,
@@ -319,6 +346,8 @@ pub enum ArchiveError {
     EvidenceKeyMismatch(EvidenceId),
     #[error("evidence snapshot does not match its version tree")]
     EvidenceTreeMismatch,
+    #[error("structure payload does not match archived evidence snapshot: {0}")]
+    StructureSnapshotMismatch(VersionId),
     #[error("correction layer targets unknown version: {0}")]
     CorrectionForUnknownVersion(VersionId),
     #[error("correction layer version id does not match its index key")]
@@ -374,12 +403,19 @@ mod tests {
 
     fn observed_structure(node_ids: &[&str]) -> ObservedStructure {
         let evidence = snapshot();
-        let frame_id = evidence.primary_frame_id().clone();
-        let mut structure = ObservedStructure::new(
+        observed_structure_for(
             evidence.evidence_id().clone(),
-            frame_id.clone(),
-            "test-engine",
-        );
+            evidence.primary_frame_id().clone(),
+            node_ids,
+        )
+    }
+
+    fn observed_structure_for(
+        evidence_id: EvidenceId,
+        frame_id: FrameId,
+        node_ids: &[&str],
+    ) -> ObservedStructure {
+        let mut structure = ObservedStructure::new(evidence_id, frame_id.clone(), "test-engine");
         for (index, id) in node_ids.iter().enumerate() {
             structure
                 .insert_node(ObservedNode {
@@ -560,5 +596,76 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn rejects_structure_payloads_not_bound_to_the_archived_snapshot() {
+        let evidence = snapshot();
+        let evidence_id = evidence.evidence_id().clone();
+        let version_id = VersionId::new("v1").unwrap();
+        let mut archive = EvidenceArchive::default();
+        archive.insert_snapshot(evidence.clone()).unwrap();
+
+        let foreign_frame = FrameId::new("foreign-frame").unwrap();
+        let wrong_primary =
+            observed_structure_for(evidence_id.clone(), foreign_frame.clone(), &["root"]);
+        assert_eq!(
+            archive
+                .create_root(
+                    &evidence_id,
+                    version_id.clone(),
+                    1,
+                    generation(1),
+                    wrong_primary,
+                )
+                .unwrap_err(),
+            ArchiveError::StructureSnapshotMismatch(version_id.clone())
+        );
+        assert!(
+            archive
+                .get(&evidence_id)
+                .unwrap()
+                .versions()
+                .versions()
+                .next()
+                .is_none()
+        );
+
+        let mut extra_frame = observed_structure(&["root"]);
+        extra_frame.analyzed_frame_ids.push(foreign_frame.clone());
+        assert_eq!(
+            archive
+                .create_root(
+                    &evidence_id,
+                    version_id.clone(),
+                    1,
+                    generation(1),
+                    extra_frame.clone(),
+                )
+                .unwrap_err(),
+            ArchiveError::StructureSnapshotMismatch(version_id.clone())
+        );
+
+        let mut versions = VersionTree::new(evidence_id.clone());
+        versions
+            .create_root(version_id.clone(), 1, generation(1), extra_frame)
+            .unwrap();
+        let invalid_archive = EvidenceArchive {
+            records: BTreeMap::from([(
+                evidence_id,
+                ArchivedEvidence {
+                    snapshot: evidence,
+                    versions,
+                    corrections: BTreeMap::new(),
+                    pending_conflicts: BTreeMap::new(),
+                },
+            )]),
+        };
+        assert_eq!(
+            invalid_archive.validate(),
+            Err(ArchiveError::StructureSnapshotMismatch(version_id))
+        );
+        let wire = serde_json::to_value(&invalid_archive).unwrap();
+        assert!(serde_json::from_value::<EvidenceArchive>(wire).is_err());
     }
 }

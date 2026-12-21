@@ -43,6 +43,8 @@
 - 遮挡面积改为多个遮挡矩形的并集计算；`ObservedStructure` 反序列化强制运行信任校验，并要求主帧对象与未知区并集覆盖完整帧。旧 `StructureTree` 投影明确标记为有损，完整几何/mask/confidence/可见性仍以 `ObservedStructure` 为权威。
 - crop/mask 资产路径哈希包含 evidence ID、frame ID、对象 ID，跨证据不会碰撞；观测管线最终校验所有 crop/mask/unknown 引用均存在。平台坐标只接受已知 Retina/DPI 倍率，拒绝任意统一缩放；Windows COM 初始化配对释放。评测报告含平台分组。
 - BaseTreeVersion v2 已切换为直接持久化 `ObservedStructure`；归档、项目保存、版本比较和结构包导出均使用完整观察结构。旧 `StructureTree` 仅按需派生给纠错/合同兼容视图，不再作为第二事实源；`structure.json` schema 升至 `supernova.structure/v2`，导出同时打包版本引用的 crop/mask/unknown 资产。
+- v2 审查加固：observed node 与 unknown 两组 ID 强制互斥；项目保存和导出共用版本引用的 crop/mask/unknown 资产枚举；归档校验 payload 主帧与已分析帧均属于冻结快照；版本比较单独报告 unknown 变化；任务合同草稿直接从 `ObservedStructure` 读取目标几何、资产引用和置信度。
+- 产品决策 B：当前没有真实用户，开发期内部 v1 数据不迁移、不保留兼容读取；直接硬切 v2。v1.0.0 正式发布后的只读回放承诺从首个发布 Schema 起算。
 - 2 秒结果中的生成内容会被拒绝；空无障碍结果不会伪装成成功空树，而是产出明确 `unknown` 区域。
 - 当前未完成：复杂透明/遮挡/语义shape mask（当前为确定性对比 mask）；300 项真实任务数据与双平台 P95 测量；macOS 真实授权窗口端到端验证；Windows 实机运行验证。
 

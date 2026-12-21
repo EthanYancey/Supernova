@@ -96,6 +96,12 @@ pub struct BaseTreeVersion {
     pub tree_payload: ObservedStructure,
 }
 
+impl BaseTreeVersion {
+    pub fn referenced_asset_refs(&self) -> impl Iterator<Item = &str> + '_ {
+        self.tree_payload.referenced_asset_refs()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VersionComparison {
     pub left_id: VersionId,
@@ -109,6 +115,9 @@ pub struct VersionComparison {
     pub added_targets: Vec<String>,
     pub removed_targets: Vec<String>,
     pub changed_targets: Vec<String>,
+    pub added_unknowns: Vec<String>,
+    pub removed_unknowns: Vec<String>,
+    pub changed_unknowns: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -344,34 +353,43 @@ impl VersionTree {
             .tree_payload
             .nodes
             .keys()
-            .chain(left.tree_payload.unknowns.keys())
             .chain(right.tree_payload.nodes.keys())
-            .chain(right.tree_payload.unknowns.keys())
             .cloned()
             .collect();
         for target_id in all_target_ids {
-            let left_present = left.tree_payload.nodes.contains_key(&target_id)
-                || left.tree_payload.unknowns.contains_key(&target_id);
-            let right_present = right.tree_payload.nodes.contains_key(&target_id)
-                || right.tree_payload.unknowns.contains_key(&target_id);
-            if !left_present && right_present {
-                added_targets.push(target_id);
-            } else if left_present && !right_present {
-                removed_targets.push(target_id);
-            } else if left_present && right_present {
-                let changed = match (
-                    left.tree_payload.nodes.get(&target_id),
-                    right.tree_payload.nodes.get(&target_id),
-                    left.tree_payload.unknowns.get(&target_id),
-                    right.tree_payload.unknowns.get(&target_id),
-                ) {
-                    (Some(left), Some(right), _, _) => left != right,
-                    (_, _, Some(left), Some(right)) => left != right,
-                    _ => true,
-                };
-                if changed {
+            match (
+                left.tree_payload.nodes.get(&target_id),
+                right.tree_payload.nodes.get(&target_id),
+            ) {
+                (None, Some(_)) => added_targets.push(target_id),
+                (Some(_), None) => removed_targets.push(target_id),
+                (Some(left), Some(right)) if left != right => {
                     changed_targets.push(target_id);
                 }
+                _ => {}
+            }
+        }
+        let mut added_unknowns = Vec::new();
+        let mut removed_unknowns = Vec::new();
+        let mut changed_unknowns = Vec::new();
+        let all_unknown_ids: BTreeSet<_> = left
+            .tree_payload
+            .unknowns
+            .keys()
+            .chain(right.tree_payload.unknowns.keys())
+            .cloned()
+            .collect();
+        for unknown_id in all_unknown_ids {
+            match (
+                left.tree_payload.unknowns.get(&unknown_id),
+                right.tree_payload.unknowns.get(&unknown_id),
+            ) {
+                (None, Some(_)) => added_unknowns.push(unknown_id),
+                (Some(_), None) => removed_unknowns.push(unknown_id),
+                (Some(left), Some(right)) if left != right => {
+                    changed_unknowns.push(unknown_id);
+                }
+                _ => {}
             }
         }
         Ok(VersionComparison {
@@ -386,6 +404,9 @@ impl VersionTree {
             added_targets,
             removed_targets,
             changed_targets,
+            added_unknowns,
+            removed_unknowns,
+            changed_unknowns,
         })
     }
 
@@ -608,7 +629,21 @@ mod tests {
             3,
             feedback("split the card differently"),
             generation(3),
-            observed_structure(&["root", "card"]),
+            {
+                let mut structure = observed_structure(&["root", "card"]);
+                structure
+                    .insert_unknown(supernova_structure::UnknownRegion {
+                        unknown_id: "unknown:background".into(),
+                        frame_id: supernova_evidence::FrameId::new("frame-1").unwrap(),
+                        bbox: supernova_structure::NormalizedRect::full(),
+                        mask_ref: "mask://unknown/background".into(),
+                        reason: supernova_structure::UnknownReason::NoSemanticSignal,
+                        related_target_ids: Vec::new(),
+                        provenance: supernova_model::Provenance::Unknown,
+                    })
+                    .unwrap();
+                structure
+            },
         )
         .unwrap();
 
@@ -624,6 +659,12 @@ mod tests {
         assert_eq!(
             tree.compare(&root, &first).unwrap().added_targets,
             vec!["child".to_owned()]
+        );
+        let branch_comparison = tree.compare(&root, &branch).unwrap();
+        assert_eq!(branch_comparison.added_targets, vec!["card".to_owned()]);
+        assert_eq!(
+            branch_comparison.added_unknowns,
+            vec!["unknown:background".to_owned()]
         );
         tree.validate().unwrap();
     }
