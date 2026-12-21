@@ -329,6 +329,11 @@ pub enum OperationEvent {
         version_id: VersionId,
         operation_id: String,
     },
+    RegenerationCancelled {
+        evidence_id: EvidenceId,
+        parent_version_id: VersionId,
+        sample_id: Option<FeedbackSampleId>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -433,7 +438,8 @@ fn validate_event(event: &OperationEvent) -> Result<(), FeedbackError> {
         }
         OperationEvent::VersionStatusChanged { .. }
         | OperationEvent::VersionSwitched { .. }
-        | OperationEvent::ConflictDismissed { .. } => {}
+        | OperationEvent::ConflictDismissed { .. }
+        | OperationEvent::RegenerationCancelled { .. } => {}
     }
     Ok(())
 }

@@ -438,6 +438,33 @@ impl Workbench {
         })
     }
 
+    pub fn cancel_regeneration(
+        &mut self,
+        cancelled_at_ms: i64,
+    ) -> Result<Option<FeedbackSampleId>, WorkbenchError> {
+        let (parent_version_id, sample_id) = match self.regeneration.clone() {
+            Some(RegenerationView::AwaitingFeedback {
+                parent_version_id, ..
+            }) => (parent_version_id, None),
+            Some(RegenerationView::AwaitingResult {
+                parent_version_id,
+                sample_id,
+                ..
+            }) => (parent_version_id, Some(sample_id)),
+            None => return Err(WorkbenchError::NoPendingRegeneration),
+        };
+        self.operation_log.append(
+            cancelled_at_ms,
+            OperationEvent::RegenerationCancelled {
+                evidence_id: self.evidence_id.clone(),
+                parent_version_id,
+                sample_id: sample_id.clone(),
+            },
+        )?;
+        self.regeneration = None;
+        Ok(sample_id)
+    }
+
     pub fn switch_version(
         &mut self,
         version_id: &VersionId,
@@ -628,6 +655,14 @@ impl WorkbenchSnapshot {
                 if !version.tree_payload.nodes.contains_key(target_id) {
                     return Err(WorkbenchError::UnknownNode(target_id.clone()));
                 }
+                let has_children = version
+                    .tree_payload
+                    .nodes
+                    .values()
+                    .any(|node| node.parent_id.as_deref() == Some(target_id.as_str()));
+                if !has_children {
+                    return Err(WorkbenchError::NodeHasNoChildren(target_id.clone()));
+                }
             }
         }
         for sample in self.feedback.samples() {
@@ -670,8 +705,38 @@ impl WorkbenchSnapshot {
                 }
             }
         }
+        let mut last_statuses = BTreeMap::new();
+        let mut last_switch = None;
         for entry in self.operation_log.entries() {
             self.validate_log_event(&entry.event, versions)?;
+            match &entry.event {
+                OperationEvent::VersionStatusChanged {
+                    version_id, status, ..
+                } => {
+                    last_statuses.insert(version_id.clone(), *status);
+                }
+                OperationEvent::VersionSwitched { to_version_id, .. } => {
+                    last_switch = Some(to_version_id.clone());
+                }
+                _ => {}
+            }
+        }
+        for (version_id, logged_status) in last_statuses {
+            let version = versions
+                .get(&version_id)
+                .ok_or_else(|| VersionError::UnknownVersion(version_id.clone()))?;
+            if version.status != logged_status {
+                return Err(WorkbenchError::OperationLogMismatch(format!(
+                    "status for {version_id}"
+                )));
+            }
+        }
+        if let Some(version_id) = last_switch
+            && versions.current_version_id() != Some(&version_id)
+        {
+            return Err(WorkbenchError::OperationLogMismatch(
+                "final current version".into(),
+            ));
         }
         Ok(())
     }
@@ -686,14 +751,25 @@ impl WorkbenchSnapshot {
                 sample_id,
                 evidence_id,
                 parent_version_id,
-                ..
+                reasons,
+                free_text,
             } => {
                 self.require_log_evidence(evidence_id)?;
                 if versions.get(parent_version_id).is_none() {
                     return Err(VersionError::UnknownVersion(parent_version_id.clone()).into());
                 }
-                if self.feedback.get(sample_id).is_none() {
-                    return Err(WorkbenchError::MissingCalibrationSample(sample_id.clone()));
+                let sample = self
+                    .feedback
+                    .get(sample_id)
+                    .ok_or_else(|| WorkbenchError::MissingCalibrationSample(sample_id.clone()))?;
+                if &sample.evidence_id != evidence_id
+                    || &sample.parent_version_id != parent_version_id
+                    || &sample.feedback.reasons != reasons
+                    || &sample.feedback.free_text != free_text
+                {
+                    return Err(WorkbenchError::OperationLogMismatch(format!(
+                        "feedback sample {sample_id}"
+                    )));
                 }
             }
             OperationEvent::VersionGenerated {
@@ -703,14 +779,26 @@ impl WorkbenchSnapshot {
                 sample_id,
             } => {
                 self.require_log_evidence(evidence_id)?;
-                if versions.get(version_id).is_none() {
-                    return Err(VersionError::UnknownVersion(version_id.clone()).into());
-                }
+                let version = versions
+                    .get(version_id)
+                    .ok_or_else(|| VersionError::UnknownVersion(version_id.clone()))?;
                 if versions.get(parent_version_id).is_none() {
                     return Err(VersionError::UnknownVersion(parent_version_id.clone()).into());
                 }
-                if self.feedback.get(sample_id).is_none() {
-                    return Err(WorkbenchError::MissingCalibrationSample(sample_id.clone()));
+                let sample = self
+                    .feedback
+                    .get(sample_id)
+                    .ok_or_else(|| WorkbenchError::MissingCalibrationSample(sample_id.clone()))?;
+                let expected_feedback = sample.feedback.to_user_feedback()?;
+                if &version.evidence_id != evidence_id
+                    || version.parent_version_id.as_ref() != Some(parent_version_id)
+                    || &sample.evidence_id != evidence_id
+                    || &sample.parent_version_id != parent_version_id
+                    || version.feedback.as_ref() != Some(&expected_feedback)
+                {
+                    return Err(WorkbenchError::OperationLogMismatch(format!(
+                        "generated version {version_id}"
+                    )));
                 }
             }
             OperationEvent::VersionStatusChanged {
@@ -745,6 +833,26 @@ impl WorkbenchSnapshot {
                 self.require_log_evidence(evidence_id)?;
                 if versions.get(version_id).is_none() {
                     return Err(VersionError::UnknownVersion(version_id.clone()).into());
+                }
+            }
+            OperationEvent::RegenerationCancelled {
+                evidence_id,
+                parent_version_id,
+                sample_id,
+            } => {
+                self.require_log_evidence(evidence_id)?;
+                if versions.get(parent_version_id).is_none() {
+                    return Err(VersionError::UnknownVersion(parent_version_id.clone()).into());
+                }
+                if let Some(sample_id) = sample_id {
+                    let sample = self.feedback.get(sample_id).ok_or_else(|| {
+                        WorkbenchError::MissingCalibrationSample(sample_id.clone())
+                    })?;
+                    if &sample.parent_version_id != parent_version_id {
+                        return Err(WorkbenchError::OperationLogMismatch(format!(
+                            "cancelled sample {sample_id}"
+                        )));
+                    }
                 }
             }
         }
@@ -819,6 +927,8 @@ pub enum WorkbenchError {
     PendingSampleMismatch(FeedbackSampleId),
     #[error("operation log contains a different evidence id")]
     OperationLogEvidenceMismatch,
+    #[error("operation log does not match authoritative state: {0}")]
+    OperationLogMismatch(String),
     #[error("rollback target {target} is not a strict ancestor of current version {current}")]
     RollbackTargetNotAncestor {
         current: VersionId,
@@ -1056,6 +1166,11 @@ mod tests {
         assert!(workbench.operation_log().entries().is_empty());
         assert_eq!(view.controls.expand_label, EXPAND_EXISTING_LABEL);
         assert_eq!(view.controls.regenerate_label, REGENERATE_TREE_LABEL);
+        let expanded_snapshot = serde_json::to_value(workbench.snapshot()).unwrap();
+        assert!(serde_json::from_value::<WorkbenchSnapshot>(expanded_snapshot).is_ok());
+        let mut invalid_expansion = serde_json::to_value(workbench.snapshot()).unwrap();
+        invalid_expansion["expanded"]["v1"] = serde_json::json!(["button"]);
+        assert!(serde_json::from_value::<WorkbenchSnapshot>(invalid_expansion).is_err());
 
         assert_eq!(
             workbench.expand_node("button"),
@@ -1146,6 +1261,53 @@ mod tests {
         assert_eq!(restored.feedback_ledger().len(), 1);
         assert_eq!(restored.operation_log().entries().len(), 2);
         assert_eq!(restored.view().unwrap(), workbench.view().unwrap());
+
+        let mut tampered = serde_json::to_value(workbench.snapshot()).unwrap();
+        tampered["operation_log"]["entries"][0]["event"]["free_text"] =
+            serde_json::json!("different feedback");
+        assert!(serde_json::from_value::<WorkbenchSnapshot>(tampered).is_err());
+
+        let mut restored = restored;
+        let current = VersionId::new("v2").unwrap();
+        assert!(matches!(
+            restored
+                .begin_regeneration(
+                    RegenerationRequestId::new("cancel-empty").unwrap(),
+                    current.clone(),
+                )
+                .unwrap(),
+            RegenerationStart::FeedbackRequired(_)
+        ));
+        assert_eq!(restored.cancel_regeneration(6).unwrap(), None);
+        assert!(restored.view().unwrap().regeneration.is_none());
+
+        assert!(matches!(
+            restored
+                .begin_regeneration(
+                    RegenerationRequestId::new("cancel-sample").unwrap(),
+                    current
+                )
+                .unwrap(),
+            RegenerationStart::FeedbackRequired(_)
+        ));
+        restored
+            .submit_regeneration_feedback(
+                FeedbackSampleId::new("sample-cancelled").unwrap(),
+                feedback(),
+                7,
+            )
+            .unwrap();
+        assert_eq!(
+            restored.cancel_regeneration(8).unwrap(),
+            Some(FeedbackSampleId::new("sample-cancelled").unwrap())
+        );
+        assert_eq!(restored.feedback_ledger().len(), 2);
+        assert!(restored.view().unwrap().regeneration.is_none());
+        assert!(
+            restored.operation_log().entries().iter().any(|entry| {
+                matches!(entry.event, OperationEvent::RegenerationCancelled { .. })
+            })
+        );
     }
 
     #[test]

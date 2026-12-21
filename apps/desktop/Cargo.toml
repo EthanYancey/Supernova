@@ -5,7 +5,6 @@ edition.workspace = true
 
 [dependencies]
 serde.workspace = true
-serde_json.workspace = true
 supernova-archive = { path = "../../crates/archive" }
 supernova-corrections = { path = "../../crates/corrections" }
 supernova-evidence = { path = "../../crates/evidence" }
@@ -16,3 +15,4 @@ thiserror.workspace = true
 
 [dev-dependencies]
 supernova-model = { path = "../../crates/model" }
+serde_json.workspace = true
