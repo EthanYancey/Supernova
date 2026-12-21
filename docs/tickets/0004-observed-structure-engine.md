@@ -35,6 +35,7 @@
 - Windows 已实现 `WindowsAccessibilitySource`：通过 UI Automation 原始视图遍历控件，读取 Common Control Type、名称、Automation ID、启用/焦点/离屏状态和窗口相对布局；已通过 `x86_64-pc-windows-gnu` 交叉编译检查。
 - `build_with_assets` 可基于哈希绑定的主帧 RGBA 生成真实 PNG crop 与 mask；节点使用确定性 `contrast-v1` 前景对比 mask，未知区域使用 `region-v1`，无对比时回退全量 mask；输入像素尺寸或帧哈希不一致时拒绝生成。
 - `supernova-observation::freeze_and_build` 在冻结后立即抓取无障碍快照并构建结构/资产，最终再次校验 evidence、主帧、无障碍快照和结构输出全部绑定一致。
+- 新增 `structure_bench` 可复现暖引擎基准；Apple M4 上 128 节点/1440x900/含 831 个 PNG 资产的合成输入 P95 为 545.186 ms，记录见 `docs/bench/0004-structure-engine-lower-bound.md`。该结果仅是暖引擎下限，不替代真实任务、冷启动或 Windows 验证。
 - 2 秒结果中的生成内容会被拒绝；空无障碍结果不会伪装成成功空树，而是产出明确 `unknown` 区域。
 - 当前未完成：复杂透明/遮挡/语义shape mask（当前为确定性对比 mask）；300 项基准与双平台 P95 测量；短时序增强；macOS 真实授权窗口端到端验证；Windows 实机运行验证。
 

@@ -19,3 +19,6 @@ objc2-core-graphics = { version = "0.3.2", features = ["std", "CGWindow"], defau
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+serde_json.workspace = true
