@@ -390,6 +390,7 @@ pub struct CloudInferenceGrant {
     issued_at_ms: i64,
     expires_at_ms: i64,
     nonce: u64,
+    consent_epoch: u64,
 }
 
 impl CloudInferenceGrant {
@@ -403,6 +404,10 @@ impl CloudInferenceGrant {
 
     pub fn is_valid_at(&self, now_ms: i64) -> bool {
         now_ms >= self.issued_at_ms && now_ms <= self.expires_at_ms && self.nonce > 0
+    }
+
+    pub fn consent_epoch(&self) -> u64 {
+        self.consent_epoch
     }
 }
 
@@ -440,6 +445,7 @@ impl ConsentRegistry {
             .get(&input.account_id)
             .is_some_and(AccountConsent::cloud_inference_enabled)
         {
+            let consent_epoch = self.accounts[&input.account_id].inference_epoch();
             self.route_nonce = self.route_nonce.saturating_add(1);
             Ok(RouteDecision::CloudInference(CloudInferenceGrant {
                 account_id: input.account_id.clone(),
@@ -447,6 +453,7 @@ impl ConsentRegistry {
                 issued_at_ms: input.now_ms,
                 expires_at_ms: input.now_ms.saturating_add(CLOUD_ROUTE_GRANT_TTL_MS),
                 nonce: self.route_nonce,
+                consent_epoch,
             }))
         } else {
             Ok(RouteDecision::LocalDegraded {

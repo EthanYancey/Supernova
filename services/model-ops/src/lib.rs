@@ -4,7 +4,7 @@ use std::fmt::{Display, Formatter};
 use serde::{Deserialize, Deserializer, Serialize};
 use supernova_model_router::{
     AccountId, ConsentRegistry, MinimalDataPackage, PackageId, PackagePurpose, PackageRequest,
-    RouterError,
+    RouteDecision, RouteInput, RouterError,
 };
 use thiserror::Error;
 
@@ -403,6 +403,17 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
         request: PackageRequest,
     ) -> Result<MinimalDataPackage, OpsError> {
         Ok(self.consent.authorize_package(request)?)
+    }
+
+    pub fn consent(&self) -> &ConsentRegistry {
+        &self.consent
+    }
+
+    pub fn choose_inference_route(
+        &mut self,
+        input: &RouteInput,
+    ) -> Result<RouteDecision, OpsError> {
+        Ok(self.consent.choose_inference_route(input)?)
     }
 
     pub fn intake(&mut self, package: MinimalDataPackage, at_ms: i64) -> Result<(), OpsError> {
@@ -1732,7 +1743,21 @@ mod tests {
             Err(OpsError::Router(RouterError::ConsentRequired))
         ));
         ops.enable_cloud_inference(template.account_id().clone(), 22);
+        let route = ops
+            .choose_inference_route(&RouteInput {
+                account_id: template.account_id().clone(),
+                device_id: template.device_id().clone(),
+                online: true,
+                local_confidence: 0.1,
+                edge_budget_exceeded: true,
+                now_ms: 22,
+            })
+            .unwrap();
+        assert!(matches!(&route, RouteDecision::CloudInference(_)));
         let authorized = ops.authorize_package(request).unwrap();
+        if let RouteDecision::CloudInference(grant) = route {
+            assert_eq!(grant.consent_epoch(), authorized.consent_epoch());
+        }
         ops.intake(authorized, 22).unwrap();
     }
 }

@@ -264,6 +264,7 @@ impl CandidateJob {
             || context.package.purpose() != PackagePurpose::Inference
             || context.package.source_evidence_id() != &context.base.evidence_id
             || !context.grant.is_valid_at(context.now_ms)
+            || context.grant.consent_epoch() != context.package.consent_epoch()
             || context.grant.account_id() != context.package.account_id()
             || context.grant.device_id() != context.package.device_id()
         {
