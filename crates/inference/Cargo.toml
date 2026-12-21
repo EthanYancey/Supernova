@@ -4,7 +4,10 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+hex.workspace = true
+png = "0.18"
 serde.workspace = true
+sha2.workspace = true
 supernova-evidence = { path = "../evidence" }
 supernova-model = { path = "../model" }
 supernova-structure = { path = "../structure" }

@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use supernova_evidence::{EvidenceId, EvidenceSnapshot, FrameId};
@@ -66,6 +67,47 @@ mod macos;
 pub use macos::MacOsAccessibilitySource;
 
 pub struct ObservedStructureEngine;
+
+#[derive(Clone)]
+pub struct ObservedFrame {
+    pub frame_id: FrameId,
+    pub width: u32,
+    pub height: u32,
+    pixels: Arc<[u8]>,
+}
+
+impl ObservedFrame {
+    pub fn from_rgba(
+        frame_id: FrameId,
+        width: u32,
+        height: u32,
+        pixels: impl Into<Vec<u8>>,
+    ) -> Result<Self, InferenceError> {
+        let pixels = pixels.into();
+        let expected = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|pixels| pixels.checked_mul(4))
+            .ok_or(InferenceError::InvalidPixelBuffer)?;
+        if width == 0 || height == 0 || pixels.len() != expected {
+            return Err(InferenceError::InvalidPixelBuffer);
+        }
+        Ok(Self {
+            frame_id,
+            width,
+            height,
+            pixels: pixels.into(),
+        })
+    }
+
+    pub fn pixels(&self) -> &[u8] {
+        &self.pixels
+    }
+}
+
+pub struct StructureArtifacts {
+    pub structure: ObservedStructure,
+    pub assets: BTreeMap<String, Vec<u8>>,
+}
 
 impl ObservedStructureEngine {
     pub fn build(
@@ -200,6 +242,40 @@ impl ObservedStructureEngine {
             .map_err(InferenceError::Structure)?;
         Ok(structure)
     }
+
+    pub fn build_with_assets(
+        &self,
+        evidence: &EvidenceSnapshot,
+        snapshot: &AccessibilitySnapshot,
+        pixels: &ObservedFrame,
+    ) -> Result<StructureArtifacts, InferenceError> {
+        let mut structure = self.build(evidence, snapshot)?;
+        let frame = evidence
+            .frames()
+            .iter()
+            .find(|frame| frame.frame_id == pixels.frame_id)
+            .ok_or(InferenceError::PixelFrameMismatch)?;
+        if frame.width != pixels.width
+            || frame.height != pixels.height
+            || frame_hash(pixels.width, pixels.height, pixels.pixels()) != frame.frame_hash
+        {
+            return Err(InferenceError::PixelFrameMismatch);
+        }
+        let assets = assets::attach_rect_assets(&mut structure, pixels)?;
+        structure
+            .validate_base_tree()
+            .map_err(InferenceError::Structure)?;
+        Ok(StructureArtifacts { structure, assets })
+    }
+}
+
+fn frame_hash(width: u32, height: u32, pixels: &[u8]) -> String {
+    let mut hash = sha2::Sha256::new();
+    use sha2::Digest;
+    hash.update(width.to_le_bytes());
+    hash.update(height.to_le_bytes());
+    hash.update(pixels);
+    hex::encode(hash.finalize())
 }
 
 fn validate_snapshot_binding(
@@ -412,6 +488,12 @@ pub enum InferenceError {
     InvalidUnknownRegion,
     #[error("unknown region identity must not be empty")]
     InvalidUnknownIdentity,
+    #[error("pixel frame does not match the primary frozen frame")]
+    PixelFrameMismatch,
+    #[error("RGBA pixel buffer is invalid")]
+    InvalidPixelBuffer,
+    #[error("mask/crop asset could not be encoded")]
+    AssetEncoding,
     #[error("frozen frame has no parseable native window id")]
     MissingNativeWindowId,
     #[error("native window is no longer available")]
@@ -426,12 +508,15 @@ pub enum InferenceError {
     Structure(#[from] StructureError),
 }
 
+mod assets;
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use supernova_evidence::{EvidenceFrame, EvidenceSnapshot};
 
     fn evidence() -> EvidenceSnapshot {
+        let pixels = vec![0u8; 1000 * 500 * 4];
         EvidenceSnapshot::freeze(
             FrameId::new("frame-1").unwrap(),
             vec![EvidenceFrame {
@@ -442,7 +527,7 @@ mod tests {
                 scale: 1.0,
                 display_id: "display-1".into(),
                 source_window: None,
-                frame_hash: "hash".into(),
+                frame_hash: frame_hash(1000, 500, &pixels),
                 asset_ref: "frames/frame-1.rgba".into(),
             }],
             20,
@@ -613,5 +698,33 @@ mod tests {
         let expected_legacy_nodes = first.nodes.len() + first.unknowns.len();
         let legacy = first.into_structure_tree().unwrap();
         assert_eq!(legacy.len(), expected_legacy_nodes);
+    }
+
+    #[test]
+    fn generates_bound_crop_and_mask_png_assets() {
+        let evidence = evidence();
+        let input = snapshot(&evidence, vec![node("save", 100.0, 50.0, 200.0, 100.0, 1)]);
+        let pixels = ObservedFrame::from_rgba(
+            evidence.primary_frame_id().clone(),
+            1000,
+            500,
+            vec![0u8; 1000 * 500 * 4],
+        )
+        .unwrap();
+        let artifacts = ObservedStructureEngine
+            .build_with_assets(&evidence, &input, &pixels)
+            .unwrap();
+        let save = artifacts.structure.nodes.get("ax:save").unwrap();
+        assert!(save.crop_ref.starts_with("assets/crops/"));
+        assert!(save.mask_ref.starts_with("assets/masks/"));
+        assert!(artifacts.assets[&save.crop_ref].starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(artifacts.assets[&save.mask_ref].starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(
+            artifacts
+                .structure
+                .unknowns
+                .values()
+                .all(|unknown| artifacts.assets.contains_key(&unknown.mask_ref))
+        );
     }
 }
