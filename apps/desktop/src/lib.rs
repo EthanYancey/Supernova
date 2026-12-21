@@ -713,6 +713,8 @@ impl WorkbenchSnapshot {
         }
         let mut last_statuses = BTreeMap::new();
         let mut last_switch = None;
+        let mut feedback_log_times = BTreeMap::new();
+        let mut generated_log_times = BTreeMap::new();
         for entry in self.operation_log.entries() {
             self.validate_log_event(&entry.event, versions)?;
             match &entry.event {
@@ -726,8 +728,55 @@ impl WorkbenchSnapshot {
                 }
                 OperationEvent::VersionGenerated { version_id, .. } => {
                     last_switch = Some(version_id.clone());
+                    if generated_log_times
+                        .insert(version_id.clone(), entry.recorded_at_ms)
+                        .is_some()
+                    {
+                        return Err(WorkbenchError::OperationLogMismatch(format!(
+                            "duplicate generation event for {version_id}"
+                        )));
+                    }
+                }
+                OperationEvent::FeedbackSubmitted { sample_id, .. }
+                    if feedback_log_times.contains_key(sample_id) =>
+                {
+                    return Err(WorkbenchError::OperationLogMismatch(format!(
+                        "duplicate feedback event for {sample_id}"
+                    )));
+                }
+                OperationEvent::FeedbackSubmitted { sample_id, .. } => {
+                    feedback_log_times.insert(sample_id.clone(), entry.recorded_at_ms);
                 }
                 _ => {}
+            }
+        }
+        if feedback_log_times.len() != self.feedback.len() {
+            return Err(WorkbenchError::OperationLogMismatch(
+                "feedback sample/event cardinality".into(),
+            ));
+        }
+        for sample in self.feedback.samples() {
+            let logged_at = feedback_log_times.get(&sample.sample_id).ok_or_else(|| {
+                WorkbenchError::OperationLogMismatch(format!(
+                    "feedback event for orphan sample {}",
+                    sample.sample_id
+                ))
+            })?;
+            if *logged_at != sample.submitted_at_ms {
+                return Err(WorkbenchError::OperationLogMismatch(format!(
+                    "submission time for sample {}",
+                    sample.sample_id
+                )));
+            }
+        }
+        for (version_id, logged_at) in generated_log_times {
+            let version = versions
+                .get(&version_id)
+                .ok_or_else(|| VersionError::UnknownVersion(version_id.clone()))?;
+            if version.created_at_ms != logged_at {
+                return Err(WorkbenchError::OperationLogMismatch(format!(
+                    "generation time for version {version_id}"
+                )));
             }
         }
         for (version_id, logged_status) in last_statuses {
@@ -1293,6 +1342,23 @@ mod tests {
         tampered["operation_log"]["entries"][0]["event"]["free_text"] =
             serde_json::json!("different feedback");
         assert!(serde_json::from_value::<WorkbenchSnapshot>(tampered).is_err());
+
+        let mut orphan = serde_json::to_value(workbench.snapshot()).unwrap();
+        let mut orphan_sample = orphan["feedback"]["samples"]["sample-1"].clone();
+        orphan_sample["sample_id"] = serde_json::json!("orphan-sample");
+        orphan["feedback"]["samples"]["orphan-sample"] = orphan_sample;
+        assert!(serde_json::from_value::<WorkbenchSnapshot>(orphan).is_err());
+
+        let mut feedback_time = serde_json::to_value(workbench.snapshot()).unwrap();
+        feedback_time["feedback"]["samples"]["sample-1"]["submitted_at_ms"] =
+            serde_json::json!(999);
+        assert!(serde_json::from_value::<WorkbenchSnapshot>(feedback_time).is_err());
+
+        let mut generation_time = serde_json::to_value(workbench.snapshot()).unwrap();
+        generation_time["archive"]["records"]
+            .get_mut(evidence_id.as_str())
+            .unwrap()["versions"]["nodes"]["v2"]["created_at_ms"] = serde_json::json!(999);
+        assert!(serde_json::from_value::<WorkbenchSnapshot>(generation_time).is_err());
 
         let mut restored = restored;
         let current = VersionId::new("v2").unwrap();
