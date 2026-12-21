@@ -119,6 +119,15 @@ impl ObservedStructureEngine {
         evidence: &EvidenceSnapshot,
         snapshot: &AccessibilitySnapshot,
     ) -> Result<ObservedStructure, InferenceError> {
+        self.build_internal(evidence, snapshot, None)
+    }
+
+    fn build_internal(
+        &self,
+        evidence: &EvidenceSnapshot,
+        snapshot: &AccessibilitySnapshot,
+        pixels: Option<&ObservedFrame>,
+    ) -> Result<ObservedStructure, InferenceError> {
         validate_snapshot_binding(evidence, snapshot)?;
         let frame = evidence
             .frames()
@@ -240,7 +249,51 @@ impl ObservedStructureEngine {
                 )?;
             }
         }
-        add_unknown_residue(&candidates, &snapshot.inaccessible_regions, &mut structure)?;
+        let mut fallback_bboxes = Vec::new();
+        if let Some(pixels) = pixels {
+            let mut blocked: Vec<_> = candidates.iter().map(|(_, bbox)| *bbox).collect();
+            for region in &snapshot.inaccessible_regions {
+                if let Ok(bbox) = NormalizedRect::new(
+                    region.pixel_bbox.x,
+                    region.pixel_bbox.y,
+                    region.pixel_bbox.x + region.pixel_bbox.width,
+                    region.pixel_bbox.y + region.pixel_bbox.height,
+                ) {
+                    blocked.push(bbox);
+                }
+            }
+            for region in pixel_fallback::detect_regions(pixels, &blocked) {
+                fallback_bboxes.push(region.bbox);
+                structure
+                    .insert_node(ObservedNode {
+                        target_id: region.region_id.clone(),
+                        frame_id: snapshot.frame_id.clone(),
+                        parent_id: None,
+                        z_index: 0,
+                        role: "visual_region".into(),
+                        label: None,
+                        state: None,
+                        bbox: region.bbox,
+                        mask_ref: format!("mask://contrast/{}", region.region_id),
+                        crop_ref: format!(
+                            "crop://frame/{}/{}",
+                            snapshot.frame_id, region.region_id
+                        ),
+                        visibility: Visibility::Visible,
+                        visible_ratio: 1.0,
+                        occluded_by: Vec::new(),
+                        provenance: Provenance::Observed,
+                        confidence: region.confidence,
+                    })
+                    .map_err(InferenceError::Structure)?;
+            }
+        }
+        add_unknown_residue(
+            &candidates,
+            &snapshot.inaccessible_regions,
+            &fallback_bboxes,
+            &mut structure,
+        )?;
         structure
             .validate_base_tree()
             .map_err(InferenceError::Structure)?;
@@ -346,24 +399,32 @@ impl ObservedStructureEngine {
         snapshot: &AccessibilitySnapshot,
         pixels: &ObservedFrame,
     ) -> Result<StructureArtifacts, InferenceError> {
-        let mut structure = self.build(evidence, snapshot)?;
-        let frame = evidence
-            .frames()
-            .iter()
-            .find(|frame| frame.frame_id == pixels.frame_id)
-            .ok_or(InferenceError::PixelFrameMismatch)?;
-        if frame.width != pixels.width
-            || frame.height != pixels.height
-            || frame_hash(pixels.width, pixels.height, pixels.pixels()) != frame.frame_hash
-        {
-            return Err(InferenceError::PixelFrameMismatch);
-        }
+        validate_primary_pixels(evidence, pixels)?;
+        let mut structure = self.build_internal(evidence, snapshot, Some(pixels))?;
         let assets = assets::attach_rect_assets(&mut structure, pixels)?;
         structure
             .validate_base_tree()
             .map_err(InferenceError::Structure)?;
         Ok(StructureArtifacts { structure, assets })
     }
+}
+
+fn validate_primary_pixels(
+    evidence: &EvidenceSnapshot,
+    pixels: &ObservedFrame,
+) -> Result<(), InferenceError> {
+    let frame = evidence
+        .frames()
+        .iter()
+        .find(|frame| frame.frame_id == pixels.frame_id)
+        .ok_or(InferenceError::PixelFrameMismatch)?;
+    if frame.width != pixels.width
+        || frame.height != pixels.height
+        || frame_hash(pixels.width, pixels.height, pixels.pixels()) != frame.frame_hash
+    {
+        return Err(InferenceError::PixelFrameMismatch);
+    }
+    Ok(())
 }
 
 fn frame_hash(width: u32, height: u32, pixels: &[u8]) -> String {
@@ -445,12 +506,14 @@ fn add_inaccessible_if_outside(
 fn add_unknown_residue(
     candidates: &[(&AccessibilityNode, NormalizedRect)],
     explicit: &[InaccessibleRegion],
+    fallback: &[NormalizedRect],
     structure: &mut ObservedStructure,
 ) -> Result<(), InferenceError> {
     let mut covered = Vec::new();
     for (_, bbox) in candidates {
         covered.push(*bbox);
     }
+    covered.extend_from_slice(fallback);
     for region in explicit {
         if region.region_id.trim().is_empty() {
             return Err(InferenceError::InvalidUnknownIdentity);
@@ -693,6 +756,7 @@ pub enum InferenceError {
 
 mod assets;
 pub mod evaluation;
+mod pixel_fallback;
 
 #[cfg(test)]
 mod tests {
@@ -910,6 +974,70 @@ mod tests {
                 .values()
                 .all(|unknown| artifacts.assets.contains_key(&unknown.mask_ref))
         );
+    }
+
+    #[test]
+    fn pixel_fallback_adds_uncovered_visual_region_without_overlapping_unknowns() {
+        let width = 1000;
+        let height = 500;
+        let mut pixels = vec![0u8; width * height * 4];
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            pixel[3] = 255;
+        }
+        for y in 200..232 {
+            for x in 200..232 {
+                let offset = (y * width + x) * 4;
+                pixels[offset..offset + 4].copy_from_slice(&[240, 240, 240, 255]);
+            }
+        }
+        let frame_id = FrameId::new("frame-pixel-fallback").unwrap();
+        let evidence = EvidenceSnapshot::freeze(
+            frame_id.clone(),
+            vec![EvidenceFrame {
+                frame_id: frame_id.clone(),
+                captured_at_ms: 1,
+                width: width as u32,
+                height: height as u32,
+                scale: 1.0,
+                display_id: "display".into(),
+                source_window: None,
+                frame_hash: frame_hash(width as u32, height as u32, &pixels),
+                asset_ref: "frames/fallback.rgba".into(),
+            }],
+            2,
+            "privacy/v1",
+        )
+        .unwrap();
+        let snapshot = AccessibilitySnapshot {
+            evidence_id: evidence.evidence_id().clone(),
+            frame_id: frame_id.clone(),
+            captured_at_ms: 1,
+            provider_version: "empty-ax/v1".into(),
+            nodes: Vec::new(),
+            inaccessible_regions: Vec::new(),
+        };
+        let observed_pixels =
+            ObservedFrame::from_rgba(frame_id, width as u32, height as u32, pixels).unwrap();
+        let artifacts = ObservedStructureEngine
+            .build_with_assets(&evidence, &snapshot, &observed_pixels)
+            .unwrap();
+        let fallback = artifacts
+            .structure
+            .nodes
+            .values()
+            .find(|node| node.role == "visual_region")
+            .expect("uncovered bright block should become an observed visual region");
+        assert_eq!(fallback.provenance, Provenance::Observed);
+        assert!(fallback.bbox.x_min <= 0.20 && fallback.bbox.x_max >= 0.23);
+        assert!(
+            artifacts
+                .structure
+                .unknowns
+                .values()
+                .all(|unknown| !unknown.bbox.intersects(fallback.bbox))
+        );
+        assert!(artifacts.assets.contains_key(&fallback.crop_ref));
+        assert!(artifacts.assets.contains_key(&fallback.mask_ref));
     }
 
     #[test]
