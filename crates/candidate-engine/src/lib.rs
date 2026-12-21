@@ -207,6 +207,15 @@ pub trait CandidateModel {
     -> Result<Vec<CandidateNode>, CandidateError>;
 }
 
+pub struct CandidateRunContext<'a> {
+    pub base: &'a BaseTreeVersion,
+    pub package: &'a MinimalDataPackage,
+    pub consent: &'a ConsentRegistry,
+    pub grant: CloudInferenceGrant,
+    pub now_ms: i64,
+    pub reserved_user_ids: &'a BTreeSet<String>,
+}
+
 impl CandidateJob {
     pub fn after_base(
         job_id: CandidateJobId,
@@ -248,23 +257,20 @@ impl CandidateJob {
 
     pub fn run(
         &mut self,
-        base: &BaseTreeVersion,
-        package: &MinimalDataPackage,
-        consent: &ConsentRegistry,
-        grant: &CloudInferenceGrant,
+        context: CandidateRunContext<'_>,
         model: &mut impl CandidateModel,
-        reserved_user_ids: &BTreeSet<String>,
     ) -> Result<(), CandidateError> {
-        if !consent.validate_package(package)
-            || package.purpose() != PackagePurpose::Inference
-            || package.source_evidence_id() != &base.evidence_id
-            || grant.account_id() != package.account_id()
-            || grant.device_id() != package.device_id()
+        if !context.consent.validate_package(context.package)
+            || context.package.purpose() != PackagePurpose::Inference
+            || context.package.source_evidence_id() != &context.base.evidence_id
+            || !context.grant.is_valid_at(context.now_ms)
+            || context.grant.account_id() != context.package.account_id()
+            || context.grant.device_id() != context.package.device_id()
         {
             return Err(CandidateError::InvalidRemotePackage);
         }
         self.start()?;
-        let nodes = match model.infer(package) {
+        let nodes = match model.infer(context.package) {
             Ok(nodes) => nodes,
             Err(error) => {
                 self.state = CandidateJobState::Failed {
@@ -273,7 +279,7 @@ impl CandidateJob {
                 return Err(error);
             }
         };
-        self.finish_run(base, nodes, reserved_user_ids)
+        self.finish_run(context.base, nodes, context.reserved_user_ids)
     }
 
     fn finish_run(
@@ -504,6 +510,7 @@ mod tests {
                 online: true,
                 local_confidence: 0.1,
                 edge_budget_exceeded: true,
+                now_ms: 1,
             })
             .unwrap();
         let RouteDecision::CloudInference(grant) = route else {
@@ -526,12 +533,15 @@ mod tests {
         let mut job =
             CandidateJob::after_base(CandidateJobId::new("job-model").unwrap(), &base).unwrap();
         job.run(
-            &base,
-            &package,
-            &consent,
-            &grant,
+            CandidateRunContext {
+                base: &base,
+                package: &package,
+                consent: &consent,
+                grant,
+                now_ms: 2,
+                reserved_user_ids: &BTreeSet::new(),
+            },
             &mut OneCandidate,
-            &BTreeSet::new(),
         )
         .unwrap();
         assert!(matches!(job.state(), CandidateJobState::Succeeded { .. }));

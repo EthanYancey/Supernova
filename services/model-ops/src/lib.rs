@@ -725,6 +725,13 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
         if !failures.is_empty() {
             return Err(OpsError::BatchDeletionFailed(failures));
         }
+        let job = self
+            .deletions
+            .get(operation_id)
+            .expect("selected deletion job exists");
+        if job.backup_failure.is_some() && !job.backup_completed {
+            return Err(OpsError::BackupDeletionNotDue(job.backup_due_at_ms));
+        }
         Ok(())
     }
 
@@ -1702,5 +1709,30 @@ mod tests {
                 pkg.package_id().clone()
             ))
         );
+    }
+
+    #[test]
+    fn runtime_consent_can_enable_and_authorize_without_rebuilding_control_plane() {
+        let template = package(PackagePurpose::Inference, 20);
+        let request = PackageRequest {
+            package_id: PackageId::new("runtime-package").unwrap(),
+            account_id: template.account_id().clone(),
+            device_id: template.device_id().clone(),
+            purpose: PackagePurpose::Inference,
+            source_evidence_id: template.source_evidence_id().clone(),
+            source_record_ids: vec!["record-runtime".into()],
+            opaque_payload_ref: "opaque://runtime".into(),
+            content_sha256: "d".repeat(64),
+            created_at_ms: 21,
+            training_kind: None,
+        };
+        let mut ops = DeterministicModelOps::deterministic(ConsentRegistry::default());
+        assert!(matches!(
+            ops.authorize_package(request.clone()),
+            Err(OpsError::Router(RouterError::ConsentRequired))
+        ));
+        ops.enable_cloud_inference(template.account_id().clone(), 22);
+        let authorized = ops.authorize_package(request).unwrap();
+        ops.intake(authorized, 22).unwrap();
     }
 }

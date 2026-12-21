@@ -8,6 +8,7 @@ use thiserror::Error;
 pub const CLOUD_INFERENCE_RETENTION_MS: i64 = 24 * 60 * 60 * 1_000;
 pub const TRAINING_DATA_RETENTION_MS: i64 = 60 * 24 * 60 * 60 * 1_000;
 pub const LOCAL_CONFIDENCE_FLOOR: f64 = 0.8;
+pub const CLOUD_ROUTE_GRANT_TTL_MS: i64 = 30_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(transparent)]
@@ -141,6 +142,7 @@ impl AccountConsent {
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
 pub struct ConsentRegistry {
     accounts: BTreeMap<AccountId, AccountConsent>,
+    route_nonce: u64,
 }
 
 impl ConsentRegistry {
@@ -378,12 +380,16 @@ pub struct RouteInput {
     pub online: bool,
     pub local_confidence: f64,
     pub edge_budget_exceeded: bool,
+    pub now_ms: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct CloudInferenceGrant {
     account_id: AccountId,
     device_id: DeviceId,
+    issued_at_ms: i64,
+    expires_at_ms: i64,
+    nonce: u64,
 }
 
 impl CloudInferenceGrant {
@@ -394,9 +400,13 @@ impl CloudInferenceGrant {
     pub fn device_id(&self) -> &DeviceId {
         &self.device_id
     }
+
+    pub fn is_valid_at(&self, now_ms: i64) -> bool {
+        now_ms >= self.issued_at_ms && now_ms <= self.expires_at_ms && self.nonce > 0
+    }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum RouteDecision {
     Local,
     CloudInference(CloudInferenceGrant),
@@ -411,7 +421,10 @@ pub enum DegradedReason {
 }
 
 impl ConsentRegistry {
-    pub fn choose_inference_route(&self, input: &RouteInput) -> Result<RouteDecision, RouterError> {
+    pub fn choose_inference_route(
+        &mut self,
+        input: &RouteInput,
+    ) -> Result<RouteDecision, RouterError> {
         if !input.local_confidence.is_finite() || !(0.0..=1.0).contains(&input.local_confidence) {
             return Err(RouterError::InvalidConfidence);
         }
@@ -427,9 +440,13 @@ impl ConsentRegistry {
             .get(&input.account_id)
             .is_some_and(AccountConsent::cloud_inference_enabled)
         {
+            self.route_nonce = self.route_nonce.saturating_add(1);
             Ok(RouteDecision::CloudInference(CloudInferenceGrant {
                 account_id: input.account_id.clone(),
                 device_id: input.device_id.clone(),
+                issued_at_ms: input.now_ms,
+                expires_at_ms: input.now_ms.saturating_add(CLOUD_ROUTE_GRANT_TTL_MS),
+                nonce: self.route_nonce,
             }))
         } else {
             Ok(RouteDecision::LocalDegraded {
@@ -598,6 +615,7 @@ mod tests {
             online: false,
             local_confidence: 0.2,
             edge_budget_exceeded: true,
+            now_ms: 10,
         };
         assert_eq!(
             registry.choose_inference_route(&input).unwrap(),
