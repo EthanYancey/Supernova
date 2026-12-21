@@ -381,9 +381,25 @@ pub struct RouteInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloudInferenceGrant {
+    account_id: AccountId,
+    device_id: DeviceId,
+}
+
+impl CloudInferenceGrant {
+    pub fn account_id(&self) -> &AccountId {
+        &self.account_id
+    }
+
+    pub fn device_id(&self) -> &DeviceId {
+        &self.device_id
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RouteDecision {
     Local,
-    CloudInference,
+    CloudInference(CloudInferenceGrant),
     LocalDegraded { reason: DegradedReason },
 }
 
@@ -411,7 +427,10 @@ impl ConsentRegistry {
             .get(&input.account_id)
             .is_some_and(AccountConsent::cloud_inference_enabled)
         {
-            Ok(RouteDecision::CloudInference)
+            Ok(RouteDecision::CloudInference(CloudInferenceGrant {
+                account_id: input.account_id.clone(),
+                device_id: input.device_id.clone(),
+            }))
         } else {
             Ok(RouteDecision::LocalDegraded {
                 reason: DegradedReason::CloudDisabled,
@@ -460,7 +479,7 @@ impl PrivateAdapterStore for MemoryPrivateAdapterStore {
     }
 }
 
-#[derive(Debug, Error, PartialEq)]
+#[derive(Debug, Error, PartialEq, Eq)]
 pub enum RouterError {
     #[error("{0} identifier must not be empty")]
     EmptyIdentifier(&'static str),
@@ -595,10 +614,10 @@ mod tests {
             }
         );
         registry.enable_cloud_inference(account, 2);
-        assert_eq!(
+        assert!(matches!(
             registry.choose_inference_route(&online).unwrap(),
-            RouteDecision::CloudInference
-        );
+            RouteDecision::CloudInference(_)
+        ));
         let package = registry
             .authorize_package(package_request(PackagePurpose::Inference))
             .unwrap();

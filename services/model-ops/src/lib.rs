@@ -3,7 +3,8 @@ use std::fmt::{Display, Formatter};
 
 use serde::{Deserialize, Deserializer, Serialize};
 use supernova_model_router::{
-    AccountId, ConsentRegistry, MinimalDataPackage, PackageId, PackagePurpose,
+    AccountId, ConsentRegistry, MinimalDataPackage, PackageId, PackagePurpose, PackageRequest,
+    RouterError,
 };
 use thiserror::Error;
 
@@ -133,6 +134,7 @@ impl SignatureVerifier for DeterministicSignatureVerifier {
 pub trait TrainingBackend {
     fn start(&mut self, job_id: &TrainingJobId, packages: &[PackageId]) -> Result<(), String>;
     fn evaluate(&mut self, job_id: &TrainingJobId) -> Result<GateReport, String>;
+    fn cancel(&mut self, job_id: &TrainingJobId, reason: &str) -> Result<(), String>;
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -150,6 +152,10 @@ impl TrainingBackend for DeterministicTrainingBackend {
             regression_passed: true,
             privacy_security_passed: true,
         })
+    }
+
+    fn cancel(&mut self, _job_id: &TrainingJobId, _reason: &str) -> Result<(), String> {
+        Ok(())
     }
 }
 
@@ -384,6 +390,21 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
         &mut self.backend
     }
 
+    pub fn enable_cloud_inference(&mut self, account_id: AccountId, at_ms: i64) {
+        self.consent.enable_cloud_inference(account_id, at_ms);
+    }
+
+    pub fn grant_training(&mut self, account_id: AccountId, at_ms: i64) {
+        self.consent.grant_training(account_id, at_ms);
+    }
+
+    pub fn authorize_package(
+        &self,
+        request: PackageRequest,
+    ) -> Result<MinimalDataPackage, OpsError> {
+        Ok(self.consent.authorize_package(request)?)
+    }
+
     pub fn intake(&mut self, package: MinimalDataPackage, at_ms: i64) -> Result<(), OpsError> {
         if package.expires_at_ms() <= package.created_at_ms() {
             return Err(OpsError::InvalidRetention);
@@ -503,7 +524,7 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
             AuditAction::DeletionRequested,
             package_id.as_str(),
         );
-        self.cancel_training_for_package(package_id, now_ms);
+        failures.extend(self.cancel_training_for_package(package_id, now_ms));
         for scope in IMMEDIATE_DELETION_SCOPES {
             match self.backend.delete_scope(package_id, scope) {
                 Ok(()) => {
@@ -546,9 +567,9 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
         Ok(())
     }
 
-    fn cancel_training_for_package(&mut self, package_id: &PackageId, now_ms: i64) {
+    fn cancel_training_for_package(&mut self, package_id: &PackageId, now_ms: i64) -> Vec<String> {
         let mut cancelled_jobs = Vec::new();
-        for job in self.training.values_mut() {
+        for job in self.training.values() {
             if job.packages.contains(package_id)
                 && matches!(
                     job.state,
@@ -557,20 +578,43 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
                         | TrainingState::Evaluated { .. }
                 )
             {
-                job.state = TrainingState::Cancelled {
-                    message: format!("package deleted: {package_id}"),
-                };
                 cancelled_jobs.push(job.job_id.clone());
             }
         }
+        let reason = format!("package deleted: {package_id}");
+        let mut failures = Vec::new();
         for job_id in cancelled_jobs {
-            self.audit(
-                now_ms,
-                "deletion",
-                AuditAction::TrainingCancelled,
-                job_id.as_str(),
-            );
+            match self.training_backend.cancel(&job_id, &reason) {
+                Ok(()) => {
+                    if let Some(job) = self.training.get_mut(&job_id) {
+                        job.state = TrainingState::Cancelled {
+                            message: reason.clone(),
+                        };
+                    }
+                    self.audit(
+                        now_ms,
+                        "deletion",
+                        AuditAction::TrainingCancelled,
+                        job_id.as_str(),
+                    );
+                }
+                Err(message) => {
+                    if let Some(job) = self.training.get_mut(&job_id) {
+                        job.state = TrainingState::Failed {
+                            message: message.clone(),
+                        };
+                    }
+                    self.audit(
+                        now_ms,
+                        "deletion",
+                        AuditAction::TrainingFailed,
+                        job_id.as_str(),
+                    );
+                    failures.push(format!("cancel {job_id}: {message}"));
+                }
+            }
         }
+        failures
     }
 
     pub fn retry_deletion(
@@ -770,7 +814,7 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
         Ok(())
     }
 
-    pub fn start_training(&mut self, job_id: &TrainingJobId, at_ms: i64) -> Result<(), OpsError> {
+    fn start_training(&mut self, job_id: &TrainingJobId, at_ms: i64) -> Result<(), OpsError> {
         let job = self
             .training
             .get(job_id)
@@ -1259,6 +1303,8 @@ pub enum OpsError {
     NotActiveModel(ModelVersion),
     #[error("no previous stable model is available for rollback")]
     NoPreviousStableModel,
+    #[error(transparent)]
+    Router(#[from] RouterError),
 }
 
 pub type DeterministicModelOps = ModelOps<DeterministicBackend, DeterministicSignatureVerifier>;

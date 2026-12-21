@@ -3,7 +3,9 @@ use std::fmt::{Display, Formatter};
 
 use serde::{Deserialize, Serialize};
 use supernova_evidence::EvidenceId;
-use supernova_model_router::{ConsentRegistry, MinimalDataPackage, PackagePurpose};
+use supernova_model_router::{
+    CloudInferenceGrant, ConsentRegistry, MinimalDataPackage, PackagePurpose,
+};
 use supernova_structure::{NormalizedRect, ObservedStructure};
 use supernova_versioning::{BaseTreeVersion, VersionId};
 use thiserror::Error;
@@ -194,10 +196,10 @@ pub enum CandidateJobState {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CandidateJob {
-    pub job_id: CandidateJobId,
-    pub evidence_id: EvidenceId,
-    pub base_version_id: VersionId,
-    pub state: CandidateJobState,
+    job_id: CandidateJobId,
+    evidence_id: EvidenceId,
+    base_version_id: VersionId,
+    state: CandidateJobState,
 }
 
 pub trait CandidateModel {
@@ -249,12 +251,15 @@ impl CandidateJob {
         base: &BaseTreeVersion,
         package: &MinimalDataPackage,
         consent: &ConsentRegistry,
+        grant: &CloudInferenceGrant,
         model: &mut impl CandidateModel,
         reserved_user_ids: &BTreeSet<String>,
     ) -> Result<(), CandidateError> {
         if !consent.validate_package(package)
             || package.purpose() != PackagePurpose::Inference
             || package.source_evidence_id() != &base.evidence_id
+            || grant.account_id() != package.account_id()
+            || grant.device_id() != package.device_id()
         {
             return Err(CandidateError::InvalidRemotePackage);
         }
@@ -293,6 +298,10 @@ impl CandidateJob {
             return Err(error);
         }
         Ok(())
+    }
+
+    pub fn state(&self) -> &CandidateJobState {
+        &self.state
     }
 
     pub fn fail(&mut self, message: impl Into<String>) -> Result<(), CandidateError> {
@@ -343,7 +352,9 @@ mod tests {
     use super::*;
     use supernova_evidence::{EvidenceFrame, EvidenceSnapshot, FrameId};
     use supernova_model::Provenance;
-    use supernova_model_router::{AccountId, ConsentRegistry, DeviceId, PackageId, PackageRequest};
+    use supernova_model_router::{
+        AccountId, ConsentRegistry, DeviceId, PackageId, PackageRequest, RouteDecision, RouteInput,
+    };
     use supernova_structure::{ObservedNode, Visibility};
     use supernova_versioning::{GenerationMetadata, VersionTree};
 
@@ -486,6 +497,18 @@ mod tests {
         let mut consent = ConsentRegistry::default();
         let account = AccountId::new("account-1").unwrap();
         consent.enable_cloud_inference(account.clone(), 1);
+        let route = consent
+            .choose_inference_route(&RouteInput {
+                account_id: account.clone(),
+                device_id: DeviceId::new("device-1").unwrap(),
+                online: true,
+                local_confidence: 0.1,
+                edge_budget_exceeded: true,
+            })
+            .unwrap();
+        let RouteDecision::CloudInference(grant) = route else {
+            panic!("expected cloud inference grant");
+        };
         let package = consent
             .authorize_package(PackageRequest {
                 package_id: PackageId::new("package-1").unwrap(),
@@ -506,10 +529,11 @@ mod tests {
             &base,
             &package,
             &consent,
+            &grant,
             &mut OneCandidate,
             &BTreeSet::new(),
         )
         .unwrap();
-        assert!(matches!(job.state, CandidateJobState::Succeeded { .. }));
+        assert!(matches!(job.state(), CandidateJobState::Succeeded { .. }));
     }
 }
