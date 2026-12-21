@@ -33,10 +33,10 @@
 - 已完成：`ObservedStructure` schema、归一化几何校验、父子/Z 顺序/遮挡一致性检查、来源白名单、显式未知区域、未覆盖区域确定性补齐、旧 `StructureTree` 投影、无障碍快照与冻结证据/主帧绑定校验。
 - macOS 已实现 `MacOsAccessibilitySource`：按冻结帧的原生窗口 ID 定位进程和窗口，校验窗口几何未漂移，读取 AX 角色/标签/状态/父子/布局并转换为窗口相对像素；权限拒绝、AX 不可用和窗口变化均显式失败。
 - Windows 已实现 `WindowsAccessibilitySource`：通过 UI Automation 原始视图遍历控件，读取 Common Control Type、名称、Automation ID、启用/焦点/离屏状态和窗口相对布局；已通过 `x86_64-pc-windows-gnu` 交叉编译检查。
-- `build_with_assets` 可基于哈希绑定的主帧 RGBA 生成真实 PNG crop 与矩形 mask；输入像素尺寸或帧哈希不一致时拒绝生成。
+- `build_with_assets` 可基于哈希绑定的主帧 RGBA 生成真实 PNG crop 与 mask；节点使用确定性 `contrast-v1` 前景对比 mask，未知区域使用 `region-v1`，无对比时回退全量 mask；输入像素尺寸或帧哈希不一致时拒绝生成。
 - `supernova-observation::freeze_and_build` 在冻结后立即抓取无障碍快照并构建结构/资产，最终再次校验 evidence、主帧、无障碍快照和结构输出全部绑定一致。
 - 2 秒结果中的生成内容会被拒绝；空无障碍结果不会伪装成成功空树，而是产出明确 `unknown` 区域。
-- 当前未完成：像素贴合 mask（当前为矩形 mask）；300 项基准与双平台 P95 测量；短时序增强；macOS 真实授权窗口端到端验证；Windows 实机运行验证。
+- 当前未完成：复杂透明/遮挡/语义shape mask（当前为确定性对比 mask）；300 项基准与双平台 P95 测量；短时序增强；macOS 真实授权窗口端到端验证；Windows 实机运行验证。
 
 ## 风险
 

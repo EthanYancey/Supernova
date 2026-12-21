@@ -20,16 +20,16 @@ pub(crate) fn attach_rect_assets(
         let rect = pixel_rect(node.bbox, frame)?;
         let prefix = asset_prefix("node", &node.target_id);
         let crop_ref = format!("assets/crops/{prefix}.png");
-        let mask_ref = format!("assets/masks/{prefix}.png");
+        let mask_ref = format!("assets/masks/contrast-v1/{prefix}.png");
         assets.insert(crop_ref.clone(), encode_crop(frame, rect)?);
-        assets.insert(mask_ref.clone(), encode_mask(rect.width, rect.height)?);
+        assets.insert(mask_ref.clone(), encode_node_mask(frame, rect)?);
         node.crop_ref = crop_ref;
         node.mask_ref = mask_ref;
     }
     for unknown in structure.unknowns.values_mut() {
         let rect = pixel_rect(unknown.bbox, frame)?;
         let prefix = asset_prefix("unknown", &unknown.unknown_id);
-        let mask_ref = format!("assets/masks/{prefix}.png");
+        let mask_ref = format!("assets/masks/region-v1/{prefix}.png");
         assets.insert(mask_ref.clone(), encode_mask(rect.width, rect.height)?);
         unknown.mask_ref = mask_ref;
     }
@@ -84,6 +84,72 @@ fn encode_mask(width: u32, height: u32) -> Result<Vec<u8>, InferenceError> {
     encode_png(width, height, png::ColorType::Grayscale, &data)
 }
 
+fn encode_node_mask(frame: &ObservedFrame, region: PixelRegion) -> Result<Vec<u8>, InferenceError> {
+    let mask = foreground_mask(frame, region);
+    encode_png(
+        region.width,
+        region.height,
+        png::ColorType::Grayscale,
+        &mask,
+    )
+}
+
+fn foreground_mask(frame: &ObservedFrame, region: PixelRegion) -> Vec<u8> {
+    let background = border_average(frame, region);
+    let mut mask = vec![0u8; region.width as usize * region.height as usize];
+    let mut foreground_count = 0usize;
+    let stride = frame.width as usize * 4;
+    for local_y in 0..region.height {
+        let row = (region.y + local_y) as usize;
+        for local_x in 0..region.width {
+            let x = (region.x + local_x) as usize;
+            let offset = row * stride + x * 4;
+            let pixel = &frame.pixels()[offset..offset + 4];
+            let distance = pixel
+                .iter()
+                .zip(background)
+                .map(|(left, right)| {
+                    let delta = *left as i32 - right as i32;
+                    delta * delta
+                })
+                .sum::<i32>();
+            if distance >= 24 * 24 * 4 {
+                mask[local_y as usize * region.width as usize + local_x as usize] = 255;
+                foreground_count += 1;
+            }
+        }
+    }
+    if foreground_count == 0 {
+        mask.fill(255);
+    }
+    mask
+}
+
+fn border_average(frame: &ObservedFrame, region: PixelRegion) -> [u8; 4] {
+    let stride = frame.width as usize * 4;
+    let mut sum = [0u32; 4];
+    let mut count = 0u32;
+    for local_y in 0..region.height {
+        for local_x in 0..region.width {
+            if local_y != 0
+                && local_y + 1 != region.height
+                && local_x != 0
+                && local_x + 1 != region.width
+            {
+                continue;
+            }
+            let x = (region.x + local_x) as usize;
+            let y = (region.y + local_y) as usize;
+            let offset = y * stride + x * 4;
+            for (channel, total) in sum.iter_mut().enumerate() {
+                *total += frame.pixels()[offset + channel] as u32;
+            }
+            count += 1;
+        }
+    }
+    sum.map(|total| (total / count.max(1)) as u8)
+}
+
 fn encode_png(
     width: u32,
     height: u32,
@@ -111,4 +177,52 @@ fn asset_prefix(kind: &str, id: &str) -> String {
     hash.update([0]);
     hash.update(id.as_bytes());
     hex::encode(hash.finalize())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use supernova_evidence::FrameId;
+
+    #[test]
+    fn contrast_mask_removes_background_and_falls_back_when_uniform() {
+        let width = 4;
+        let height = 3;
+        let mut pixels = vec![0u8; width * height * 4];
+        for x in 1..3 {
+            for y in 1..2 {
+                let offset = (y * width + x) * 4;
+                pixels[offset..offset + 4].fill(255);
+            }
+        }
+        let frame = ObservedFrame::from_rgba(
+            FrameId::new("frame-1").unwrap(),
+            width as u32,
+            height as u32,
+            pixels,
+        )
+        .unwrap();
+        let region = PixelRegion {
+            x: 0,
+            y: 0,
+            width: width as u32,
+            height: height as u32,
+        };
+        let mask = foreground_mask(&frame, region);
+        assert_eq!(mask.iter().filter(|value| **value == 255).count(), 2);
+        assert_eq!(mask.iter().filter(|value| **value == 0).count(), 10);
+
+        let uniform = ObservedFrame::from_rgba(
+            FrameId::new("frame-2").unwrap(),
+            width as u32,
+            height as u32,
+            vec![7u8; width * height * 4],
+        )
+        .unwrap();
+        assert!(
+            foreground_mask(&uniform, region)
+                .iter()
+                .all(|value| *value == 255)
+        );
+    }
 }
