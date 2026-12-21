@@ -4,7 +4,7 @@ use std::fmt::{Display, Formatter};
 use serde::{Deserialize, Deserializer, Serialize};
 use supernova_model_router::{
     AccountId, ConsentRegistry, MinimalDataPackage, PackageId, PackagePurpose, PackageRequest,
-    RouteDecision, RouteInput, RouterError,
+    RouteDecision, RouteInput, RouterError, TrustedClock,
 };
 use thiserror::Error;
 
@@ -216,6 +216,7 @@ pub struct DeletionJob {
     pub backup_completed: bool,
     pub failure: Option<String>,
     pub backup_failure: Option<String>,
+    pub training_cancel_failure: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -412,8 +413,9 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
     pub fn choose_inference_route(
         &mut self,
         input: &RouteInput,
+        clock: &TrustedClock,
     ) -> Result<RouteDecision, OpsError> {
-        Ok(self.consent.choose_inference_route(input)?)
+        Ok(self.consent.choose_inference_route(input, clock)?)
     }
 
     pub fn intake(&mut self, package: MinimalDataPackage, at_ms: i64) -> Result<(), OpsError> {
@@ -535,7 +537,9 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
             AuditAction::DeletionRequested,
             package_id.as_str(),
         );
-        failures.extend(self.cancel_training_for_package(package_id, now_ms));
+        let cancel_failures = self.cancel_training_for_package(package_id, now_ms);
+        let training_cancel_failure =
+            (!cancel_failures.is_empty()).then(|| cancel_failures.join("; "));
         for scope in IMMEDIATE_DELETION_SCOPES {
             match self.backend.delete_scope(package_id, scope) {
                 Ok(()) => {
@@ -570,9 +574,13 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
                 backup_completed: false,
                 failure: failure.clone(),
                 backup_failure: None,
+                training_cancel_failure: training_cancel_failure.clone(),
             },
         );
         if let Some(message) = failure {
+            return Err(OpsError::DeletionFailed(message));
+        }
+        if let Some(message) = training_cancel_failure {
             return Err(OpsError::DeletionFailed(message));
         }
         Ok(())
@@ -633,7 +641,7 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
         operation_id: &OperationId,
         now_ms: i64,
     ) -> Result<(), OpsError> {
-        let (package_id, failure, backup_failure, backup_due_at_ms) = {
+        let (package_id, failure, backup_failure, backup_due_at_ms, training_cancel_failure) = {
             let job = self
                 .deletions
                 .get(operation_id)
@@ -643,6 +651,7 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
                 job.failure.clone(),
                 job.backup_failure.clone(),
                 job.backup_due_at_ms,
+                job.training_cancel_failure.clone(),
             )
         };
         if failure.is_none() {
@@ -683,6 +692,9 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
                         )));
                     }
                 }
+            }
+            if let Some(message) = training_cancel_failure {
+                return Err(OpsError::DeletionFailed(message));
             }
             return Ok(());
         }
@@ -742,6 +754,9 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
             .expect("selected deletion job exists");
         if job.backup_failure.is_some() && !job.backup_completed {
             return Err(OpsError::BackupDeletionNotDue(job.backup_due_at_ms));
+        }
+        if let Some(message) = training_cancel_failure {
+            return Err(OpsError::DeletionFailed(message));
         }
         Ok(())
     }
@@ -1743,15 +1758,18 @@ mod tests {
             Err(OpsError::Router(RouterError::ConsentRequired))
         ));
         ops.enable_cloud_inference(template.account_id().clone(), 22);
+        let clock = TrustedClock::system();
         let route = ops
-            .choose_inference_route(&RouteInput {
-                account_id: template.account_id().clone(),
-                device_id: template.device_id().clone(),
-                online: true,
-                local_confidence: 0.1,
-                edge_budget_exceeded: true,
-                now_ms: 22,
-            })
+            .choose_inference_route(
+                &RouteInput {
+                    account_id: template.account_id().clone(),
+                    device_id: template.device_id().clone(),
+                    online: true,
+                    local_confidence: 0.1,
+                    edge_budget_exceeded: true,
+                },
+                &clock,
+            )
             .unwrap();
         assert!(matches!(&route, RouteDecision::CloudInference(_)));
         let authorized = ops.authorize_package(request).unwrap();

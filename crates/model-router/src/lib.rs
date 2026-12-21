@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fmt::{Display, Formatter};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Deserializer, Serialize};
 use supernova_evidence::EvidenceId;
@@ -9,6 +10,24 @@ pub const CLOUD_INFERENCE_RETENTION_MS: i64 = 24 * 60 * 60 * 1_000;
 pub const TRAINING_DATA_RETENTION_MS: i64 = 60 * 24 * 60 * 60 * 1_000;
 pub const LOCAL_CONFIDENCE_FLOOR: f64 = 0.8;
 pub const CLOUD_ROUTE_GRANT_TTL_MS: i64 = 30_000;
+
+#[derive(Debug, Clone, Copy)]
+pub struct TrustedClock {
+    _private: (),
+}
+
+impl TrustedClock {
+    pub fn system() -> Self {
+        Self { _private: () }
+    }
+
+    pub fn now_ms(&self) -> i64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
+            .unwrap_or(0)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(transparent)]
@@ -380,7 +399,6 @@ pub struct RouteInput {
     pub online: bool,
     pub local_confidence: f64,
     pub edge_budget_exceeded: bool,
-    pub now_ms: i64,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -429,6 +447,7 @@ impl ConsentRegistry {
     pub fn choose_inference_route(
         &mut self,
         input: &RouteInput,
+        clock: &TrustedClock,
     ) -> Result<RouteDecision, RouterError> {
         if !input.local_confidence.is_finite() || !(0.0..=1.0).contains(&input.local_confidence) {
             return Err(RouterError::InvalidConfidence);
@@ -447,11 +466,12 @@ impl ConsentRegistry {
         {
             let consent_epoch = self.accounts[&input.account_id].inference_epoch();
             self.route_nonce = self.route_nonce.saturating_add(1);
+            let issued_at_ms = clock.now_ms();
             Ok(RouteDecision::CloudInference(CloudInferenceGrant {
                 account_id: input.account_id.clone(),
                 device_id: input.device_id.clone(),
-                issued_at_ms: input.now_ms,
-                expires_at_ms: input.now_ms.saturating_add(CLOUD_ROUTE_GRANT_TTL_MS),
+                issued_at_ms,
+                expires_at_ms: issued_at_ms.saturating_add(CLOUD_ROUTE_GRANT_TTL_MS),
                 nonce: self.route_nonce,
                 consent_epoch,
             }))
@@ -622,10 +642,10 @@ mod tests {
             online: false,
             local_confidence: 0.2,
             edge_budget_exceeded: true,
-            now_ms: 10,
         };
+        let clock = TrustedClock::system();
         assert_eq!(
-            registry.choose_inference_route(&input).unwrap(),
+            registry.choose_inference_route(&input, &clock).unwrap(),
             RouteDecision::LocalDegraded {
                 reason: DegradedReason::Offline
             }
@@ -633,14 +653,14 @@ mod tests {
         let mut online = input;
         online.online = true;
         assert_eq!(
-            registry.choose_inference_route(&online).unwrap(),
+            registry.choose_inference_route(&online, &clock).unwrap(),
             RouteDecision::LocalDegraded {
                 reason: DegradedReason::CloudDisabled
             }
         );
         registry.enable_cloud_inference(account, 2);
         assert!(matches!(
-            registry.choose_inference_route(&online).unwrap(),
+            registry.choose_inference_route(&online, &clock).unwrap(),
             RouteDecision::CloudInference(_)
         ));
         let package = registry

@@ -4,7 +4,7 @@ use std::fmt::{Display, Formatter};
 use serde::{Deserialize, Serialize};
 use supernova_evidence::EvidenceId;
 use supernova_model_router::{
-    CloudInferenceGrant, ConsentRegistry, MinimalDataPackage, PackagePurpose,
+    CloudInferenceGrant, ConsentRegistry, MinimalDataPackage, PackagePurpose, TrustedClock,
 };
 use supernova_structure::{NormalizedRect, ObservedStructure};
 use supernova_versioning::{BaseTreeVersion, VersionId};
@@ -212,7 +212,7 @@ pub struct CandidateRunContext<'a> {
     pub package: &'a MinimalDataPackage,
     pub consent: &'a ConsentRegistry,
     pub grant: CloudInferenceGrant,
-    pub now_ms: i64,
+    pub clock: &'a TrustedClock,
     pub reserved_user_ids: &'a BTreeSet<String>,
 }
 
@@ -263,7 +263,7 @@ impl CandidateJob {
         if !context.consent.validate_package(context.package)
             || context.package.purpose() != PackagePurpose::Inference
             || context.package.source_evidence_id() != &context.base.evidence_id
-            || !context.grant.is_valid_at(context.now_ms)
+            || !context.grant.is_valid_at(context.clock.now_ms())
             || context.grant.consent_epoch() != context.package.consent_epoch()
             || context.grant.account_id() != context.package.account_id()
             || context.grant.device_id() != context.package.device_id()
@@ -361,6 +361,7 @@ mod tests {
     use supernova_model::Provenance;
     use supernova_model_router::{
         AccountId, ConsentRegistry, DeviceId, PackageId, PackageRequest, RouteDecision, RouteInput,
+        TrustedClock,
     };
     use supernova_structure::{ObservedNode, Visibility};
     use supernova_versioning::{GenerationMetadata, VersionTree};
@@ -504,15 +505,18 @@ mod tests {
         let mut consent = ConsentRegistry::default();
         let account = AccountId::new("account-1").unwrap();
         consent.enable_cloud_inference(account.clone(), 1);
+        let clock = TrustedClock::system();
         let route = consent
-            .choose_inference_route(&RouteInput {
-                account_id: account.clone(),
-                device_id: DeviceId::new("device-1").unwrap(),
-                online: true,
-                local_confidence: 0.1,
-                edge_budget_exceeded: true,
-                now_ms: 1,
-            })
+            .choose_inference_route(
+                &RouteInput {
+                    account_id: account.clone(),
+                    device_id: DeviceId::new("device-1").unwrap(),
+                    online: true,
+                    local_confidence: 0.1,
+                    edge_budget_exceeded: true,
+                },
+                &clock,
+            )
             .unwrap();
         let RouteDecision::CloudInference(grant) = route else {
             panic!("expected cloud inference grant");
@@ -539,7 +543,7 @@ mod tests {
                 package: &package,
                 consent: &consent,
                 grant,
-                now_ms: 2,
+                clock: &clock,
                 reserved_user_ids: &BTreeSet::new(),
             },
             &mut OneCandidate,
