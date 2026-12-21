@@ -578,14 +578,57 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
         operation_id: &OperationId,
         now_ms: i64,
     ) -> Result<(), OpsError> {
-        let (package_id, failure) = {
+        let (package_id, failure, backup_failure, backup_due_at_ms) = {
             let job = self
                 .deletions
                 .get(operation_id)
                 .ok_or_else(|| OpsError::UnknownDeletion(operation_id.clone()))?;
-            (job.package_id.clone(), job.failure.clone())
+            (
+                job.package_id.clone(),
+                job.failure.clone(),
+                job.backup_failure.clone(),
+                job.backup_due_at_ms,
+            )
         };
         if failure.is_none() {
+            if let Some(backup_failure) = backup_failure {
+                if now_ms < backup_due_at_ms {
+                    return Err(OpsError::BackupDeletionNotDue(backup_due_at_ms));
+                }
+                match self
+                    .backend
+                    .delete_scope(&package_id, DeletionScope::Backup)
+                {
+                    Ok(()) => {
+                        let job = self
+                            .deletions
+                            .get_mut(operation_id)
+                            .expect("selected deletion job exists");
+                        job.backup_completed = true;
+                        job.backup_failure = None;
+                        self.audit(
+                            now_ms,
+                            "deletion",
+                            AuditAction::BackupPurged,
+                            package_id.as_str(),
+                        );
+                    }
+                    Err(message) => {
+                        if let Some(job) = self.deletions.get_mut(operation_id) {
+                            job.backup_failure = Some(message.clone());
+                        }
+                        self.audit(
+                            now_ms,
+                            "deletion",
+                            AuditAction::DeletionFailed,
+                            &format!("{}:Backup", package_id.as_str()),
+                        );
+                        return Err(OpsError::DeletionFailed(format!(
+                            "{backup_failure}; retry: {message}"
+                        )));
+                    }
+                }
+            }
             return Ok(());
         }
         self.audit(
@@ -1182,6 +1225,8 @@ pub enum OpsError {
     BatchDeletionFailed(Vec<String>),
     #[error("unknown deletion operation: {0}")]
     UnknownDeletion(OperationId),
+    #[error("backup deletion is not due until {0}")]
+    BackupDeletionNotDue(i64),
     #[error("training data is empty")]
     NoTrainingData,
     #[error("training data is inactive, unconfirmed or not for training: {0}")]

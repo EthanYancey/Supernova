@@ -3,7 +3,7 @@ use std::fmt::{Display, Formatter};
 
 use serde::{Deserialize, Serialize};
 use supernova_evidence::EvidenceId;
-use supernova_model_router::{MinimalDataPackage, PackagePurpose};
+use supernova_model_router::{ConsentRegistry, MinimalDataPackage, PackagePurpose};
 use supernova_structure::{NormalizedRect, ObservedStructure};
 use supernova_versioning::{BaseTreeVersion, VersionId};
 use thiserror::Error;
@@ -248,10 +248,12 @@ impl CandidateJob {
         &mut self,
         base: &BaseTreeVersion,
         package: &MinimalDataPackage,
+        consent: &ConsentRegistry,
         model: &mut impl CandidateModel,
         reserved_user_ids: &BTreeSet<String>,
     ) -> Result<(), CandidateError> {
-        if package.purpose() != PackagePurpose::Inference
+        if !consent.validate_package(package)
+            || package.purpose() != PackagePurpose::Inference
             || package.source_evidence_id() != &base.evidence_id
         {
             return Err(CandidateError::InvalidRemotePackage);
@@ -500,8 +502,14 @@ mod tests {
             .unwrap();
         let mut job =
             CandidateJob::after_base(CandidateJobId::new("job-model").unwrap(), &base).unwrap();
-        job.run(&base, &package, &mut OneCandidate, &BTreeSet::new())
-            .unwrap();
+        job.run(
+            &base,
+            &package,
+            &consent,
+            &mut OneCandidate,
+            &BTreeSet::new(),
+        )
+        .unwrap();
         assert!(matches!(job.state, CandidateJobState::Succeeded { .. }));
     }
 }
