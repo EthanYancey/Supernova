@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use supernova_evidence::{EvidenceId, EvidenceSnapshot, FrameId};
@@ -56,8 +56,14 @@ pub trait AccessibilitySnapshotSource {
         &self,
         evidence: &EvidenceSnapshot,
         frame: &supernova_evidence::EvidenceFrame,
+        captured_at_ms: i64,
     ) -> Result<AccessibilitySnapshot, InferenceError>;
 }
+
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::MacOsAccessibilitySource;
 
 pub struct ObservedStructureEngine;
 
@@ -104,12 +110,23 @@ impl ObservedStructureEngine {
                 .cmp(&right.z_index)
                 .then_with(|| left.stable_id.cmp(&right.stable_id))
         });
+        let parent_by_id: BTreeMap<&str, &str> = candidates
+            .iter()
+            .filter_map(|(node, _)| {
+                node.parent_id
+                    .as_deref()
+                    .map(|parent| (node.stable_id.as_str(), parent))
+            })
+            .collect();
 
         for (index, (raw, bbox)) in candidates.iter().enumerate() {
             let mut occluded_by = Vec::new();
             let mut occluded_area = 0.0;
             for (higher, other_bbox) in candidates.iter().skip(index + 1) {
-                if higher.z_index <= raw.z_index || !bbox.intersects(*other_bbox) {
+                if higher.z_index <= raw.z_index
+                    || !bbox.intersects(*other_bbox)
+                    || ancestry_related(&raw.stable_id, &higher.stable_id, &parent_by_id)
+                {
                     continue;
                 }
                 if let Some(overlap) = bbox.intersection(*other_bbox) {
@@ -356,6 +373,25 @@ fn non_empty(value: &str, fallback: &str) -> String {
     }
 }
 
+fn ancestry_related(left: &str, right: &str, parents: &BTreeMap<&str, &str>) -> bool {
+    is_ancestor(left, right, parents) || is_ancestor(right, left, parents)
+}
+
+fn is_ancestor(ancestor: &str, descendant: &str, parents: &BTreeMap<&str, &str>) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut cursor = parents.get(descendant).copied();
+    while let Some(parent) = cursor {
+        if parent == ancestor {
+            return true;
+        }
+        if !seen.insert(parent) {
+            return false;
+        }
+        cursor = parents.get(parent).copied();
+    }
+    false
+}
+
 #[derive(Debug, Error)]
 pub enum InferenceError {
     #[error("accessibility snapshot belongs to different evidence")]
@@ -376,6 +412,16 @@ pub enum InferenceError {
     InvalidUnknownRegion,
     #[error("unknown region identity must not be empty")]
     InvalidUnknownIdentity,
+    #[error("frozen frame has no parseable native window id")]
+    MissingNativeWindowId,
+    #[error("native window is no longer available")]
+    MissingNativeWindow,
+    #[error("native window geometry changed after evidence freeze")]
+    AccessibilityWindowChanged,
+    #[error("accessibility permission is not granted")]
+    AccessibilityPermissionDenied,
+    #[error("accessibility data is unavailable: {0}")]
+    AccessibilityUnavailable(&'static str),
     #[error(transparent)]
     Structure(#[from] StructureError),
 }
@@ -491,6 +537,31 @@ mod tests {
         assert_eq!(under.visibility, Visibility::PartiallyOccluded);
         assert_eq!(under.occluded_by, vec!["ax:over"]);
         assert_eq!(under.provenance, Provenance::Observed);
+        structure.validate_base_tree().unwrap();
+    }
+
+    #[test]
+    fn parent_container_is_not_occluded_by_its_own_child() {
+        let evidence = evidence();
+        let mut parent = node("panel", 0.0, 0.0, 500.0, 400.0, 0);
+        parent.parent_id = None;
+        let mut child = node("button", 10.0, 10.0, 100.0, 40.0, 5);
+        child.parent_id = Some("panel".into());
+        let structure = ObservedStructureEngine
+            .build(&evidence, &snapshot(&evidence, vec![parent, child]))
+            .unwrap();
+        assert_eq!(
+            structure.nodes.get("ax:panel").unwrap().visibility,
+            Visibility::Visible
+        );
+        assert!(
+            structure
+                .nodes
+                .get("ax:panel")
+                .unwrap()
+                .occluded_by
+                .is_empty()
+        );
         structure.validate_base_tree().unwrap();
     }
 

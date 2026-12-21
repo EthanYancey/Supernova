@@ -9,3 +9,7 @@ supernova-evidence = { path = "../evidence" }
 supernova-model = { path = "../model" }
 supernova-structure = { path = "../structure" }
 thiserror.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = { version = "0.3.2", features = ["std", "CFArray", "CFDictionary", "CFNumber", "CFString"], default-features = false }
+objc2-core-graphics = { version = "0.3.2", features = ["std", "CGWindow"], default-features = false }
