@@ -3,12 +3,11 @@ fn capture_paths_have_no_persistence_or_network_apis() {
     let sources = [
         include_str!("../src/lib.rs"),
         include_str!("../../privacy/src/lib.rs"),
-        include_str!("../../capture-platform/src/lib.rs"),
+        include_str!("../src/xcap_backend.rs"),
     ];
     let manifests = [
         include_str!("../Cargo.toml"),
         include_str!("../../privacy/Cargo.toml"),
-        include_str!("../../capture-platform/Cargo.toml"),
     ];
     for forbidden in [
         "std::fs",

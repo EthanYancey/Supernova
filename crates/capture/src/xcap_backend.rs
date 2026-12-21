@@ -1,7 +1,8 @@
-use supernova_capture::{CaptureBackend, CaptureBackendError, CapturedFrame, PrivacyContext};
 use xcap::Window;
 
-pub struct ObservedWindow {
+use crate::{CaptureBackend, CaptureBackendError, CapturedFrame, PrivacyContext};
+
+pub(crate) struct ObservedWindow {
     window: Window,
     context: PrivacyContext,
 }
@@ -15,11 +16,16 @@ struct PrivacyInspection {
     protected_content_active: bool,
 }
 
-#[derive(Default)]
-pub struct XcapWindowBackend;
+pub(crate) struct XcapWindowBackend;
+
+impl Default for XcapWindowBackend {
+    fn default() -> Self {
+        Self
+    }
+}
 
 impl XcapWindowBackend {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self
     }
 }
@@ -98,17 +104,20 @@ fn platform_privacy_inspection(window_id: u32) -> PrivacyInspection {
 fn platform_lock_screen_state() -> Option<bool> {
     use std::ffi::c_void;
 
-    use objc2_core_foundation::{CFBoolean, CFString};
+    use objc2_core_foundation::{CFBoolean, CFString, CFType};
     use objc2_core_graphics::CGSessionCopyCurrentDictionary;
 
     let dictionary = CGSessionCopyCurrentDictionary()?;
     let key = CFString::from_str("CGSSessionScreenIsLocked");
+    // SAFETY: The dictionary and key are live CoreFoundation objects, and the
+    // returned value is borrowed for the dictionary's lifetime.
     let value = unsafe { dictionary.value(key.as_ref() as *const CFString as *const c_void) };
     if value.is_null() {
         return Some(false);
     }
-    // CoreGraphics stores this key as CFBoolean.
-    Some(unsafe { (*value.cast::<CFBoolean>()).value() })
+    // SAFETY: A non-null dictionary value is a valid CoreFoundation object.
+    let value = unsafe { &*value.cast::<CFType>() };
+    Some(value.downcast_ref::<CFBoolean>()?.value())
 }
 
 #[cfg(target_os = "macos")]
@@ -121,10 +130,13 @@ fn platform_window_sharing_state(target_window_id: u32) -> Option<i32> {
         0,
     )?;
     for index in 0..windows.count() {
+        // SAFETY: `index` is within the CFArray count and the returned element
+        // is borrowed for the lifetime of `windows`.
         let dictionary = unsafe { windows.value_at_index(index) } as *const CFDictionary;
         if dictionary.is_null() {
             continue;
         }
+        // SAFETY: Non-null array elements are valid CFDictionary objects.
         let dictionary = unsafe { &*dictionary };
         let Some(window_id) = dictionary_i32(dictionary, "kCGWindowNumber") else {
             continue;
@@ -140,16 +152,23 @@ fn platform_window_sharing_state(target_window_id: u32) -> Option<i32> {
 fn dictionary_i32(dictionary: &objc2_core_foundation::CFDictionary, key: &str) -> Option<i32> {
     use std::ffi::c_void;
 
-    use objc2_core_foundation::{CFNumber, CFNumberType, CFString};
+    use objc2_core_foundation::{CFNumber, CFNumberType, CFString, CFType};
 
     let key = CFString::from_str(key);
+    // SAFETY: The dictionary and key are live CoreFoundation objects, and the
+    // returned value is borrowed for the dictionary's lifetime.
     let value = unsafe { dictionary.value(key.as_ref() as *const CFString as *const c_void) };
     if value.is_null() {
         return None;
     }
+    // SAFETY: A non-null dictionary value is a valid CoreFoundation object.
+    let value = unsafe { &*value.cast::<CFType>() };
+    let number = value.downcast_ref::<CFNumber>()?;
     let mut output = 0i32;
+    // SAFETY: `number` was type-checked as CFNumber and `output` is a valid
+    // i32 destination for kCFNumberIntType.
     let converted = unsafe {
-        (*value.cast::<CFNumber>()).value(
+        number.value(
             CFNumberType::IntType,
             (&mut output as *mut i32).cast::<c_void>(),
         )
@@ -163,7 +182,7 @@ fn platform_secure_input_active() -> bool {
     unsafe extern "C" {
         fn IsSecureEventInputEnabled() -> u8;
     }
-    // Carbon's Boolean is an unsigned char.
+    // SAFETY: The Carbon function takes no arguments and has no preconditions.
     unsafe { IsSecureEventInputEnabled() != 0 }
 }
 

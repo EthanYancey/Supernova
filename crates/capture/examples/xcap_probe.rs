@@ -2,12 +2,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use supernova_capture::{CaptureController, CapturePolicy, CaptureState, PrivacyPolicy};
-use supernova_capture_platform::XcapWindowBackend;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let backend = XcapWindowBackend::new();
     let mut controller =
-        CaptureController::new(CapturePolicy::default(), PrivacyPolicy::default(), backend)?;
+        CaptureController::new(CapturePolicy::default(), PrivacyPolicy::default())?;
     let started = Instant::now();
 
     for _ in 0..40 {

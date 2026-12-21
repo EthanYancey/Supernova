@@ -9,3 +9,8 @@ sha2.workspace = true
 supernova-evidence = { path = "../evidence" }
 supernova-privacy = { path = "../privacy" }
 thiserror.workspace = true
+xcap = "0.10.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = { version = "0.3.2", features = ["std", "CFDictionary", "CFNumber", "CFString"], default-features = false }
+objc2-core-graphics = { version = "0.3.2", features = ["std", "CGSession", "CGWindow"], default-features = false }

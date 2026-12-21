@@ -3,7 +3,6 @@ resolver = "3"
 members = [
   "crates/archive",
   "crates/capture",
-  "crates/capture-platform",
   "crates/context-bridge",
   "crates/evidence",
   "crates/export-bundle",

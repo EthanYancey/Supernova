@@ -13,6 +13,10 @@ pub use supernova_privacy::{
     PrivacyContext, PrivacyDecision, PrivacyPauseReason, PrivacyPolicy, PrivacyPolicyError,
 };
 
+mod xcap_backend;
+
+use xcap_backend::XcapWindowBackend;
+
 pub const CAPTURE_WINDOW_MS: u64 = 5_000;
 pub const STATIC_INTERVAL_MS: u64 = 500;
 pub const ACTIVE_INTERVAL_MS: u64 = 125;
@@ -424,7 +428,8 @@ impl CaptureSession {
         self.privacy.version()
     }
 
-    pub fn ingest(&mut self, frame: CapturedFrame) -> IngestResult {
+    #[cfg(test)]
+    fn ingest(&mut self, frame: CapturedFrame) -> IngestResult {
         if self.state == CaptureState::Paused {
             return IngestResult::Paused;
         }
@@ -461,8 +466,11 @@ impl CaptureSession {
         {
             self.pop_front();
         }
-        if self.buffer.is_empty() && self.state == CaptureState::Ready {
-            self.state = CaptureState::Watching;
+        if self.buffer.is_empty() {
+            self.sampler.reset();
+            if self.state == CaptureState::Ready {
+                self.state = CaptureState::Watching;
+            }
         }
         self.status() != before
     }
@@ -585,10 +593,7 @@ impl CaptureSession {
                 self.mark_last_observed(frame.captured_at_ms);
                 IngestResult::Duplicate
             }
-            SampleDecision::Stable => {
-                self.mark_last_observed(frame.captured_at_ms);
-                IngestResult::Stable
-            }
+            SampleDecision::Stable => IngestResult::Stable,
             SampleDecision::Accept => {
                 self.trim_buffer_to_latest(frame.captured_at_ms);
                 if self.buffered_bytes + frame.pixel_bytes() > self.policy.max_buffer_bytes {
@@ -629,7 +634,7 @@ impl CaptureSession {
     }
 }
 
-pub trait CaptureBackend {
+trait CaptureBackend {
     type Observation;
 
     fn observe(&mut self) -> Result<Option<Self::Observation>, CaptureBackendError>;
@@ -644,10 +649,10 @@ pub trait CaptureBackend {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CaptureBackendError(String);
+pub(crate) struct CaptureBackendError(String);
 
 impl CaptureBackendError {
-    pub fn new(message: impl Into<String>) -> Self {
+    pub(crate) fn new(message: impl Into<String>) -> Self {
         Self(message.into())
     }
 }
@@ -666,15 +671,15 @@ impl From<CaptureBackendError> for CaptureError {
     }
 }
 
-pub struct CaptureController<B: CaptureBackend> {
+struct CaptureControllerCore<B: CaptureBackend> {
     backend: B,
     session: CaptureSession,
     subscribers: Vec<Sender<CaptureStatus>>,
     last_published: CaptureStatus,
 }
 
-impl<B: CaptureBackend> CaptureController<B> {
-    pub fn new(
+impl<B: CaptureBackend> CaptureControllerCore<B> {
+    fn new(
         policy: CapturePolicy,
         privacy: PrivacyPolicy,
         backend: B,
@@ -689,18 +694,18 @@ impl<B: CaptureBackend> CaptureController<B> {
         })
     }
 
-    pub fn status(&self) -> CaptureStatus {
+    fn status(&self) -> CaptureStatus {
         self.session.status()
     }
 
-    pub fn subscribe(&mut self) -> Receiver<CaptureStatus> {
+    fn subscribe(&mut self) -> Receiver<CaptureStatus> {
         let (sender, receiver) = mpsc::channel();
         let _ = sender.send(self.session.status());
         self.subscribers.push(sender);
         receiver
     }
 
-    pub fn poll(&mut self, now_ms: u64) -> Result<CapturePoll, CaptureError> {
+    fn poll(&mut self, now_ms: u64) -> Result<CapturePoll, CaptureError> {
         if self.session.state() == CaptureState::Paused {
             self.session.tick(now_ms);
             self.publish();
@@ -751,27 +756,27 @@ impl<B: CaptureBackend> CaptureController<B> {
         }
     }
 
-    pub fn pause(&mut self) {
+    fn pause(&mut self) {
         self.session.pause();
         self.publish();
     }
 
-    pub fn resume(&mut self) {
+    fn resume(&mut self) {
         self.session.resume();
         self.publish();
     }
 
-    pub fn clear(&mut self) {
+    fn clear(&mut self) {
         self.session.clear();
         self.publish();
     }
 
-    pub fn tick(&mut self, now_ms: u64) {
+    fn tick(&mut self, now_ms: u64) {
         self.session.tick(now_ms);
         self.publish();
     }
 
-    pub fn freeze(&mut self, frozen_at_ms: u64) -> Result<FrozenCapture, CaptureError> {
+    fn freeze(&mut self, frozen_at_ms: u64) -> Result<FrozenCapture, CaptureError> {
         let frozen = self.session.freeze(frozen_at_ms);
         self.publish();
         frozen
@@ -785,6 +790,50 @@ impl<B: CaptureBackend> CaptureController<B> {
         self.last_published = status.clone();
         self.subscribers
             .retain(|subscriber| subscriber.send(status.clone()).is_ok());
+    }
+}
+
+pub struct CaptureController {
+    core: CaptureControllerCore<XcapWindowBackend>,
+}
+
+impl CaptureController {
+    pub fn new(policy: CapturePolicy, privacy: PrivacyPolicy) -> Result<Self, CaptureError> {
+        Ok(Self {
+            core: CaptureControllerCore::new(policy, privacy, XcapWindowBackend::new())?,
+        })
+    }
+
+    pub fn status(&self) -> CaptureStatus {
+        self.core.status()
+    }
+
+    pub fn subscribe(&mut self) -> Receiver<CaptureStatus> {
+        self.core.subscribe()
+    }
+
+    pub fn poll(&mut self, now_ms: u64) -> Result<CapturePoll, CaptureError> {
+        self.core.poll(now_ms)
+    }
+
+    pub fn pause(&mut self) {
+        self.core.pause();
+    }
+
+    pub fn resume(&mut self) {
+        self.core.resume();
+    }
+
+    pub fn clear(&mut self) {
+        self.core.clear();
+    }
+
+    pub fn tick(&mut self, now_ms: u64) {
+        self.core.tick(now_ms);
+    }
+
+    pub fn freeze(&mut self, frozen_at_ms: u64) -> Result<FrozenCapture, CaptureError> {
+        self.core.freeze(frozen_at_ms)
     }
 }
 
@@ -1052,6 +1101,42 @@ mod tests {
     }
 
     #[test]
+    fn expiry_resets_sampler_and_stable_frames_preserve_capture_time() {
+        let mut session =
+            CaptureSession::new(CapturePolicy::default(), PrivacyPolicy::default()).unwrap();
+        let ctx = context("Example", "Editor");
+        assert_eq!(
+            session.ingest(frame(0, 1, ctx.clone())),
+            IngestResult::Accepted
+        );
+        session.tick(6_000);
+        assert_eq!(session.buffer_len(), 0);
+        assert_eq!(session.ingest(frame(6_100, 1, ctx)), IngestResult::Accepted);
+
+        let mut pixels = vec![0u8; 64 * 16 * 4];
+        pixels[0] = 10;
+        let base = CapturedFrame::from_rgba(
+            0,
+            64,
+            16,
+            pixels.clone(),
+            Some(context("Example", "Editor")),
+        )
+        .unwrap();
+        let mut nearly_same = pixels;
+        nearly_same[0] = 11;
+        let stable =
+            CapturedFrame::from_rgba(500, 64, 16, nearly_same, Some(context("Example", "Editor")))
+                .unwrap();
+        let mut provenance =
+            CaptureSession::new(CapturePolicy::default(), PrivacyPolicy::default()).unwrap();
+        assert_eq!(provenance.ingest(base), IngestResult::Accepted);
+        assert_eq!(provenance.ingest(stable), IngestResult::Stable);
+        let frozen = provenance.freeze(1_000).unwrap();
+        assert_eq!(frozen.frames[0].captured_at_ms(), 0);
+    }
+
+    #[test]
     fn privacy_gate_pauses_sensitive_input_clears_and_recovers() {
         let mut policy = PrivacyPolicy::default();
         policy.exclude_application("secret-chat").unwrap();
@@ -1230,7 +1315,7 @@ mod tests {
             capture_calls: capture_calls.clone(),
         };
         let mut controller =
-            CaptureController::new(CapturePolicy::default(), PrivacyPolicy::default(), backend)
+            CaptureControllerCore::new(CapturePolicy::default(), PrivacyPolicy::default(), backend)
                 .unwrap();
         assert_eq!(
             controller.poll(0).unwrap(),
@@ -1255,7 +1340,7 @@ mod tests {
             capture_calls: Arc::new(AtomicUsize::new(0)),
         };
         let mut controller =
-            CaptureController::new(CapturePolicy::default(), PrivacyPolicy::default(), backend)
+            CaptureControllerCore::new(CapturePolicy::default(), PrivacyPolicy::default(), backend)
                 .unwrap();
         let statuses = controller.subscribe();
         assert_eq!(statuses.recv().unwrap().state(), CaptureState::Watching);
