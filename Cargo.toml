@@ -10,6 +10,8 @@ members = [
   "crates/path-safety",
   "crates/privacy",
   "crates/project-store",
+  "crates/structure",
+  "crates/inference",
   "crates/versioning",
   "crates/corrections",
   "crates/task-contract",

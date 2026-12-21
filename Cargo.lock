@@ -1754,6 +1754,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "supernova-inference"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "supernova-evidence",
+ "supernova-model",
+ "supernova-structure",
+ "thiserror",
+]
+
+[[package]]
 name = "supernova-model"
 version = "0.1.0"
 dependencies = [
@@ -1789,6 +1800,16 @@ dependencies = [
  "supernova-task-contract",
  "supernova-versioning",
  "tempfile",
+ "thiserror",
+]
+
+[[package]]
+name = "supernova-structure"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "supernova-evidence",
+ "supernova-model",
  "thiserror",
 ]
 

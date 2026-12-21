@@ -1,0 +1,526 @@
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+use supernova_evidence::{EvidenceId, EvidenceSnapshot, FrameId};
+use supernova_model::Provenance;
+use supernova_structure::{
+    NormalizedRect, ObservedNode, ObservedStructure, STRUCTURE_ENGINE_VERSION, StructureError,
+    UnknownReason, UnknownRegion, Visibility,
+};
+use thiserror::Error;
+
+pub const MAX_ACCESSIBILITY_NODES: usize = 512;
+pub const ENGINE_VERSION: &str = "accessibility-first/deterministic-v1";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccessibilitySnapshot {
+    pub evidence_id: EvidenceId,
+    pub frame_id: FrameId,
+    pub captured_at_ms: i64,
+    pub provider_version: String,
+    pub nodes: Vec<AccessibilityNode>,
+    pub inaccessible_regions: Vec<InaccessibleRegion>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccessibilityNode {
+    pub stable_id: String,
+    pub parent_id: Option<String>,
+    pub role: String,
+    pub label: Option<String>,
+    pub state: Option<String>,
+    pub pixel_bbox: PixelRect,
+    pub z_index: i64,
+    pub visible: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PixelRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InaccessibleRegion {
+    pub region_id: String,
+    pub pixel_bbox: PixelRect,
+    pub reason: UnknownReason,
+}
+
+/// Platform adapter contract. Implementations must return a snapshot already
+/// bound to this frozen evidence frame; the engine never reads the live UI.
+pub trait AccessibilitySnapshotSource {
+    fn capture_for_frame(
+        &self,
+        evidence: &EvidenceSnapshot,
+        frame: &supernova_evidence::EvidenceFrame,
+    ) -> Result<AccessibilitySnapshot, InferenceError>;
+}
+
+pub struct ObservedStructureEngine;
+
+impl ObservedStructureEngine {
+    pub fn build(
+        &self,
+        evidence: &EvidenceSnapshot,
+        snapshot: &AccessibilitySnapshot,
+    ) -> Result<ObservedStructure, InferenceError> {
+        validate_snapshot_binding(evidence, snapshot)?;
+        let frame = evidence
+            .frames()
+            .iter()
+            .find(|frame| frame.frame_id == snapshot.frame_id)
+            .ok_or_else(|| InferenceError::UnknownFrame(snapshot.frame_id.clone()))?;
+        if frame.width == 0 || frame.height == 0 {
+            return Err(InferenceError::InvalidFrameDimensions);
+        }
+        if snapshot.nodes.len() > MAX_ACCESSIBILITY_NODES {
+            return Err(InferenceError::NodeBudgetExceeded {
+                limit: MAX_ACCESSIBILITY_NODES,
+            });
+        }
+
+        let mut structure = ObservedStructure::new(
+            evidence.evidence_id().clone(),
+            evidence.primary_frame_id().clone(),
+            format!("{ENGINE_VERSION}/{STRUCTURE_ENGINE_VERSION}"),
+        );
+        structure.analyzed_frame_ids = vec![snapshot.frame_id.clone()];
+
+        let mut candidates = Vec::new();
+        let mut skipped_ids = BTreeSet::new();
+        for raw in &snapshot.nodes {
+            match normalize_node(raw, frame.width as f64, frame.height as f64) {
+                Some(bbox) => candidates.push((raw, bbox)),
+                None => {
+                    skipped_ids.insert(raw.stable_id.clone());
+                }
+            }
+        }
+        candidates.sort_by(|(left, _), (right, _)| {
+            left.z_index
+                .cmp(&right.z_index)
+                .then_with(|| left.stable_id.cmp(&right.stable_id))
+        });
+
+        for (index, (raw, bbox)) in candidates.iter().enumerate() {
+            let mut occluded_by = Vec::new();
+            let mut occluded_area = 0.0;
+            for (higher, other_bbox) in candidates.iter().skip(index + 1) {
+                if higher.z_index <= raw.z_index || !bbox.intersects(*other_bbox) {
+                    continue;
+                }
+                if let Some(overlap) = bbox.intersection(*other_bbox) {
+                    occluded_by.push(higher.stable_id.clone());
+                    occluded_area += overlap.area();
+                }
+            }
+            let occlusion_ratio = (occluded_area / bbox.area()).clamp(0.0, 1.0);
+            let visible_ratio = 1.0 - occlusion_ratio;
+            let visibility = if !raw.visible || visible_ratio <= 0.01 {
+                Visibility::FullyOccluded
+            } else if visible_ratio < 0.99 {
+                Visibility::PartiallyOccluded
+            } else {
+                Visibility::Visible
+            };
+
+            let target_id = format!("ax:{}", raw.stable_id);
+            let parent_id = raw
+                .parent_id
+                .as_ref()
+                .filter(|parent| {
+                    candidates
+                        .iter()
+                        .any(|(candidate, _)| &candidate.stable_id == *parent)
+                })
+                .map(|parent| format!("ax:{parent}"));
+            structure
+                .insert_node(ObservedNode {
+                    target_id: target_id.clone(),
+                    frame_id: snapshot.frame_id.clone(),
+                    parent_id,
+                    z_index: raw.z_index.max(0),
+                    role: non_empty(&raw.role, "unknown_accessibility_node"),
+                    label: raw.label.clone().filter(|value| !value.trim().is_empty()),
+                    state: raw.state.clone().filter(|value| !value.trim().is_empty()),
+                    bbox: *bbox,
+                    mask_ref: format!("mask://rect/{target_id}"),
+                    crop_ref: format!("crop://frame/{}/{}", snapshot.frame_id, target_id),
+                    visibility,
+                    visible_ratio,
+                    occluded_by: occluded_by
+                        .into_iter()
+                        .map(|id| format!("ax:{id}"))
+                        .collect(),
+                    provenance: Provenance::Observed,
+                    confidence: 1.0,
+                })
+                .map_err(InferenceError::Structure)?;
+        }
+
+        for raw in &snapshot.nodes {
+            if !skipped_ids.contains(&raw.stable_id) {
+                add_inaccessible_if_outside(
+                    raw,
+                    frame.width as f64,
+                    frame.height as f64,
+                    &mut structure,
+                )?;
+            }
+        }
+        add_unknown_residue(&candidates, &snapshot.inaccessible_regions, &mut structure)?;
+        structure
+            .validate_base_tree()
+            .map_err(InferenceError::Structure)?;
+        Ok(structure)
+    }
+}
+
+fn validate_snapshot_binding(
+    evidence: &EvidenceSnapshot,
+    snapshot: &AccessibilitySnapshot,
+) -> Result<(), InferenceError> {
+    if snapshot.evidence_id != *evidence.evidence_id() {
+        return Err(InferenceError::EvidenceMismatch);
+    }
+    if snapshot.frame_id != *evidence.primary_frame_id() {
+        return Err(InferenceError::PrimaryFrameMismatch);
+    }
+    if snapshot.captured_at_ms > evidence.created_at_ms() {
+        return Err(InferenceError::SnapshotAfterFreeze);
+    }
+    if snapshot.provider_version.trim().is_empty() {
+        return Err(InferenceError::MissingProviderVersion);
+    }
+    Ok(())
+}
+
+fn normalize_node(raw: &AccessibilityNode, width: f64, height: f64) -> Option<NormalizedRect> {
+    if raw.stable_id.trim().is_empty()
+        || !raw.pixel_bbox.x.is_finite()
+        || !raw.pixel_bbox.y.is_finite()
+        || !raw.pixel_bbox.width.is_finite()
+        || !raw.pixel_bbox.height.is_finite()
+        || raw.pixel_bbox.width <= 0.0
+        || raw.pixel_bbox.height <= 0.0
+    {
+        return None;
+    }
+    let x_min = (raw.pixel_bbox.x / width).clamp(0.0, 1.0);
+    let y_min = (raw.pixel_bbox.y / height).clamp(0.0, 1.0);
+    let x_max = ((raw.pixel_bbox.x + raw.pixel_bbox.width) / width).clamp(0.0, 1.0);
+    let y_max = ((raw.pixel_bbox.y + raw.pixel_bbox.height) / height).clamp(0.0, 1.0);
+    NormalizedRect::new(x_min, y_min, x_max, y_max).ok()
+}
+
+fn add_inaccessible_if_outside(
+    raw: &AccessibilityNode,
+    width: f64,
+    height: f64,
+    structure: &mut ObservedStructure,
+) -> Result<(), InferenceError> {
+    let rect = PixelRect {
+        x: raw.pixel_bbox.x / width,
+        y: raw.pixel_bbox.y / height,
+        width: raw.pixel_bbox.width / width,
+        height: raw.pixel_bbox.height / height,
+    };
+    if let Ok(bbox) = NormalizedRect::new(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height)
+    {
+        let id = format!("unknown:invalid-node:{}", structure.unknowns.len());
+        structure
+            .insert_unknown(UnknownRegion {
+                unknown_id: id.clone(),
+                frame_id: structure.primary_frame_id.clone(),
+                bbox,
+                mask_ref: format!("mask://rect/{id}"),
+                reason: UnknownReason::Inaccessible,
+                related_target_ids: Vec::new(),
+                provenance: Provenance::Unknown,
+            })
+            .map_err(InferenceError::Structure)?;
+    }
+    Ok(())
+}
+
+fn add_unknown_residue(
+    candidates: &[(&AccessibilityNode, NormalizedRect)],
+    explicit: &[InaccessibleRegion],
+    structure: &mut ObservedStructure,
+) -> Result<(), InferenceError> {
+    let mut covered = Vec::new();
+    for (_, bbox) in candidates {
+        covered.push(*bbox);
+    }
+    for region in explicit {
+        if region.region_id.trim().is_empty() {
+            return Err(InferenceError::InvalidUnknownIdentity);
+        }
+        if let Some(bbox) = normalize_node(
+            &AccessibilityNode {
+                stable_id: region.region_id.clone(),
+                parent_id: None,
+                role: String::new(),
+                label: None,
+                state: None,
+                pixel_bbox: region.pixel_bbox,
+                z_index: 0,
+                visible: true,
+            },
+            1.0,
+            1.0,
+        ) {
+            let unknown_id = format!("unknown:explicit:{}", region.region_id);
+            structure
+                .insert_unknown(UnknownRegion {
+                    unknown_id: unknown_id.clone(),
+                    frame_id: structure.primary_frame_id.clone(),
+                    bbox,
+                    mask_ref: format!("mask://rect/{unknown_id}"),
+                    reason: region.reason,
+                    related_target_ids: Vec::new(),
+                    provenance: Provenance::Unknown,
+                })
+                .map_err(InferenceError::Structure)?;
+            covered.push(bbox);
+        } else {
+            return Err(InferenceError::InvalidUnknownRegion);
+        }
+    }
+    let mut x_edges: BTreeSet<u64> = [0, 10_000].into_iter().collect();
+    let mut y_edges: BTreeSet<u64> = [0, 10_000].into_iter().collect();
+    for bbox in &covered {
+        x_edges.insert((bbox.x_min * 10_000.0).round() as u64);
+        x_edges.insert((bbox.x_max * 10_000.0).round() as u64);
+        y_edges.insert((bbox.y_min * 10_000.0).round() as u64);
+        y_edges.insert((bbox.y_max * 10_000.0).round() as u64);
+    }
+    let x_edges: Vec<_> = x_edges
+        .into_iter()
+        .map(|edge| edge as f64 / 10_000.0)
+        .collect();
+    let y_edges: Vec<_> = y_edges
+        .into_iter()
+        .map(|edge| edge as f64 / 10_000.0)
+        .collect();
+    for y_pair in y_edges.windows(2) {
+        let y_min = y_pair[0];
+        let y_max = y_pair[1];
+        let y_midpoint = (y_min + y_max) / 2.0;
+        for x_pair in x_edges.windows(2) {
+            let x_min = x_pair[0];
+            let x_max = x_pair[1];
+            let x_midpoint = (x_min + x_max) / 2.0;
+            let is_covered = covered.iter().any(|bbox| {
+                x_midpoint >= bbox.x_min
+                    && x_midpoint <= bbox.x_max
+                    && y_midpoint >= bbox.y_min
+                    && y_midpoint <= bbox.y_max
+            });
+            if is_covered {
+                continue;
+            }
+            let id = format!("unknown:residue:{}", structure.unknowns.len());
+            structure
+                .insert_unknown(UnknownRegion {
+                    unknown_id: id.clone(),
+                    frame_id: structure.primary_frame_id.clone(),
+                    bbox: NormalizedRect::new(x_min, y_min, x_max, y_max)
+                        .map_err(|_| InferenceError::InvalidUnknownRegion)?,
+                    mask_ref: format!("mask://rect/{id}"),
+                    reason: UnknownReason::NoSemanticSignal,
+                    related_target_ids: Vec::new(),
+                    provenance: Provenance::Unknown,
+                })
+                .map_err(InferenceError::Structure)?;
+        }
+    }
+    Ok(())
+}
+
+fn non_empty(value: &str, fallback: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        fallback.into()
+    } else {
+        trimmed.into()
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum InferenceError {
+    #[error("accessibility snapshot belongs to different evidence")]
+    EvidenceMismatch,
+    #[error("accessibility snapshot must bind to the primary frozen frame")]
+    PrimaryFrameMismatch,
+    #[error("accessibility snapshot was captured after evidence freeze")]
+    SnapshotAfterFreeze,
+    #[error("accessibility provider version is empty")]
+    MissingProviderVersion,
+    #[error("unknown frozen frame: {0}")]
+    UnknownFrame(FrameId),
+    #[error("frozen frame dimensions are invalid")]
+    InvalidFrameDimensions,
+    #[error("accessibility node budget exceeded: {limit}")]
+    NodeBudgetExceeded { limit: usize },
+    #[error("unknown region could not be normalized")]
+    InvalidUnknownRegion,
+    #[error("unknown region identity must not be empty")]
+    InvalidUnknownIdentity,
+    #[error(transparent)]
+    Structure(#[from] StructureError),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use supernova_evidence::{EvidenceFrame, EvidenceSnapshot};
+
+    fn evidence() -> EvidenceSnapshot {
+        EvidenceSnapshot::freeze(
+            FrameId::new("frame-1").unwrap(),
+            vec![EvidenceFrame {
+                frame_id: FrameId::new("frame-1").unwrap(),
+                captured_at_ms: 10,
+                width: 1000,
+                height: 500,
+                scale: 1.0,
+                display_id: "display-1".into(),
+                source_window: None,
+                frame_hash: "hash".into(),
+                asset_ref: "frames/frame-1.rgba".into(),
+            }],
+            20,
+            "privacy/v1",
+        )
+        .unwrap()
+    }
+
+    fn snapshot(
+        evidence: &EvidenceSnapshot,
+        nodes: Vec<AccessibilityNode>,
+    ) -> AccessibilitySnapshot {
+        AccessibilitySnapshot {
+            evidence_id: evidence.evidence_id().clone(),
+            frame_id: evidence.primary_frame_id().clone(),
+            captured_at_ms: 10,
+            provider_version: "fixture-ax/v1".into(),
+            nodes,
+            inaccessible_regions: Vec::new(),
+        }
+    }
+
+    fn node(id: &str, x: f64, y: f64, w: f64, h: f64, z: i64) -> AccessibilityNode {
+        AccessibilityNode {
+            stable_id: id.into(),
+            parent_id: None,
+            role: "button".into(),
+            label: Some("Save".into()),
+            state: Some("enabled".into()),
+            pixel_bbox: PixelRect {
+                x,
+                y,
+                width: w,
+                height: h,
+            },
+            z_index: z,
+            visible: true,
+        }
+    }
+
+    #[test]
+    fn empty_accessibility_is_explicit_unknown_not_success_empty_tree() {
+        let evidence = evidence();
+        let structure = ObservedStructureEngine
+            .build(&evidence, &snapshot(&evidence, Vec::new()))
+            .unwrap();
+        assert!(structure.nodes.is_empty());
+        assert_eq!(structure.unknowns.len(), 1);
+        assert_eq!(
+            structure.unknowns.values().next().unwrap().reason,
+            UnknownReason::NoSemanticSignal
+        );
+        structure.validate_base_tree().unwrap();
+    }
+
+    #[test]
+    fn explicitly_inaccessible_region_becomes_unknown_before_residue_fill() {
+        let evidence = evidence();
+        let mut input = snapshot(&evidence, Vec::new());
+        input.inaccessible_regions.push(InaccessibleRegion {
+            region_id: "canvas".into(),
+            pixel_bbox: PixelRect {
+                x: 0.1,
+                y: 0.1,
+                width: 0.2,
+                height: 0.2,
+            },
+            reason: UnknownReason::Inaccessible,
+        });
+        let structure = ObservedStructureEngine.build(&evidence, &input).unwrap();
+        let region = structure.unknowns.get("unknown:explicit:canvas").unwrap();
+        assert_eq!(region.reason, UnknownReason::Inaccessible);
+        structure.validate_base_tree().unwrap();
+    }
+
+    #[test]
+    fn overlap_produces_visibility_and_occluder_evidence() {
+        let evidence = evidence();
+        let structure = ObservedStructureEngine
+            .build(
+                &evidence,
+                &snapshot(
+                    &evidence,
+                    vec![
+                        node("under", 0.0, 0.0, 500.0, 300.0, 0),
+                        node("over", 250.0, 0.0, 500.0, 300.0, 5),
+                    ],
+                ),
+            )
+            .unwrap();
+        let under = structure.nodes.get("ax:under").unwrap();
+        assert_eq!(under.visibility, Visibility::PartiallyOccluded);
+        assert_eq!(under.occluded_by, vec!["ax:over"]);
+        assert_eq!(under.provenance, Provenance::Observed);
+        structure.validate_base_tree().unwrap();
+    }
+
+    #[test]
+    fn rejects_cross_evidence_and_post_freeze_snapshots() {
+        let evidence = evidence();
+        let mut wrong = snapshot(&evidence, Vec::new());
+        wrong.captured_at_ms = 21;
+        assert!(matches!(
+            ObservedStructureEngine.build(&evidence, &wrong),
+            Err(InferenceError::SnapshotAfterFreeze)
+        ));
+        wrong.captured_at_ms = 10;
+        wrong.frame_id = FrameId::new("other").unwrap();
+        assert!(matches!(
+            ObservedStructureEngine.build(&evidence, &wrong),
+            Err(InferenceError::PrimaryFrameMismatch)
+        ));
+    }
+
+    #[test]
+    fn deterministic_input_gives_identical_output_and_valid_legacy_projection() {
+        let evidence = evidence();
+        let input = snapshot(
+            &evidence,
+            vec![
+                node("a", 0.0, 0.0, 300.0, 200.0, 1),
+                node("b", 400.0, 100.0, 200.0, 100.0, 2),
+            ],
+        );
+        let first = ObservedStructureEngine.build(&evidence, &input).unwrap();
+        let second = ObservedStructureEngine.build(&evidence, &input).unwrap();
+        assert_eq!(first, second);
+        assert!(first.unknowns.len() >= 2);
+        let expected_legacy_nodes = first.nodes.len() + first.unknowns.len();
+        let legacy = first.into_structure_tree().unwrap();
+        assert_eq!(legacy.len(), expected_legacy_nodes);
+    }
+}

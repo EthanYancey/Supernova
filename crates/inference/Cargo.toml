@@ -1,0 +1,11 @@
+[package]
+name = "supernova-inference"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+supernova-evidence = { path = "../evidence" }
+supernova-model = { path = "../model" }
+supernova-structure = { path = "../structure" }
+thiserror.workspace = true
