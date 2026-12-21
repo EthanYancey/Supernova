@@ -291,6 +291,10 @@ impl EvidenceArchive {
         self.records.is_empty()
     }
 
+    pub fn evidence_ids(&self) -> impl Iterator<Item = &EvidenceId> {
+        self.records.keys()
+    }
+
     pub fn validate(&self) -> Result<(), ArchiveError> {
         for (evidence_id, record) in &self.records {
             if evidence_id != record.snapshot.evidence_id() {

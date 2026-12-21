@@ -9,6 +9,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 supernova-model = { path = "../model" }
+supernova-path-safety = { path = "../path-safety" }
 supernova-task-contract = { path = "../task-contract" }
 thiserror.workspace = true
 

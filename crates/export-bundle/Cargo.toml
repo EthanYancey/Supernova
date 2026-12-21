@@ -1,0 +1,23 @@
+[package]
+name = "supernova-export-bundle"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+supernova-context-bridge = { path = "../context-bridge" }
+supernova-corrections = { path = "../corrections" }
+supernova-evidence = { path = "../evidence" }
+supernova-path-safety = { path = "../path-safety" }
+supernova-project-store = { path = "../project-store" }
+supernova-task-contract = { path = "../task-contract" }
+supernova-versioning = { path = "../versioning" }
+thiserror.workspace = true
+
+[dev-dependencies]
+supernova-archive = { path = "../archive" }
+supernova-model = { path = "../model" }
+tempfile.workspace = true

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -404,7 +404,7 @@ fn upsert_index(tasks_root: &Path, entry: IndexEntry) -> Result<(), BridgeError>
     Ok(())
 }
 
-fn render_markdown(contract: &TaskContract) -> String {
+pub fn render_markdown(contract: &TaskContract) -> String {
     let mut output = String::new();
     output.push_str("---\n");
     output.push_str(&format!("schema: {}\n", TASK_SCHEMA_VERSION));
@@ -585,41 +585,10 @@ fn validate_referenced_assets(
 }
 
 fn validate_relative_path(path: &str) -> Result<(), BridgeError> {
-    if path.is_empty()
-        || path.contains('\\')
-        || path.contains(':')
-        || path.chars().any(|character| character.is_control())
-    {
-        return Err(BridgeError::InvalidRelativePath(path.into()));
-    }
-    let parsed = Path::new(path);
-    let components: Vec<_> = parsed.components().collect();
-    if parsed.is_absolute()
-        || components.is_empty()
-        || components
-            .iter()
-            .any(|component| !matches!(component, Component::Normal(_)))
-        || path
-            .split('/')
-            .any(|component| component.is_empty() || component.ends_with(['.', ' ']))
-        || path.split('/').any(is_windows_reserved_name)
-    {
+    if !supernova_path_safety::is_safe_relative_path(path) {
         return Err(BridgeError::InvalidRelativePath(path.into()));
     }
     Ok(())
-}
-
-fn is_windows_reserved_name(component: &str) -> bool {
-    let base = component
-        .split('.')
-        .next()
-        .unwrap_or(component)
-        .to_ascii_uppercase();
-    matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || base
-            .strip_prefix("COM")
-            .or_else(|| base.strip_prefix("LPT"))
-            .is_some_and(|number| number.len() == 1 && matches!(number.as_bytes()[0], b'1'..=b'9'))
 }
 
 fn display_ids(ids: &[String]) -> String {

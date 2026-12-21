@@ -1,0 +1,6 @@
+[package]
+name = "supernova-path-safety"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
