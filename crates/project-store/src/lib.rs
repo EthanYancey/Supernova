@@ -12,7 +12,7 @@ use supernova_evidence::EvidenceId;
 use supernova_task_contract::{TaskContract, TaskId};
 use thiserror::Error;
 
-pub const PROJECT_SCHEMA_VERSION: &str = "supernova.project/v1";
+pub const PROJECT_SCHEMA_VERSION: &str = "supernova.project/v2";
 const REVISIONS_DIRECTORY: &str = "revisions";
 const ASSETS_DIRECTORY: &str = "assets";
 const PROJECT_LOCK_FILE: &str = ".project.lock";
@@ -676,13 +676,43 @@ mod tests {
         CorrectionLayer, CorrectionOperation, CorrectionRecord, CorrectionSource, PatchId,
     };
     use supernova_evidence::{EvidenceFrame, EvidenceSnapshot, FrameId};
-    use supernova_model::{Provenance, StructureTree, TargetView};
+    use supernova_model::Provenance;
+    use supernova_structure::{ObservedNode, ObservedStructure, Visibility};
     use supernova_task_contract::{
         CompletionCriterion, ContractStatus, CoordinateSpace, ForbiddenConstraint, FrameCitation,
         NormalizedRect, Operation, OperationKind, Scope, Size, TargetCitation, TaskContract,
         TaskEvidence, TextValue,
     };
     use supernova_versioning::{GenerationMetadata, VersionId};
+
+    fn observed_button(snapshot: &EvidenceSnapshot) -> ObservedStructure {
+        let frame_id = snapshot.primary_frame_id().clone();
+        let mut structure = ObservedStructure::new(
+            snapshot.evidence_id().clone(),
+            frame_id.clone(),
+            "test-engine",
+        );
+        structure
+            .insert_node(ObservedNode {
+                target_id: "button".into(),
+                frame_id,
+                parent_id: None,
+                z_index: 0,
+                role: "button".into(),
+                label: Some("Enable".into()),
+                state: None,
+                bbox: supernova_structure::NormalizedRect::full(),
+                mask_ref: "assets/mask.png".into(),
+                crop_ref: "assets/crop.png".into(),
+                visibility: Visibility::Visible,
+                visible_ratio: 1.0,
+                occluded_by: Vec::new(),
+                provenance: Provenance::Observed,
+                confidence: 1.0,
+            })
+            .unwrap();
+        structure
+    }
 
     fn fixture() -> (ProjectDocument, Vec<ProjectAsset>, EvidenceId, TaskId) {
         let evidence_bytes = vec![1, 2, 3, 4];
@@ -724,7 +754,7 @@ mod tests {
                     pipeline_version: "pipeline-1".into(),
                     generated_at_ms: 3,
                 },
-                StructureTree::new([TargetView::observed("button")]),
+                observed_button(&snapshot),
             )
             .unwrap();
         document

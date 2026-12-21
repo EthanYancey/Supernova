@@ -404,6 +404,10 @@ impl ObservedStructure {
         Ok(StructureTree { targets })
     }
 
+    pub fn to_structure_tree(&self) -> Result<StructureTree, StructureError> {
+        self.clone().into_structure_tree()
+    }
+
     fn validate_hierarchy(&self) -> Result<(), StructureError> {
         for (id, node) in &self.nodes {
             let mut seen = BTreeSet::new();

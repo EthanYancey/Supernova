@@ -14,8 +14,8 @@ use supernova_task_contract::{ContractStatus, TaskId};
 use supernova_versioning::{VersionId, VersionTree};
 use thiserror::Error;
 
-pub const STRUCTURE_SCHEMA_VERSION: &str = "supernova.structure/v1";
-pub const BUNDLE_SCHEMA_VERSION: &str = "supernova.bundle/v1";
+pub const STRUCTURE_SCHEMA_VERSION: &str = "supernova.structure/v2";
+pub const BUNDLE_SCHEMA_VERSION: &str = "supernova.bundle/v2";
 const RESERVED_PATHS: [&str; 4] = ["manifest.json", "structure.json", "task.json", "task.md"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -185,6 +185,15 @@ pub fn publish(
     let mut referenced_assets = BTreeSet::new();
     for frame in replay.evidence.snapshot().frames() {
         referenced_assets.insert(frame.asset_ref.clone());
+    }
+    for version in replay.evidence.versions().versions() {
+        for node in version.tree_payload.nodes.values() {
+            referenced_assets.insert(node.crop_ref.clone());
+            referenced_assets.insert(node.mask_ref.clone());
+        }
+        for unknown in version.tree_payload.unknowns.values() {
+            referenced_assets.insert(unknown.mask_ref.clone());
+        }
     }
     for target in contract.targets() {
         referenced_assets.insert(target.crop_ref.clone());
@@ -485,10 +494,11 @@ pub fn validate_manifest(manifest: &StructureBundleManifest) -> Result<(), Expor
 mod tests {
     use super::*;
     use supernova_evidence::{EvidenceFrame, EvidenceSnapshot, FrameId};
-    use supernova_model::{Provenance, StructureTree, TargetView};
+    use supernova_model::Provenance;
     use supernova_project_store::{
         LoadedProject, ProjectAsset, ProjectDocument, ProjectId, ProjectStore,
     };
+    use supernova_structure::{ObservedNode, ObservedStructure, Visibility};
     use supernova_task_contract::{
         CompletionCriterion, CoordinateSpace, ForbiddenConstraint, FrameCitation, NormalizedRect,
         Operation, OperationKind, Scope, Size, TargetCitation, TaskContract, TaskEvidence,
@@ -504,6 +514,35 @@ mod tests {
 
     fn hash(bytes: &[u8]) -> String {
         sha256(bytes)
+    }
+
+    fn observed_button(snapshot: &EvidenceSnapshot) -> ObservedStructure {
+        let frame_id = snapshot.primary_frame_id().clone();
+        let mut structure = ObservedStructure::new(
+            snapshot.evidence_id().clone(),
+            frame_id.clone(),
+            "test-engine",
+        );
+        structure
+            .insert_node(ObservedNode {
+                target_id: "button".into(),
+                frame_id,
+                parent_id: None,
+                z_index: 0,
+                role: "button".into(),
+                label: Some("Enable".into()),
+                state: None,
+                bbox: supernova_structure::NormalizedRect::full(),
+                mask_ref: "assets/mask.png".into(),
+                crop_ref: "assets/crop.png".into(),
+                visibility: Visibility::Visible,
+                visible_ratio: 1.0,
+                occluded_by: Vec::new(),
+                provenance: Provenance::Observed,
+                confidence: 1.0,
+            })
+            .unwrap();
+        structure
     }
 
     fn base_project() -> (LoadedProject, EvidenceId, TaskId, Vec<u8>) {
@@ -530,7 +569,10 @@ mod tests {
         let evidence_id = snapshot.evidence_id().clone();
         let evidence_hash = snapshot.content_hash().to_owned();
         let mut document = ProjectDocument::new(ProjectId::new("export_project").unwrap(), 1);
-        document.archive_mut().insert_snapshot(snapshot).unwrap();
+        document
+            .archive_mut()
+            .insert_snapshot(snapshot.clone())
+            .unwrap();
         document
             .archive_mut()
             .create_root(
@@ -542,7 +584,7 @@ mod tests {
                     pipeline_version: "pipeline-1".into(),
                     generated_at_ms: 3,
                 },
-                StructureTree::new([TargetView::observed("button")]),
+                observed_button(&snapshot),
             )
             .unwrap();
 
@@ -689,6 +731,13 @@ mod tests {
         assert!(output.join("task.json").exists());
         assert!(output.join("task.md").exists());
         assert!(output.join("annotated.png").exists());
+        let structure_json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(output.join("structure.json")).unwrap()).unwrap();
+        assert_eq!(structure_json["schema_version"], "supernova.structure/v2");
+        assert!(
+            structure_json["versions"]["nodes"]["v1"]["tree_payload"]["nodes"]["button"]
+                .is_object()
+        );
         assert_eq!(
             std::fs::read(output.join("annotated.png")).unwrap(),
             png(0xb)

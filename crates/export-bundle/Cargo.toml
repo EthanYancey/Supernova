@@ -20,4 +20,5 @@ thiserror.workspace = true
 [dev-dependencies]
 supernova-archive = { path = "../archive" }
 supernova-model = { path = "../model" }
+supernova-structure = { path = "../structure" }
 tempfile.workspace = true

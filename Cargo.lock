@@ -1676,6 +1676,7 @@ dependencies = [
  "supernova-corrections",
  "supernova-evidence",
  "supernova-model",
+ "supernova-structure",
  "supernova-versioning",
  "thiserror",
 ]
@@ -1747,6 +1748,7 @@ dependencies = [
  "supernova-model",
  "supernova-path-safety",
  "supernova-project-store",
+ "supernova-structure",
  "supernova-task-contract",
  "supernova-versioning",
  "tempfile",
@@ -1814,6 +1816,7 @@ dependencies = [
  "supernova-evidence",
  "supernova-model",
  "supernova-path-safety",
+ "supernova-structure",
  "supernova-task-contract",
  "supernova-versioning",
  "tempfile",
@@ -1840,6 +1843,7 @@ dependencies = [
  "serde_json",
  "supernova-evidence",
  "supernova-model",
+ "supernova-structure",
  "tempfile",
  "thiserror",
 ]
@@ -1852,6 +1856,7 @@ dependencies = [
  "serde_json",
  "supernova-evidence",
  "supernova-model",
+ "supernova-structure",
  "thiserror",
 ]
 

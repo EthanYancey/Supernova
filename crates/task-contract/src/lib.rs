@@ -4,7 +4,8 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize};
 use supernova_evidence::{EvidenceId, FrameId};
-use supernova_model::{Provenance, StructureTree};
+use supernova_model::Provenance;
+use supernova_structure::ObservedStructure;
 use thiserror::Error;
 
 pub const TASK_SCHEMA_VERSION: &str = "supernova.task/v1";
@@ -1083,7 +1084,7 @@ pub struct DraftContextInput {
     pub created_at_ms: i64,
     pub user_note: Option<String>,
     pub selected_target_ids: Vec<String>,
-    pub structure: StructureTree,
+    pub structure: ObservedStructure,
     pub evidence: TaskEvidence,
     pub target_geometry: Vec<DraftTargetGeometry>,
 }
@@ -1103,7 +1104,7 @@ pub fn draft_from_context(input: DraftContextInput) -> TaskContract {
     let mut clarifications = Vec::new();
 
     for target_id in selected {
-        let target = input.structure.target(&target_id);
+        let target = input.structure.nodes.get(&target_id);
         let target_geometry = geometry.get(&target_id);
         match (target, target_geometry) {
             (Some(target), Some(geometry)) => targets.push(TargetCitation {
@@ -1366,7 +1367,38 @@ impl FromStr for TaskId {
 mod tests {
     use super::*;
     use supernova_evidence::EvidenceSnapshot;
-    use supernova_model::TargetView;
+    use supernova_model::Provenance;
+    use supernova_structure::{NormalizedRect as StructureRect, ObservedNode, Visibility};
+
+    fn observed_structure(evidence: &TaskEvidence, node_ids: &[&str]) -> ObservedStructure {
+        let mut structure = ObservedStructure::new(
+            evidence.evidence_id.clone(),
+            evidence.primary_frame_id.clone(),
+            "test-engine",
+        );
+        for (index, id) in node_ids.iter().enumerate() {
+            structure
+                .insert_node(ObservedNode {
+                    target_id: (*id).into(),
+                    frame_id: evidence.primary_frame_id.clone(),
+                    parent_id: None,
+                    z_index: 0,
+                    role: "button".into(),
+                    label: (index == 0).then(|| "Enable".into()),
+                    state: None,
+                    bbox: StructureRect::full(),
+                    mask_ref: "assets/mask.png".into(),
+                    crop_ref: "assets/crop.png".into(),
+                    visibility: Visibility::Visible,
+                    visible_ratio: 1.0,
+                    occluded_by: Vec::new(),
+                    provenance: Provenance::Observed,
+                    confidence: 1.0,
+                })
+                .unwrap();
+        }
+        structure
+    }
 
     fn evidence() -> (TaskEvidence, String) {
         let primary = FrameId::new("frame-1").unwrap();
@@ -1620,10 +1652,7 @@ mod tests {
     fn system_drafts_from_structure_and_note_without_inventing_constraints() {
         let (evidence, _) = evidence();
         let evidence_hash = evidence.evidence_hash.clone();
-        let mut visible_button = TargetView::observed("enable-1048");
-        visible_button.label = Some("Enable".into());
-        visible_button.role = Some("button".into());
-        let structure = StructureTree::new([visible_button]);
+        let structure = observed_structure(&evidence, &["enable-1048"]);
         let draft = draft_from_context(DraftContextInput {
             contract_id: TaskId::new("snv_001").unwrap(),
             created_at_ms: 10,
@@ -1677,7 +1706,7 @@ mod tests {
             created_at_ms: 10,
             user_note: Some("Enable this".into()),
             selected_target_ids: vec![],
-            structure: StructureTree::default(),
+            structure: observed_structure(&evidence, &["other"]),
             evidence: evidence.clone(),
             target_geometry: vec![],
         });

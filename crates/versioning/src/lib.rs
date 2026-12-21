@@ -3,7 +3,7 @@ use std::fmt::{Display, Formatter};
 
 use serde::{Deserialize, Deserializer, Serialize};
 use supernova_evidence::EvidenceId;
-use supernova_model::StructureTree;
+use supernova_structure::{ObservedStructure, StructureError};
 use thiserror::Error;
 
 pub const MAX_VERSION_NODES: usize = 8;
@@ -93,7 +93,7 @@ pub struct BaseTreeVersion {
     pub feedback: Option<UserFeedback>,
     pub generation: GenerationMetadata,
     pub status: VersionStatus,
-    pub tree_payload: StructureTree,
+    pub tree_payload: ObservedStructure,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -164,12 +164,13 @@ impl VersionTree {
         version_id: VersionId,
         created_at_ms: i64,
         generation: GenerationMetadata,
-        tree_payload: StructureTree,
+        tree_payload: ObservedStructure,
     ) -> Result<&BaseTreeVersion, VersionError> {
         if !self.nodes.is_empty() {
             return Err(VersionError::RootAlreadyExists);
         }
         generation.validate()?;
+        self.validate_payload(&tree_payload)?;
         let version = BaseTreeVersion {
             version_id: version_id.clone(),
             parent_version_id: None,
@@ -193,7 +194,7 @@ impl VersionTree {
         created_at_ms: i64,
         feedback: UserFeedback,
         generation: GenerationMetadata,
-        tree_payload: StructureTree,
+        tree_payload: ObservedStructure,
     ) -> Result<&BaseTreeVersion, VersionError> {
         if self.nodes.len() >= MAX_VERSION_NODES {
             return Err(VersionError::NodeLimitExceeded {
@@ -207,6 +208,7 @@ impl VersionTree {
             return Err(VersionError::EmptyUserFeedback);
         }
         generation.validate()?;
+        self.validate_payload(&tree_payload)?;
 
         let parent = self
             .nodes
@@ -340,22 +342,36 @@ impl VersionTree {
         let mut changed_targets = Vec::new();
         let all_target_ids: BTreeSet<_> = left
             .tree_payload
-            .targets
+            .nodes
             .keys()
-            .chain(right.tree_payload.targets.keys())
+            .chain(left.tree_payload.unknowns.keys())
+            .chain(right.tree_payload.nodes.keys())
+            .chain(right.tree_payload.unknowns.keys())
             .cloned()
             .collect();
         for target_id in all_target_ids {
-            match (
-                left.tree_payload.targets.get(&target_id),
-                right.tree_payload.targets.get(&target_id),
-            ) {
-                (None, Some(_)) => added_targets.push(target_id),
-                (Some(_), None) => removed_targets.push(target_id),
-                (Some(left_target), Some(right_target)) if left_target != right_target => {
+            let left_present = left.tree_payload.nodes.contains_key(&target_id)
+                || left.tree_payload.unknowns.contains_key(&target_id);
+            let right_present = right.tree_payload.nodes.contains_key(&target_id)
+                || right.tree_payload.unknowns.contains_key(&target_id);
+            if !left_present && right_present {
+                added_targets.push(target_id);
+            } else if left_present && !right_present {
+                removed_targets.push(target_id);
+            } else if left_present && right_present {
+                let changed = match (
+                    left.tree_payload.nodes.get(&target_id),
+                    right.tree_payload.nodes.get(&target_id),
+                    left.tree_payload.unknowns.get(&target_id),
+                    right.tree_payload.unknowns.get(&target_id),
+                ) {
+                    (Some(left), Some(right), _, _) => left != right,
+                    (_, _, Some(left), Some(right)) => left != right,
+                    _ => true,
+                };
+                if changed {
                     changed_targets.push(target_id);
                 }
-                _ => {}
             }
         }
         Ok(VersionComparison {
@@ -388,6 +404,7 @@ impl VersionTree {
             if version.evidence_id != self.evidence_id {
                 return Err(VersionError::EvidenceMismatch(version.version_id.clone()));
             }
+            self.validate_payload(&version.tree_payload)?;
             if version.depth == 0 || version.depth > MAX_VERSION_DEPTH {
                 return Err(VersionError::DepthLimitExceeded {
                     limit: MAX_VERSION_DEPTH,
@@ -437,6 +454,14 @@ impl VersionTree {
         }
         Ok(())
     }
+
+    fn validate_payload(&self, payload: &ObservedStructure) -> Result<(), VersionError> {
+        payload.validate_base_tree()?;
+        if payload.evidence_id != self.evidence_id {
+            return Err(VersionError::PayloadEvidenceMismatch);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Error, PartialEq)]
@@ -475,6 +500,10 @@ pub enum VersionError {
     InvalidRootCount(usize),
     #[error("current version is missing")]
     CurrentMissing,
+    #[error("tree payload belongs to a different evidence snapshot")]
+    PayloadEvidenceMismatch,
+    #[error(transparent)]
+    Structure(#[from] StructureError),
 }
 
 #[cfg(test)]
@@ -517,12 +546,37 @@ mod tests {
         UserFeedback::new(text, None).unwrap()
     }
 
-    fn structure_tree(node_ids: &[&str]) -> StructureTree {
-        StructureTree::new(
-            node_ids
-                .iter()
-                .map(|id| supernova_model::TargetView::observed(*id)),
-        )
+    fn observed_structure(node_ids: &[&str]) -> ObservedStructure {
+        let evidence_id = evidence_id();
+        let frame_id = supernova_evidence::FrameId::new("frame-1").unwrap();
+        let mut structure = ObservedStructure::new(evidence_id, frame_id.clone(), "test-engine");
+        for (index, id) in node_ids.iter().enumerate() {
+            let bbox = if index == 0 {
+                supernova_structure::NormalizedRect::full()
+            } else {
+                supernova_structure::NormalizedRect::new(0.1, 0.1, 0.2, 0.2).unwrap()
+            };
+            structure
+                .insert_node(supernova_structure::ObservedNode {
+                    target_id: (*id).into(),
+                    frame_id: frame_id.clone(),
+                    parent_id: None,
+                    z_index: 0,
+                    role: "button".into(),
+                    label: None,
+                    state: None,
+                    bbox,
+                    mask_ref: format!("mask://{id}"),
+                    crop_ref: format!("crop://{id}"),
+                    visibility: supernova_structure::Visibility::Visible,
+                    visible_ratio: 1.0,
+                    occluded_by: Vec::new(),
+                    provenance: supernova_model::Provenance::Observed,
+                    confidence: 1.0,
+                })
+                .unwrap();
+        }
+        structure
     }
 
     #[test]
@@ -531,15 +585,20 @@ mod tests {
         let root = VersionId::new("v1").unwrap();
         let first = VersionId::new("v2").unwrap();
         let branch = VersionId::new("v3").unwrap();
-        tree.create_root(root.clone(), 1, generation(1), structure_tree(&["root"]))
-            .unwrap();
+        tree.create_root(
+            root.clone(),
+            1,
+            generation(1),
+            observed_structure(&["root"]),
+        )
+        .unwrap();
         tree.regenerate(
             &root,
             first.clone(),
             2,
             feedback("too coarse"),
             generation(2),
-            structure_tree(&["root", "child"]),
+            observed_structure(&["root", "child"]),
         )
         .unwrap();
         tree.switch(&root).unwrap();
@@ -549,7 +608,7 @@ mod tests {
             3,
             feedback("split the card differently"),
             generation(3),
-            structure_tree(&["root", "card"]),
+            observed_structure(&["root", "card"]),
         )
         .unwrap();
 
@@ -573,7 +632,7 @@ mod tests {
     fn enforces_depth_four_and_requires_feedback() {
         let mut tree = VersionTree::new(evidence_id());
         let v1 = VersionId::new("v1").unwrap();
-        tree.create_root(v1.clone(), 1, generation(1), StructureTree::default())
+        tree.create_root(v1.clone(), 1, generation(1), observed_structure(&["root"]))
             .unwrap();
 
         assert!(matches!(
@@ -586,7 +645,7 @@ mod tests {
                     details: None
                 },
                 generation(2),
-                StructureTree::default(),
+                observed_structure(&["root"]),
             ),
             Err(VersionError::EmptyUserFeedback)
         ));
@@ -600,7 +659,7 @@ mod tests {
                 index,
                 feedback("refine"),
                 generation(index),
-                StructureTree::default(),
+                observed_structure(&["root"]),
             )
             .unwrap();
             parent = id;
@@ -611,7 +670,7 @@ mod tests {
             5,
             feedback("deeper"),
             generation(5),
-            StructureTree::default(),
+            observed_structure(&["root"]),
         );
         assert!(matches!(
             overflow,
@@ -623,7 +682,7 @@ mod tests {
     fn enforces_eight_node_limit_and_serializes_roundtrip() {
         let mut tree = VersionTree::new(evidence_id());
         let v1 = VersionId::new("v1").unwrap();
-        tree.create_root(v1.clone(), 1, generation(1), StructureTree::default())
+        tree.create_root(v1.clone(), 1, generation(1), observed_structure(&["root"]))
             .unwrap();
 
         let add = |tree: &mut VersionTree, parent: &str, child: &str, at: i64| {
@@ -633,7 +692,7 @@ mod tests {
                 at,
                 feedback("explicit request"),
                 generation(at),
-                StructureTree::default(),
+                observed_structure(&["root"]),
             )
             .unwrap();
         };
@@ -651,7 +710,7 @@ mod tests {
             9,
             feedback("one more"),
             generation(9),
-            StructureTree::default(),
+            observed_structure(&["root"]),
         );
         assert!(matches!(
             ninth,
@@ -670,7 +729,7 @@ mod tests {
 
         let mut tree = VersionTree::new(evidence_id());
         let root = VersionId::new("v1").unwrap();
-        tree.create_root(root, 1, generation(1), StructureTree::default())
+        tree.create_root(root, 1, generation(1), observed_structure(&["root"]))
             .unwrap();
         let mut encoded = serde_json::to_value(&tree).unwrap();
         encoded["nodes"]["v1"]["parent_version_id"] = serde_json::json!("missing");

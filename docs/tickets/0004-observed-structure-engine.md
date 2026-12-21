@@ -42,8 +42,9 @@
 - 生产适配器不再把遍历序号当真实 Z 顺序；没有平台 Z 证据时写 `Z_INDEX_UNKNOWN=-1`，重叠节点标为可见性未知；只在平台提供明确 Z 的合成/后续输入上推断遮挡。遍历深度/节点数超限、无效节点、非明确“无下一元素”的 UIA 错误均显式失败，不再静默截断。
 - 遮挡面积改为多个遮挡矩形的并集计算；`ObservedStructure` 反序列化强制运行信任校验，并要求主帧对象与未知区并集覆盖完整帧。旧 `StructureTree` 投影明确标记为有损，完整几何/mask/confidence/可见性仍以 `ObservedStructure` 为权威。
 - crop/mask 资产路径哈希包含 evidence ID、frame ID、对象 ID，跨证据不会碰撞；观测管线最终校验所有 crop/mask/unknown 引用均存在。平台坐标只接受已知 Retina/DPI 倍率，拒绝任意统一缩放；Windows COM 初始化配对释放。评测报告含平台分组。
+- BaseTreeVersion v2 已切换为直接持久化 `ObservedStructure`；归档、项目保存、版本比较和结构包导出均使用完整观察结构。旧 `StructureTree` 仅按需派生给纠错/合同兼容视图，不再作为第二事实源；`structure.json` schema 升至 `supernova.structure/v2`，导出同时打包版本引用的 crop/mask/unknown 资产。
 - 2 秒结果中的生成内容会被拒绝；空无障碍结果不会伪装成成功空树，而是产出明确 `unknown` 区域。
-- 当前未完成：完整 `ObservedStructure` 尚未作为 BaseTreeVersion/导出的权威 payload 持久化（旧 `StructureTree` 投影已明确为有损）；复杂透明/遮挡/语义shape mask（当前为确定性对比 mask）；300 项真实任务数据与双平台 P95 测量；macOS 真实授权窗口端到端验证；Windows 实机运行验证。
+- 当前未完成：复杂透明/遮挡/语义shape mask（当前为确定性对比 mask）；300 项真实任务数据与双平台 P95 测量；macOS 真实授权窗口端到端验证；Windows 实机运行验证。
 
 ## 风险
 

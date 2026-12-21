@@ -17,5 +17,6 @@ thiserror.workspace = true
 [dev-dependencies]
 supernova-corrections = { path = "../corrections" }
 supernova-model = { path = "../model" }
+supernova-structure = { path = "../structure" }
 supernova-versioning = { path = "../versioning" }
 tempfile.workspace = true

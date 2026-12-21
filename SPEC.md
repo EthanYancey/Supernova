@@ -130,10 +130,11 @@ user_feedback
 created_at
 accepted
 status
-tree_payload
+tree_payload: ObservedStructure
 ```
 
 每个证据最多 8 个基础树版本节点，最大深度 4。达到上限不自动删除旧版本。
+`tree_payload` 是权威观察结构，包含几何、mask/crop 引用、来源、置信度、遮挡与未知区。旧 `StructureTree` 只能从它按需投影为兼容视图，不得作为第二份持久化事实源。
 
 ### 3.4 UserCorrectionLayer
 

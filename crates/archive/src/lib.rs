@@ -5,7 +5,7 @@ use supernova_corrections::{
     CorrectionConflict, CorrectionError, CorrectionLayer, PatchId, inherit_corrections,
 };
 use supernova_evidence::{EvidenceId, EvidenceSnapshot};
-use supernova_model::StructureTree;
+use supernova_structure::{ObservedStructure, StructureError};
 use supernova_versioning::{
     BaseTreeVersion, GenerationMetadata, UserFeedback, VersionId, VersionTree,
 };
@@ -137,7 +137,7 @@ pub struct RegenerationRequest {
     pub created_at_ms: i64,
     pub feedback: UserFeedback,
     pub generation: GenerationMetadata,
-    pub tree_payload: StructureTree,
+    pub tree_payload: ObservedStructure,
 }
 
 impl EvidenceArchive {
@@ -169,7 +169,7 @@ impl EvidenceArchive {
         version_id: VersionId,
         created_at_ms: i64,
         generation: GenerationMetadata,
-        tree_payload: StructureTree,
+        tree_payload: ObservedStructure,
     ) -> Result<&BaseTreeVersion, ArchiveError> {
         let record = self
             .records
@@ -255,12 +255,15 @@ impl EvidenceArchive {
             .ok_or_else(|| ArchiveError::CorrectionForUnknownVersion(new_version_id.clone()))?
             .tree_payload
             .clone();
+        let base_structure = base_tree
+            .to_structure_tree()
+            .map_err(ArchiveError::Structure)?;
         let inherited = inherit_corrections(
             source,
             new_version_id.clone(),
             new_patch_id,
             created_at_ms,
-            &base_tree,
+            &base_structure,
         )?;
         record
             .corrections
@@ -328,15 +331,17 @@ pub enum ArchiveError {
     Correction(#[from] CorrectionError),
     #[error(transparent)]
     Version(#[from] supernova_versioning::VersionError),
+    #[error(transparent)]
+    Structure(#[from] StructureError),
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use supernova_corrections::{
-        CorrectionOperation, CorrectionRecord, CorrectionSource, PatchId, TargetView,
-    };
+    use supernova_corrections::{CorrectionOperation, CorrectionRecord, CorrectionSource, PatchId};
     use supernova_evidence::{EvidenceFrame, FrameId};
+    use supernova_model::Provenance;
+    use supernova_structure::{NormalizedRect, ObservedNode, Visibility};
 
     fn snapshot() -> EvidenceSnapshot {
         let primary = FrameId::new("frame-1").unwrap();
@@ -367,6 +372,42 @@ mod tests {
         }
     }
 
+    fn observed_structure(node_ids: &[&str]) -> ObservedStructure {
+        let evidence = snapshot();
+        let frame_id = evidence.primary_frame_id().clone();
+        let mut structure = ObservedStructure::new(
+            evidence.evidence_id().clone(),
+            frame_id.clone(),
+            "test-engine",
+        );
+        for (index, id) in node_ids.iter().enumerate() {
+            structure
+                .insert_node(ObservedNode {
+                    target_id: (*id).into(),
+                    frame_id: frame_id.clone(),
+                    parent_id: None,
+                    z_index: 0,
+                    role: "button".into(),
+                    label: None,
+                    state: None,
+                    bbox: if index == 0 {
+                        NormalizedRect::full()
+                    } else {
+                        NormalizedRect::new(0.1, 0.1, 0.2, 0.2).unwrap()
+                    },
+                    mask_ref: format!("mask://{id}"),
+                    crop_ref: format!("crop://{id}"),
+                    visibility: Visibility::Visible,
+                    visible_ratio: 1.0,
+                    occluded_by: Vec::new(),
+                    provenance: Provenance::Observed,
+                    confidence: 1.0,
+                })
+                .unwrap();
+        }
+        structure
+    }
+
     fn layer(version_id: VersionId, patch: &str, at_ms: i64) -> CorrectionLayer {
         CorrectionLayer::new(
             PatchId::new(patch).unwrap(),
@@ -393,7 +434,7 @@ mod tests {
                 version_id.clone(),
                 3,
                 generation(3),
-                StructureTree::default(),
+                observed_structure(&["root"]),
             )
             .unwrap();
         archive
@@ -419,7 +460,7 @@ mod tests {
                 version_id.clone(),
                 3,
                 generation(3),
-                StructureTree::default(),
+                observed_structure(&["root"]),
             )
             .unwrap();
         archive
@@ -459,7 +500,7 @@ mod tests {
                 v1.clone(),
                 1,
                 generation(1),
-                StructureTree::new([TargetView::observed("button")]),
+                observed_structure(&["button"]),
             )
             .unwrap();
         archive
@@ -470,7 +511,7 @@ mod tests {
                 created_at_ms: 2,
                 feedback: UserFeedback::new("regenerate", None).unwrap(),
                 generation: generation(2),
-                tree_payload: StructureTree::new([TargetView::observed("button")]),
+                tree_payload: observed_structure(&["button"]),
             })
             .unwrap();
         let source = CorrectionLayer::new(
