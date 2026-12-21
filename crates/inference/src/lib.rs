@@ -253,21 +253,22 @@ impl ObservedStructureEngine {
             }
             let occluded_area = rect_union_area(&overlaps);
             let occlusion_ratio = (occluded_area / bbox.area()).clamp(0.0, 1.0);
-            let unknown_z_overlap = raw.z_index < 0
-                && candidates
+            let ambiguous_z_overlap =
+                candidates
                     .iter()
                     .enumerate()
                     .any(|(other_index, (other, other_bbox))| {
                         other_index != index
                             && bbox.intersects(*other_bbox)
+                            && (raw.z_index < 0 || other.z_index < 0)
                             && !ancestry_related(&raw.stable_id, &other.stable_id, &parent_by_id)
                     });
-            let visible_ratio = if raw.visible && !unknown_z_overlap {
+            let visible_ratio = if raw.visible && !ambiguous_z_overlap {
                 1.0 - occlusion_ratio
             } else {
                 0.0
             };
-            let visibility = if !raw.visible || unknown_z_overlap {
+            let visibility = if !raw.visible || ambiguous_z_overlap {
                 Visibility::Unknown
             } else if visible_ratio <= 0.01 {
                 Visibility::FullyOccluded
@@ -557,8 +558,10 @@ fn add_unknown_residue(
     structure: &mut ObservedStructure,
 ) -> Result<(), InferenceError> {
     let mut covered = Vec::new();
-    for (_, bbox) in candidates {
-        covered.push(*bbox);
+    for (raw, bbox) in candidates {
+        if !is_container_role(&raw.role) {
+            covered.push(*bbox);
+        }
     }
     covered.extend_from_slice(fallback);
     for region in explicit {
@@ -596,21 +599,22 @@ fn add_unknown_residue(
             return Err(InferenceError::InvalidUnknownRegion);
         }
     }
-    let mut x_edges: BTreeSet<u64> = [0, 10_000].into_iter().collect();
-    let mut y_edges: BTreeSet<u64> = [0, 10_000].into_iter().collect();
+    const EDGE_SCALE: f64 = 1_000_000.0;
+    let mut x_edges: BTreeSet<u64> = [0, 1_000_000].into_iter().collect();
+    let mut y_edges: BTreeSet<u64> = [0, 1_000_000].into_iter().collect();
     for bbox in &covered {
-        x_edges.insert((bbox.x_min * 10_000.0).round() as u64);
-        x_edges.insert((bbox.x_max * 10_000.0).round() as u64);
-        y_edges.insert((bbox.y_min * 10_000.0).round() as u64);
-        y_edges.insert((bbox.y_max * 10_000.0).round() as u64);
+        x_edges.insert((bbox.x_min * EDGE_SCALE).round() as u64);
+        x_edges.insert((bbox.x_max * EDGE_SCALE).round() as u64);
+        y_edges.insert((bbox.y_min * EDGE_SCALE).round() as u64);
+        y_edges.insert((bbox.y_max * EDGE_SCALE).round() as u64);
     }
     let x_edges: Vec<_> = x_edges
         .into_iter()
-        .map(|edge| edge as f64 / 10_000.0)
+        .map(|edge| edge as f64 / EDGE_SCALE)
         .collect();
     let y_edges: Vec<_> = y_edges
         .into_iter()
-        .map(|edge| edge as f64 / 10_000.0)
+        .map(|edge| edge as f64 / EDGE_SCALE)
         .collect();
     for y_pair in y_edges.windows(2) {
         let y_min = y_pair[0];
@@ -711,21 +715,22 @@ fn visibility_for_frame(
             }
         }
         let occluded_area = rect_union_area(&overlaps);
-        let unknown_z_overlap = raw.z_index < 0
-            && candidates
+        let ambiguous_z_overlap =
+            candidates
                 .iter()
                 .enumerate()
                 .any(|(other_index, (other, other_bbox))| {
                     other_index != index
                         && bbox.intersects(*other_bbox)
+                        && (raw.z_index < 0 || other.z_index < 0)
                         && !ancestry_related(&raw.stable_id, &other.stable_id, &parent_by_id)
                 });
-        let visible_ratio = if raw.visible && !unknown_z_overlap {
+        let visible_ratio = if raw.visible && !ambiguous_z_overlap {
             (1.0 - occluded_area / bbox.area()).clamp(0.0, 1.0)
         } else {
             0.0
         };
-        let visibility = if !raw.visible || unknown_z_overlap {
+        let visibility = if !raw.visible || ambiguous_z_overlap {
             Visibility::Unknown
         } else if visible_ratio <= 0.01 {
             Visibility::FullyOccluded
@@ -1016,6 +1021,23 @@ mod tests {
     }
 
     #[test]
+    fn window_container_does_not_hide_unknown_interior() {
+        let evidence = evidence();
+        let mut window = node("window", 0.0, 0.0, 1000.0, 500.0, 0);
+        window.role = "window".into();
+        let structure = ObservedStructureEngine
+            .build(&evidence, &snapshot(&evidence, vec![window]))
+            .unwrap();
+        assert!(!structure.unknowns.is_empty());
+        assert!(structure.unknowns.values().any(|unknown| {
+            unknown
+                .bbox
+                .intersects(structure.nodes.get("ax:window").unwrap().bbox)
+        }));
+        structure.validate_base_tree().unwrap();
+    }
+
+    #[test]
     fn overlapping_occluders_use_union_area_not_double_counting() {
         let evidence = evidence();
         let structure = ObservedStructureEngine
@@ -1043,8 +1065,7 @@ mod tests {
         let evidence = evidence();
         let mut first = node("first", 0.0, 0.0, 50.0, 30.0, -1);
         first.z_index = Z_INDEX_UNKNOWN;
-        let mut second = node("second", 25.0, 0.0, 50.0, 30.0, -1);
-        second.z_index = Z_INDEX_UNKNOWN;
+        let second = node("second", 25.0, 0.0, 50.0, 30.0, 5);
         let structure = ObservedStructureEngine
             .build(&evidence, &snapshot(&evidence, vec![first, second]))
             .unwrap();

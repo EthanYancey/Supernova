@@ -454,7 +454,7 @@ impl ObservedStructure {
             .chain(primary_unknowns.iter().map(|unknown| unknown.bbox))
             .collect();
         let covered = rect_union_area(&rectangles);
-        if covered < 1.0 - 0.001 {
+        if covered < 1.0 - 0.000_001 {
             return Err(StructureError::IncompleteCoverage { covered });
         }
         Ok(())
