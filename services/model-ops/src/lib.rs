@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Display, Formatter};
 
 use serde::{Deserialize, Deserializer, Serialize};
-use supernova_model_router::{AccountId, MinimalDataPackage, PackageId, PackagePurpose};
+use supernova_model_router::{
+    AccountId, ConsentRegistry, MinimalDataPackage, PackageId, PackagePurpose,
+};
 use thiserror::Error;
 
 pub const BACKUP_DELETION_WINDOW_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
@@ -194,6 +196,7 @@ pub struct IntakeRecord {
     pub created_at_ms: i64,
     pub expires_at_ms: i64,
     pub confirmed_for_training: bool,
+    pub consent_epoch: u64,
     pub active: bool,
 }
 
@@ -249,6 +252,7 @@ pub enum ReleaseStatus {
     Signed,
     Canary,
     Active,
+    Standby,
     RolledBack,
     Revoked,
 }
@@ -309,6 +313,7 @@ pub struct ModelStatusView {
 pub struct ModelOps<B, V> {
     backend: B,
     verifier: V,
+    consent: ConsentRegistry,
     training_backend: Box<dyn TrainingBackend>,
     registry_store: Box<dyn ModelRegistryStore>,
     distributor: Box<dyn ModelDistributor>,
@@ -320,14 +325,15 @@ pub struct ModelOps<B, V> {
     canary: Option<ModelVersion>,
     previous_stable: Option<ModelVersion>,
     audit: Vec<AuditEntry>,
-    auto_update: bool,
+    auto_update: BTreeMap<AccountId, bool>,
 }
 
 impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
-    pub fn new(backend: B, verifier: V) -> Self {
+    pub fn new(backend: B, verifier: V, consent: ConsentRegistry) -> Self {
         Self {
             backend,
             verifier,
+            consent,
             training_backend: Box::new(DeterministicTrainingBackend),
             registry_store: Box::new(DeterministicModelRegistryStore),
             distributor: Box::new(DeterministicModelDistributor),
@@ -339,13 +345,14 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
             canary: None,
             previous_stable: None,
             audit: Vec::new(),
-            auto_update: true,
+            auto_update: BTreeMap::new(),
         }
     }
 
     pub fn with_adapters(
         backend: B,
         verifier: V,
+        consent: ConsentRegistry,
         training_backend: Box<dyn TrainingBackend>,
         registry_store: Box<dyn ModelRegistryStore>,
         distributor: Box<dyn ModelDistributor>,
@@ -353,6 +360,7 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
         Self {
             backend,
             verifier,
+            consent,
             training_backend,
             registry_store,
             distributor,
@@ -364,7 +372,7 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
             canary: None,
             previous_stable: None,
             audit: Vec::new(),
-            auto_update: true,
+            auto_update: BTreeMap::new(),
         }
     }
 
@@ -383,6 +391,11 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
         if self.packages.contains_key(package.package_id()) {
             return Err(OpsError::DuplicatePackage(package.package_id().clone()));
         }
+        if !self.consent.validate_package(&package) {
+            return Err(OpsError::PackageAuthorizationInvalid(
+                package.package_id().clone(),
+            ));
+        }
         self.backend
             .store_package(&package)
             .map_err(OpsError::Backend)?;
@@ -395,6 +408,7 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
                 created_at_ms: package.created_at_ms(),
                 expires_at_ms,
                 confirmed_for_training: package.confirmed_for_training(),
+                consent_epoch: package.consent_epoch(),
                 active: true,
             },
         );
@@ -444,6 +458,10 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
         operation_id: OperationId,
         now_ms: i64,
     ) -> Result<Vec<PackageId>, OpsError> {
+        match purpose {
+            PackagePurpose::Inference => self.consent.disable_cloud_inference(account_id),
+            PackagePurpose::Training => self.consent.revoke_training(account_id),
+        }
         let package_ids: Vec<_> = self
             .packages
             .iter()
@@ -817,6 +835,13 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
             {
                 return Err(OpsError::UnverifiedTrainingData(package_id.clone()));
             }
+            if !self.consent.validate_grant(
+                &record.account_id,
+                record.purpose,
+                record.consent_epoch,
+            ) {
+                return Err(OpsError::PackageAuthorizationInvalid(package_id.clone()));
+            }
         }
         Ok(())
     }
@@ -953,6 +978,16 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
             return Err(OpsError::NotCanaryModel(model_version.clone()));
         }
         let previous_active = self.active.clone();
+        let original_previous_release = previous_active
+            .as_ref()
+            .and_then(|version| self.releases.get(version).cloned());
+        let mut standby_release = original_previous_release.clone();
+        if let Some(standby) = standby_release.as_mut() {
+            standby.status = ReleaseStatus::Standby;
+            self.registry_store
+                .store_release(standby)
+                .map_err(OpsError::Backend)?;
+        }
         let active = model_version.clone();
         let mut release = self
             .releases
@@ -962,15 +997,24 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
         let original_release = release.clone();
         release.status = ReleaseStatus::Active;
         release.canary_percent = None;
-        self.registry_store
-            .store_release(&release)
-            .map_err(OpsError::Backend)?;
+        if let Err(error) = self.registry_store.store_release(&release) {
+            if let Some(original) = &original_previous_release {
+                let _ = self.registry_store.store_release(original);
+            }
+            return Err(OpsError::Backend(error));
+        }
         if let Err(error) = self.distributor.promote(model_version) {
             let _ = self.registry_store.store_release(&original_release);
+            if let Some(original) = &original_previous_release {
+                let _ = self.registry_store.store_release(original);
+            }
             return Err(OpsError::Backend(error));
         }
         self.previous_stable = previous_active;
         self.active = Some(active.clone());
+        if let (Some(version), Some(standby)) = (self.previous_stable.clone(), standby_release) {
+            self.releases.insert(version, standby);
+        }
         self.releases.insert(active.clone(), release);
         self.canary = None;
         self.audit(
@@ -1077,22 +1121,26 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
         Ok(previous)
     }
 
-    pub fn set_auto_update(&mut self, enabled: bool, at_ms: i64) {
-        self.auto_update = enabled;
+    pub fn set_auto_update(&mut self, account_id: &AccountId, enabled: bool, at_ms: i64) {
+        self.auto_update.insert(account_id.clone(), enabled);
         self.audit(
             at_ms,
             "user",
             AuditAction::AutoUpdateChanged,
-            if enabled { "enabled" } else { "disabled" },
+            &format!(
+                "{}:{}",
+                account_id.as_str(),
+                if enabled { "enabled" } else { "disabled" }
+            ),
         );
     }
 
-    pub fn model_status(&self) -> ModelStatusView {
+    pub fn model_status(&self, account_id: &AccountId) -> ModelStatusView {
         ModelStatusView {
             active: self.active.clone(),
             canary: self.canary.clone(),
             releases: self.releases.values().cloned().collect(),
-            auto_update: self.auto_update,
+            auto_update: self.auto_update.get(account_id).copied().unwrap_or(true),
         }
     }
 
@@ -1124,6 +1172,8 @@ pub enum OpsError {
     DuplicatePackage(PackageId),
     #[error("unknown package: {0}")]
     UnknownPackage(PackageId),
+    #[error("package authorization is missing or revoked: {0}")]
+    PackageAuthorizationInvalid(PackageId),
     #[error("backend failure: {0}")]
     Backend(String),
     #[error("deletion failed: {0}")]
@@ -1169,10 +1219,11 @@ pub enum OpsError {
 pub type DeterministicModelOps = ModelOps<DeterministicBackend, DeterministicSignatureVerifier>;
 
 impl DeterministicModelOps {
-    pub fn deterministic() -> Self {
+    pub fn deterministic(consent: ConsentRegistry) -> Self {
         Self::new(
             DeterministicBackend::default(),
             DeterministicSignatureVerifier,
+            consent,
         )
     }
 }
@@ -1235,6 +1286,14 @@ mod tests {
         }
     }
 
+    fn authorized() -> DeterministicModelOps {
+        let mut consent = ConsentRegistry::default();
+        let account = AccountId::new("account-1").unwrap();
+        consent.enable_cloud_inference(account.clone(), 1);
+        consent.grant_training(account, 1);
+        DeterministicModelOps::deterministic(consent)
+    }
+
     fn promote_model(
         ops: &mut DeterministicModelOps,
         name: &str,
@@ -1261,7 +1320,7 @@ mod tests {
 
     #[test]
     fn retention_and_deletion_cover_immediate_scopes_and_30_day_backup() {
-        let mut ops = DeterministicModelOps::deterministic();
+        let mut ops = authorized();
         let inference = package(PackagePurpose::Inference, 1);
         let training = package(PackagePurpose::Training, 1);
         assert_eq!(inference.expires_at_ms(), 86_400_001);
@@ -1294,7 +1353,7 @@ mod tests {
 
     #[test]
     fn deletion_failure_is_observable_and_retryable() {
-        let mut ops = DeterministicModelOps::deterministic();
+        let mut ops = authorized();
         let pkg = package(PackagePurpose::Inference, 1);
         let package_id = pkg.package_id().clone();
         ops.intake(pkg.clone(), 1).unwrap();
@@ -1331,7 +1390,7 @@ mod tests {
 
     #[test]
     fn batch_revocation_continues_and_cancels_training() {
-        let mut ops = DeterministicModelOps::deterministic();
+        let mut ops = authorized();
         let first = package(PackagePurpose::Inference, 1);
         let second = package(PackagePurpose::Inference, 2);
         ops.backend_mut()
@@ -1372,31 +1431,35 @@ mod tests {
             Err(OpsError::InvalidTrainingTransition)
         );
 
+        let mut evaluated_ops = authorized();
         let evaluated = package(PackagePurpose::Training, 4);
-        ops.intake(evaluated.clone(), 4).unwrap();
+        evaluated_ops.intake(evaluated.clone(), 4).unwrap();
         let evaluated_job = TrainingJobId::new("evaluated-before-revoke").unwrap();
-        ops.queue_training(
-            evaluated_job.clone(),
-            vec![evaluated.package_id().clone()],
-            5,
-        )
-        .unwrap();
-        ops.start_training(&evaluated_job, 6).unwrap();
-        ops.finish_training(&evaluated_job, passed_gates(), 7)
+        evaluated_ops
+            .queue_training(
+                evaluated_job.clone(),
+                vec![evaluated.package_id().clone()],
+                5,
+            )
             .unwrap();
-        ops.revoke_and_delete(
-            evaluated.account_id(),
-            PackagePurpose::Training,
-            OperationId::new("revoke-evaluated").unwrap(),
-            8,
-        )
-        .unwrap();
+        evaluated_ops.start_training(&evaluated_job, 6).unwrap();
+        evaluated_ops
+            .finish_training(&evaluated_job, passed_gates(), 7)
+            .unwrap();
+        evaluated_ops
+            .revoke_and_delete(
+                evaluated.account_id(),
+                PackagePurpose::Training,
+                OperationId::new("revoke-evaluated").unwrap(),
+                8,
+            )
+            .unwrap();
         assert!(matches!(
-            ops.training[&evaluated_job].state,
+            evaluated_ops.training[&evaluated_job].state,
             TrainingState::Cancelled { .. }
         ));
         assert_eq!(
-            ops.register_candidate(
+            evaluated_ops.register_candidate(
                 ModelVersion::new("blocked-model").unwrap(),
                 "c".repeat(64),
                 evaluated_job,
@@ -1408,7 +1471,7 @@ mod tests {
 
     #[test]
     fn backup_failure_is_recorded_and_retryable() {
-        let mut ops = DeterministicModelOps::deterministic();
+        let mut ops = authorized();
         let pkg = package(PackagePurpose::Inference, 1);
         let package_id = pkg.package_id().clone();
         ops.intake(pkg.clone(), 1).unwrap();
@@ -1441,7 +1504,7 @@ mod tests {
 
     #[test]
     fn training_requires_confirmed_package_and_all_release_gates() {
-        let mut ops = DeterministicModelOps::deterministic();
+        let mut ops = authorized();
         let pkg = package(PackagePurpose::Training, 1);
         ops.intake(pkg.clone(), 1).unwrap();
         let job = TrainingJobId::new("train-1").unwrap();
@@ -1464,7 +1527,7 @@ mod tests {
 
     #[test]
     fn signature_canary_promotion_and_automatic_rollback_are_observable() {
-        let mut ops = DeterministicModelOps::deterministic();
+        let mut ops = authorized();
         let pkg = package(PackagePurpose::Training, 1);
         ops.intake(pkg.clone(), 1).unwrap();
         let job = TrainingJobId::new("train-1").unwrap();
@@ -1484,7 +1547,7 @@ mod tests {
             .unwrap();
         ops.start_canary(&model, 10, 7).unwrap();
         ops.report_canary_regression(&model, 8).unwrap();
-        let status = ops.model_status();
+        let status = ops.model_status(pkg.account_id());
         assert_eq!(status.active, None);
         assert_eq!(status.canary, None);
         assert_eq!(status.releases[0].status, ReleaseStatus::RolledBack);
@@ -1493,8 +1556,12 @@ mod tests {
                 .iter()
                 .any(|entry| entry.action == AuditAction::ModelRolledBack)
         );
-        ops.set_auto_update(false, 9);
-        assert!(!ops.model_status().auto_update);
+        ops.set_auto_update(pkg.account_id(), false, 9);
+        assert!(!ops.model_status(pkg.account_id()).auto_update);
+        assert!(
+            ops.model_status(&AccountId::new("account-2").unwrap())
+                .auto_update
+        );
         assert_eq!(
             supernova_model_router::TRAINING_DATA_RETENTION_MS,
             5_184_000_000
@@ -1503,12 +1570,20 @@ mod tests {
 
     #[test]
     fn active_model_rolls_back_to_previous_stable_and_cannot_be_resigned() {
-        let mut ops = DeterministicModelOps::deterministic();
+        let mut ops = authorized();
+        let account = AccountId::new("account-1").unwrap();
         let first = promote_model(&mut ops, "model-1", 10);
         let second = promote_model(&mut ops, "model-2", 20);
-        assert_eq!(ops.model_status().active, Some(second.clone()));
+        assert_eq!(ops.model_status(&account).active, Some(second.clone()));
+        assert!(
+            ops.model_status(&account)
+                .releases
+                .iter()
+                .any(|release| release.model_version == first
+                    && release.status == ReleaseStatus::Standby)
+        );
         assert_eq!(ops.rollback_active(&second, 21).unwrap(), first.clone());
-        assert_eq!(ops.model_status().active, Some(first.clone()));
+        assert_eq!(ops.model_status(&account).active, Some(first.clone()));
         assert_eq!(
             ops.verify_signature(&first, "valid:ignored".into(), 22),
             Err(OpsError::InvalidReleaseState(first))
@@ -1516,6 +1591,25 @@ mod tests {
         assert_eq!(
             ops.verify_signature(&second, "valid:ignored".into(), 23),
             Err(OpsError::InvalidReleaseState(second))
+        );
+    }
+
+    #[test]
+    fn issued_package_becomes_invalid_after_revocation() {
+        let mut ops = authorized();
+        let pkg = package(PackagePurpose::Inference, 10);
+        ops.revoke_and_delete(
+            pkg.account_id(),
+            PackagePurpose::Inference,
+            OperationId::new("revoke-without-intake").unwrap(),
+            11,
+        )
+        .unwrap();
+        assert_eq!(
+            ops.intake(pkg.clone(), 11),
+            Err(OpsError::PackageAuthorizationInvalid(
+                pkg.package_id().clone()
+            ))
         );
     }
 }

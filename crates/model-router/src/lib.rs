@@ -112,6 +112,8 @@ pub struct AccountConsent {
     cloud_inference_enabled_at_ms: Option<i64>,
     account_auto_upgrade: bool,
     training_granted_at_ms: Option<i64>,
+    inference_epoch: u64,
+    training_epoch: u64,
 }
 
 impl AccountConsent {
@@ -126,6 +128,14 @@ impl AccountConsent {
     pub fn training_granted(&self) -> bool {
         self.training_granted_at_ms.is_some()
     }
+
+    fn inference_epoch(&self) -> u64 {
+        self.inference_epoch
+    }
+
+    fn training_epoch(&self) -> u64 {
+        self.training_epoch
+    }
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
@@ -138,30 +148,59 @@ impl ConsentRegistry {
         let consent = self.accounts.entry(account_id).or_default();
         consent.cloud_inference_enabled_at_ms = Some(enabled_at_ms);
         consent.account_auto_upgrade = true;
+        consent.inference_epoch = consent.inference_epoch.saturating_add(1);
     }
 
     pub fn disable_cloud_inference(&mut self, account_id: &AccountId) {
         if let Some(consent) = self.accounts.get_mut(account_id) {
             consent.cloud_inference_enabled_at_ms = None;
             consent.account_auto_upgrade = false;
+            consent.inference_epoch = consent.inference_epoch.saturating_add(1);
         }
     }
 
     pub fn grant_training(&mut self, account_id: AccountId, granted_at_ms: i64) {
-        self.accounts
-            .entry(account_id)
-            .or_default()
-            .training_granted_at_ms = Some(granted_at_ms);
+        let consent = self.accounts.entry(account_id).or_default();
+        consent.training_granted_at_ms = Some(granted_at_ms);
+        consent.training_epoch = consent.training_epoch.saturating_add(1);
     }
 
     pub fn revoke_training(&mut self, account_id: &AccountId) {
         if let Some(consent) = self.accounts.get_mut(account_id) {
             consent.training_granted_at_ms = None;
+            consent.training_epoch = consent.training_epoch.saturating_add(1);
         }
     }
 
     pub fn get(&self, account_id: &AccountId) -> Option<&AccountConsent> {
         self.accounts.get(account_id)
+    }
+
+    pub fn validate_package(&self, package: &MinimalDataPackage) -> bool {
+        self.validate_grant(
+            package.account_id(),
+            package.purpose(),
+            package.consent_epoch(),
+        )
+    }
+
+    pub fn validate_grant(
+        &self,
+        account_id: &AccountId,
+        purpose: PackagePurpose,
+        consent_epoch: u64,
+    ) -> bool {
+        let Some(consent) = self.get(account_id) else {
+            return false;
+        };
+        match purpose {
+            PackagePurpose::Inference => {
+                consent.cloud_inference_enabled() && consent_epoch == consent.inference_epoch()
+            }
+            PackagePurpose::Training => {
+                consent.training_granted() && consent_epoch == consent.training_epoch()
+            }
+        }
     }
 }
 
@@ -196,6 +235,7 @@ pub struct MinimalDataPackage {
     content_sha256: String,
     created_at_ms: i64,
     confirmed_for_training: bool,
+    consent_epoch: u64,
 }
 
 impl MinimalDataPackage {
@@ -237,6 +277,10 @@ impl MinimalDataPackage {
 
     pub fn confirmed_for_training(&self) -> bool {
         self.confirmed_for_training
+    }
+
+    pub fn consent_epoch(&self) -> u64 {
+        self.consent_epoch
     }
 
     fn validate(&self) -> Result<(), RouterError> {
@@ -294,11 +338,11 @@ impl ConsentRegistry {
             .accounts
             .get(&request.account_id)
             .ok_or(RouterError::ConsentRequired)?;
-        let confirmed_for_training = match request.purpose {
+        let (confirmed_for_training, consent_epoch) = match request.purpose {
             PackagePurpose::Inference if !consent.cloud_inference_enabled() => {
                 return Err(RouterError::ConsentRequired);
             }
-            PackagePurpose::Inference => false,
+            PackagePurpose::Inference => (false, consent.inference_epoch()),
             PackagePurpose::Training if !consent.training_granted() => {
                 return Err(RouterError::TrainingConsentRequired);
             }
@@ -307,7 +351,7 @@ impl ConsentRegistry {
             {
                 return Err(RouterError::UnverifiedTrainingRecord);
             }
-            PackagePurpose::Training => true,
+            PackagePurpose::Training => (true, consent.training_epoch()),
         };
         let package = MinimalDataPackage {
             package_id: request.package_id,
@@ -320,6 +364,7 @@ impl ConsentRegistry {
             content_sha256: request.content_sha256,
             created_at_ms: request.created_at_ms,
             confirmed_for_training,
+            consent_epoch,
         };
         package.validate()?;
         Ok(package)
@@ -375,7 +420,7 @@ impl ConsentRegistry {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PrivateAdapter {
     pub account_id: AccountId,
     pub base_model_version: String,
@@ -389,7 +434,7 @@ pub trait PrivateAdapterStore {
     fn delete(&mut self, account_id: &AccountId) -> bool;
 }
 
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
 pub struct MemoryPrivateAdapterStore {
     adapters: BTreeMap<AccountId, PrivateAdapter>,
 }

@@ -91,6 +91,7 @@ impl CandidateLayer {
         base: &BaseTreeVersion,
         reserved_user_ids: &BTreeSet<String>,
     ) -> Result<(), CandidateError> {
+        validate_base(base)?;
         if self.evidence_id != base.evidence_id
             || self.base_version_id != base.version_id
             || self.nodes.is_empty()
@@ -126,6 +127,15 @@ impl CandidateLayer {
         node.review = decision;
         Ok(())
     }
+}
+
+fn validate_base(base: &BaseTreeVersion) -> Result<(), CandidateError> {
+    if base.evidence_id != base.tree_payload.evidence_id
+        || base.tree_payload.validate_base_tree().is_err()
+    {
+        return Err(CandidateError::InvalidBase);
+    }
+    Ok(())
 }
 
 fn validate_nodes(
@@ -196,13 +206,17 @@ pub trait CandidateModel {
 }
 
 impl CandidateJob {
-    pub fn after_base(job_id: CandidateJobId, base: &BaseTreeVersion) -> Self {
-        Self {
+    pub fn after_base(
+        job_id: CandidateJobId,
+        base: &BaseTreeVersion,
+    ) -> Result<Self, CandidateError> {
+        validate_base(base)?;
+        Ok(Self {
             job_id,
             evidence_id: base.evidence_id.clone(),
             base_version_id: base.version_id.clone(),
             state: CandidateJobState::Queued,
-        }
+        })
     }
 
     pub fn start(&mut self) -> Result<(), CandidateError> {
@@ -298,6 +312,8 @@ pub enum CandidateError {
     EmptyJobId,
     #[error("candidate layer does not belong to this base version")]
     WrongBase,
+    #[error("base version does not contain a complete trusted observed structure")]
+    InvalidBase,
     #[error("candidate node is invalid: {0}")]
     InvalidNode(String),
     #[error("candidate cannot overwrite base node or unknown: {0}")]
@@ -416,7 +432,8 @@ mod tests {
     #[test]
     fn candidate_runs_only_after_base_and_never_overwrites_base() {
         let base = base();
-        let mut job = CandidateJob::after_base(CandidateJobId::new("job-1").unwrap(), &base);
+        let mut job =
+            CandidateJob::after_base(CandidateJobId::new("job-1").unwrap(), &base).unwrap();
         let reserved = BTreeSet::new();
         let layer = CandidateLayer::new(&base, [candidate("hidden-action")], &reserved).unwrap();
         assert_eq!(
@@ -481,7 +498,8 @@ mod tests {
                 training_kind: None,
             })
             .unwrap();
-        let mut job = CandidateJob::after_base(CandidateJobId::new("job-model").unwrap(), &base);
+        let mut job =
+            CandidateJob::after_base(CandidateJobId::new("job-model").unwrap(), &base).unwrap();
         job.run(&base, &package, &mut OneCandidate, &BTreeSet::new())
             .unwrap();
         assert!(matches!(job.state, CandidateJobState::Succeeded { .. }));
