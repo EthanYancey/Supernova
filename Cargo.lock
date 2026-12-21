@@ -1669,7 +1669,7 @@ dependencies = [
 
 [[package]]
 name = "supernova-archive"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1683,7 +1683,7 @@ dependencies = [
 
 [[package]]
 name = "supernova-candidate-engine"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "serde",
  "supernova-evidence",
@@ -1696,7 +1696,7 @@ dependencies = [
 
 [[package]]
 name = "supernova-capture"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "hex",
  "objc2-core-foundation",
@@ -1710,7 +1710,7 @@ dependencies = [
 
 [[package]]
 name = "supernova-context-bridge"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "hex",
  "serde",
@@ -1726,7 +1726,7 @@ dependencies = [
 
 [[package]]
 name = "supernova-corrections"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1737,7 +1737,7 @@ dependencies = [
 
 [[package]]
 name = "supernova-desktop-workbench"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1753,7 +1753,7 @@ dependencies = [
 
 [[package]]
 name = "supernova-evidence"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "hex",
  "serde",
@@ -1764,7 +1764,7 @@ dependencies = [
 
 [[package]]
 name = "supernova-export-bundle"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "hex",
  "serde",
@@ -1786,7 +1786,7 @@ dependencies = [
 
 [[package]]
 name = "supernova-feedback"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1797,7 +1797,7 @@ dependencies = [
 
 [[package]]
 name = "supernova-inference"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "hex",
  "objc2-core-foundation",
@@ -1815,14 +1815,14 @@ dependencies = [
 
 [[package]]
 name = "supernova-model"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "supernova-model-ops"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "serde",
  "supernova-evidence",
@@ -1832,7 +1832,7 @@ dependencies = [
 
 [[package]]
 name = "supernova-model-router"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "serde",
  "supernova-evidence",
@@ -1841,7 +1841,7 @@ dependencies = [
 
 [[package]]
 name = "supernova-observation"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "supernova-capture",
  "supernova-evidence",
@@ -1851,11 +1851,11 @@ dependencies = [
 
 [[package]]
 name = "supernova-path-safety"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 
 [[package]]
 name = "supernova-privacy"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "hex",
  "sha2",
@@ -1864,7 +1864,7 @@ dependencies = [
 
 [[package]]
 name = "supernova-project-store"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "hex",
  "serde",
@@ -1884,7 +1884,7 @@ dependencies = [
 
 [[package]]
 name = "supernova-structure"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1895,7 +1895,7 @@ dependencies = [
 
 [[package]]
 name = "supernova-task-contract"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "jsonschema",
  "serde",
@@ -1909,7 +1909,7 @@ dependencies = [
 
 [[package]]
 name = "supernova-versioning"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "serde",
  "serde_json",
