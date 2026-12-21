@@ -1,0 +1,12 @@
+[package]
+name = "supernova-capture-platform"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+supernova-capture = { path = "../capture" }
+xcap = "0.10.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = { version = "0.3.2", features = ["std", "CFDictionary", "CFNumber", "CFString"], default-features = false }
+objc2-core-graphics = { version = "0.3.2", features = ["std", "CGSession", "CGWindow"], default-features = false }

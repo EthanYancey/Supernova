@@ -1,0 +1,11 @@
+[package]
+name = "supernova-capture"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+hex.workspace = true
+sha2.workspace = true
+supernova-evidence = { path = "../evidence" }
+supernova-privacy = { path = "../privacy" }
+thiserror.workspace = true
