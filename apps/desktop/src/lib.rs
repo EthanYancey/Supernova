@@ -597,9 +597,19 @@ impl Workbench {
             .collect();
         let version_limit =
             (evidence.versions().len() >= MAX_VERSION_NODES).then(VersionLimitView::new);
+        let expanded_targets = self
+            .expanded
+            .get(&current.version_id)
+            .cloned()
+            .unwrap_or_default();
+        let has_existing_hierarchy = current
+            .tree_payload
+            .nodes
+            .values()
+            .any(|node| node.parent_id.is_some());
         let controls = WorkbenchControls {
-            expand_existing: true,
-            collapse_existing: true,
+            expand_existing: has_existing_hierarchy,
+            collapse_existing: !expanded_targets.is_empty(),
             regenerate_tree: self.regeneration.is_none() && version_limit.is_none(),
             expand_label: EXPAND_EXISTING_LABEL.into(),
             collapse_label: COLLAPSE_EXISTING_LABEL.into(),
@@ -609,11 +619,7 @@ impl Workbench {
             evidence_id: self.evidence_id.clone(),
             current_version_id: current.version_id.clone(),
             versions,
-            expanded_targets: self
-                .expanded
-                .get(&current.version_id)
-                .cloned()
-                .unwrap_or_default(),
+            expanded_targets,
             regeneration: self.regeneration.clone(),
             conflicts,
             version_limit,
@@ -717,6 +723,9 @@ impl WorkbenchSnapshot {
                 }
                 OperationEvent::VersionSwitched { to_version_id, .. } => {
                     last_switch = Some(to_version_id.clone());
+                }
+                OperationEvent::VersionGenerated { version_id, .. } => {
+                    last_switch = Some(version_id.clone());
                 }
                 _ => {}
             }
@@ -828,11 +837,24 @@ impl WorkbenchSnapshot {
             OperationEvent::ConflictDismissed {
                 evidence_id,
                 version_id,
-                ..
+                operation_id,
             } => {
                 self.require_log_evidence(evidence_id)?;
                 if versions.get(version_id).is_none() {
                     return Err(VersionError::UnknownVersion(version_id.clone()).into());
+                }
+                let evidence = self
+                    .archive
+                    .get(&self.evidence_id)
+                    .ok_or_else(|| ArchiveError::UnknownEvidence(self.evidence_id.clone()))?;
+                if evidence
+                    .pending_conflicts(version_id)
+                    .iter()
+                    .any(|conflict| &conflict.operation_id == operation_id)
+                {
+                    return Err(WorkbenchError::OperationLogMismatch(format!(
+                        "dismissed conflict {operation_id}"
+                    )));
                 }
             }
             OperationEvent::RegenerationCancelled {
@@ -1140,6 +1162,9 @@ mod tests {
             .unwrap()
             .clone();
         let mut workbench = Workbench::new(archive, evidence_id.clone()).unwrap();
+        let initial_view = workbench.view().unwrap();
+        assert!(initial_view.controls.expand_existing);
+        assert!(!initial_view.controls.collapse_existing);
 
         workbench.expand_node("container").unwrap();
         let view = workbench.view().unwrap();
@@ -1166,6 +1191,8 @@ mod tests {
         assert!(workbench.operation_log().entries().is_empty());
         assert_eq!(view.controls.expand_label, EXPAND_EXISTING_LABEL);
         assert_eq!(view.controls.regenerate_label, REGENERATE_TREE_LABEL);
+        assert!(view.controls.expand_existing);
+        assert!(view.controls.collapse_existing);
         let expanded_snapshot = serde_json::to_value(workbench.snapshot()).unwrap();
         assert!(serde_json::from_value::<WorkbenchSnapshot>(expanded_snapshot).is_ok());
         let mut invalid_expansion = serde_json::to_value(workbench.snapshot()).unwrap();
@@ -1340,6 +1367,14 @@ mod tests {
                 generated: structure(&snapshot, "button", "Save", true),
             },
         );
+        let branch_snapshot = serde_json::to_value(workbench.snapshot()).unwrap();
+        let decoded: WorkbenchSnapshot = serde_json::from_value(branch_snapshot).unwrap();
+        let restored = Workbench::from_snapshot(decoded).unwrap();
+        assert_eq!(
+            restored.view().unwrap().current_version_id,
+            v3,
+            "switch/rollback followed by regeneration must restore its new current version"
+        );
 
         let view = workbench.view().unwrap();
         let v1_item = view
@@ -1491,6 +1526,15 @@ mod tests {
 
         workbench.dismiss_conflict("op-rename", 5).unwrap();
         assert_eq!(workbench.view().unwrap().conflicts.len(), 1);
+        let mut tampered = serde_json::to_value(workbench.snapshot()).unwrap();
+        let record = tampered["archive"]["records"]
+            .get_mut(workbench.evidence_id.as_str())
+            .unwrap();
+        let conflicts = record["pending_conflicts"]["v2"].as_array_mut().unwrap();
+        let mut stale = conflicts[0].clone();
+        stale["operation_id"] = serde_json::json!("op-rename");
+        conflicts.push(stale);
+        assert!(serde_json::from_value::<WorkbenchSnapshot>(tampered).is_err());
         workbench.dismiss_conflict("op-role", 6).unwrap();
         assert!(workbench.view().unwrap().conflicts.is_empty());
         assert_eq!(workbench.operation_log().entries().len(), 2);
