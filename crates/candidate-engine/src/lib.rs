@@ -7,9 +7,9 @@ use supernova_structure::{NormalizedRect, ObservedStructure};
 use supernova_versioning::{BaseTreeVersion, VersionId};
 use thiserror::Error;
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(transparent)]
-pub struct CandidateJobId(pub String);
+pub struct CandidateJobId(String);
 
 impl CandidateJobId {
     pub fn new(value: impl Into<String>) -> Result<Self, CandidateError> {
@@ -18,6 +18,10 @@ impl CandidateJobId {
             return Err(CandidateError::EmptyJobId);
         }
         Ok(Self(value))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 }
 
@@ -55,7 +59,7 @@ pub struct CandidateNode {
     pub review: CandidateReview,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CandidateLayer {
     evidence_id: EvidenceId,
     base_version_id: VersionId,
@@ -66,6 +70,7 @@ impl CandidateLayer {
     pub fn new(
         base: &BaseTreeVersion,
         nodes: impl IntoIterator<Item = CandidateNode>,
+        reserved_user_ids: &BTreeSet<String>,
     ) -> Result<Self, CandidateError> {
         let nodes: BTreeMap<_, _> = nodes
             .into_iter()
@@ -76,18 +81,22 @@ impl CandidateLayer {
             base_version_id: base.version_id.clone(),
             nodes,
         };
-        layer.validate_against(base)?;
+        layer.validate_against(base, reserved_user_ids)?;
         Ok(layer)
     }
 
-    pub fn validate_against(&self, base: &BaseTreeVersion) -> Result<(), CandidateError> {
+    pub fn validate_against(
+        &self,
+        base: &BaseTreeVersion,
+        reserved_user_ids: &BTreeSet<String>,
+    ) -> Result<(), CandidateError> {
         if self.evidence_id != base.evidence_id
             || self.base_version_id != base.version_id
             || self.nodes.is_empty()
         {
             return Err(CandidateError::WrongBase);
         }
-        validate_nodes(&self.nodes, &base.tree_payload, true)
+        validate_nodes(&self.nodes, &base.tree_payload, reserved_user_ids)
     }
 
     pub fn nodes(&self) -> &BTreeMap<String, CandidateNode> {
@@ -103,6 +112,9 @@ impl CandidateLayer {
         target_id: &str,
         decision: CandidateReview,
     ) -> Result<(), CandidateError> {
+        if decision == CandidateReview::Pending {
+            return Err(CandidateError::InvalidReviewDecision);
+        }
         let node = self
             .nodes
             .get_mut(target_id)
@@ -118,7 +130,7 @@ impl CandidateLayer {
 fn validate_nodes(
     nodes: &BTreeMap<String, CandidateNode>,
     base: &ObservedStructure,
-    forbid_base_collisions: bool,
+    reserved_user_ids: &BTreeSet<String>,
 ) -> Result<(), CandidateError> {
     for (key, node) in nodes {
         if key != &node.target_id
@@ -134,8 +146,9 @@ fn validate_nodes(
         {
             return Err(CandidateError::InvalidNode(key.clone()));
         }
-        if forbid_base_collisions
-            && (base.nodes.contains_key(key) || base.unknowns.contains_key(key))
+        if base.nodes.contains_key(key)
+            || base.unknowns.contains_key(key)
+            || reserved_user_ids.contains(key)
         {
             return Err(CandidateError::BaseCollision(key.clone()));
         }
@@ -159,7 +172,7 @@ fn validate_nodes(
     Ok(())
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum CandidateJobState {
     Queued,
@@ -168,12 +181,16 @@ pub enum CandidateJobState {
     Failed { message: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CandidateJob {
     pub job_id: CandidateJobId,
     pub evidence_id: EvidenceId,
     pub base_version_id: VersionId,
     pub state: CandidateJobState,
+}
+
+pub trait CandidateModel {
+    fn infer(&mut self, base: &BaseTreeVersion) -> Result<Vec<CandidateNode>, CandidateError>;
 }
 
 impl CandidateJob {
@@ -198,6 +215,7 @@ impl CandidateJob {
         &mut self,
         layer: CandidateLayer,
         base: &BaseTreeVersion,
+        reserved_user_ids: &BTreeSet<String>,
     ) -> Result<(), CandidateError> {
         if self.state != CandidateJobState::Running
             || self.evidence_id != base.evidence_id
@@ -205,9 +223,29 @@ impl CandidateJob {
         {
             return Err(CandidateError::InvalidTransition);
         }
-        layer.validate_against(base)?;
+        layer.validate_against(base, reserved_user_ids)?;
         self.state = CandidateJobState::Succeeded { layer };
         Ok(())
+    }
+
+    pub fn run(
+        &mut self,
+        base: &BaseTreeVersion,
+        model: &mut impl CandidateModel,
+        reserved_user_ids: &BTreeSet<String>,
+    ) -> Result<(), CandidateError> {
+        self.start()?;
+        let nodes = match model.infer(base) {
+            Ok(nodes) => nodes,
+            Err(error) => {
+                self.state = CandidateJobState::Failed {
+                    message: error.to_string(),
+                };
+                return Err(error);
+            }
+        };
+        let layer = CandidateLayer::new(base, nodes, reserved_user_ids)?;
+        self.complete(layer, base, reserved_user_ids)
     }
 
     pub fn fail(&mut self, message: impl Into<String>) -> Result<(), CandidateError> {
@@ -241,6 +279,8 @@ pub enum CandidateError {
     UnknownNode(String),
     #[error("candidate node was already reviewed: {0}")]
     AlreadyReviewed(String),
+    #[error("candidate review decision must be accepted or rejected")]
+    InvalidReviewDecision,
     #[error("invalid candidate job transition")]
     InvalidTransition,
     #[error("candidate failure message must not be empty")]
@@ -328,27 +368,44 @@ mod tests {
         }
     }
 
+    struct OneCandidate;
+
+    impl CandidateModel for OneCandidate {
+        fn infer(&mut self, _base: &BaseTreeVersion) -> Result<Vec<CandidateNode>, CandidateError> {
+            Ok(vec![candidate("hidden-action")])
+        }
+    }
+
     #[test]
     fn candidate_runs_only_after_base_and_never_overwrites_base() {
         let base = base();
         let mut job = CandidateJob::after_base(CandidateJobId::new("job-1").unwrap(), &base);
-        let layer = CandidateLayer::new(&base, [candidate("hidden-action")]).unwrap();
+        let reserved = BTreeSet::new();
+        let layer = CandidateLayer::new(&base, [candidate("hidden-action")], &reserved).unwrap();
         assert_eq!(
-            job.complete(layer.clone(), &base),
+            job.complete(layer.clone(), &base, &reserved),
             Err(CandidateError::InvalidTransition)
         );
         job.start().unwrap();
-        job.complete(layer, &base).unwrap();
+        job.complete(layer, &base, &reserved).unwrap();
         assert_eq!(base.tree_payload.nodes.len(), 1);
 
-        let collision = CandidateLayer::new(&base, [candidate("root")]);
+        let collision = CandidateLayer::new(&base, [candidate("root")], &reserved);
         assert_eq!(collision, Err(CandidateError::BaseCollision("root".into())));
+
+        let reserved = BTreeSet::from(["merged-by-user".to_owned()]);
+        assert_eq!(
+            CandidateLayer::new(&base, [candidate("merged-by-user")], &reserved),
+            Err(CandidateError::BaseCollision("merged-by-user".into()))
+        );
     }
 
     #[test]
     fn acceptance_preserves_generated_provenance() {
         let base = base();
-        let mut layer = CandidateLayer::new(&base, [candidate("hidden-action")]).unwrap();
+        let reserved = BTreeSet::new();
+        let mut layer =
+            CandidateLayer::new(&base, [candidate("hidden-action")], &reserved).unwrap();
         layer
             .review("hidden-action", CandidateReview::Accepted)
             .unwrap();
@@ -359,5 +416,19 @@ mod tests {
             layer.review("hidden-action", CandidateReview::Rejected),
             Err(CandidateError::AlreadyReviewed("hidden-action".into()))
         );
+        let mut pending =
+            CandidateLayer::new(&base, [candidate("pending")], &BTreeSet::new()).unwrap();
+        assert_eq!(
+            pending.review("pending", CandidateReview::Pending),
+            Err(CandidateError::InvalidReviewDecision)
+        );
+    }
+
+    #[test]
+    fn candidate_model_adapter_runs_through_validation() {
+        let base = base();
+        let mut job = CandidateJob::after_base(CandidateJobId::new("job-model").unwrap(), &base);
+        job.run(&base, &mut OneCandidate, &BTreeSet::new()).unwrap();
+        assert!(matches!(job.state, CandidateJobState::Succeeded { .. }));
     }
 }

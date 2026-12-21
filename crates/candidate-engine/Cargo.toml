@@ -10,6 +10,3 @@ supernova-model = { path = "../model" }
 supernova-structure = { path = "../structure" }
 supernova-versioning = { path = "../versioning" }
 thiserror.workspace = true
-
-[dev-dependencies]
-serde_json.workspace = true

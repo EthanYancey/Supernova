@@ -7,6 +7,3 @@ edition.workspace = true
 serde.workspace = true
 supernova-evidence = { path = "../evidence" }
 thiserror.workspace = true
-
-[dev-dependencies]
-serde_json.workspace = true

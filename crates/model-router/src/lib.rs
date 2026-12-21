@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt::{Display, Formatter};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use supernova_evidence::EvidenceId;
 use thiserror::Error;
 
@@ -9,9 +9,19 @@ pub const CLOUD_INFERENCE_RETENTION_MS: i64 = 24 * 60 * 60 * 1_000;
 pub const TRAINING_DATA_RETENTION_MS: i64 = 60 * 24 * 60 * 60 * 1_000;
 pub const LOCAL_CONFIDENCE_FLOOR: f64 = 0.8;
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(transparent)]
 pub struct AccountId(String);
+
+impl<'de> Deserialize<'de> for AccountId {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        Self::new(value).map_err(serde::de::Error::custom)
+    }
+}
 
 impl AccountId {
     pub fn new(value: impl Into<String>) -> Result<Self, RouterError> {
@@ -33,9 +43,19 @@ impl Display for AccountId {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(transparent)]
 pub struct DeviceId(String);
+
+impl<'de> Deserialize<'de> for DeviceId {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        Self::new(value).map_err(serde::de::Error::custom)
+    }
+}
 
 impl DeviceId {
     pub fn new(value: impl Into<String>) -> Result<Self, RouterError> {
@@ -53,9 +73,19 @@ impl Display for DeviceId {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(transparent)]
 pub struct PackageId(String);
+
+impl<'de> Deserialize<'de> for PackageId {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        Self::new(value).map_err(serde::de::Error::custom)
+    }
+}
 
 impl PackageId {
     pub fn new(value: impl Into<String>) -> Result<Self, RouterError> {
@@ -152,23 +182,10 @@ pub enum TrainingEvidenceKind {
 
 /// A reference to a payload prepared by a trusted de-identification adapter.
 /// This control-plane type intentionally has no bytes, pixels or screenshot fields.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "MinimalDataPackageWire", into = "MinimalDataPackageWire")]
+/// It is serializable for audit but cannot be deserialized into an authorization
+/// capability; restoration must pass the consent gate again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MinimalDataPackage {
-    package_id: PackageId,
-    account_id: AccountId,
-    device_id: DeviceId,
-    purpose: PackagePurpose,
-    source_evidence_id: EvidenceId,
-    source_record_ids: Vec<String>,
-    opaque_payload_ref: String,
-    content_sha256: String,
-    created_at_ms: i64,
-    confirmed_for_training: bool,
-}
-
-#[derive(Serialize, Deserialize)]
-struct MinimalDataPackageWire {
     package_id: PackageId,
     account_id: AccountId,
     device_id: DeviceId,
@@ -251,44 +268,6 @@ impl MinimalDataPackage {
                 PackagePurpose::Inference => CLOUD_INFERENCE_RETENTION_MS,
                 PackagePurpose::Training => TRAINING_DATA_RETENTION_MS,
             }
-    }
-}
-
-impl TryFrom<MinimalDataPackageWire> for MinimalDataPackage {
-    type Error = RouterError;
-
-    fn try_from(wire: MinimalDataPackageWire) -> Result<Self, Self::Error> {
-        let package = Self {
-            package_id: wire.package_id,
-            account_id: wire.account_id,
-            device_id: wire.device_id,
-            purpose: wire.purpose,
-            source_evidence_id: wire.source_evidence_id,
-            source_record_ids: wire.source_record_ids,
-            opaque_payload_ref: wire.opaque_payload_ref,
-            content_sha256: wire.content_sha256,
-            created_at_ms: wire.created_at_ms,
-            confirmed_for_training: wire.confirmed_for_training,
-        };
-        package.validate()?;
-        Ok(package)
-    }
-}
-
-impl From<MinimalDataPackage> for MinimalDataPackageWire {
-    fn from(package: MinimalDataPackage) -> Self {
-        Self {
-            package_id: package.package_id,
-            account_id: package.account_id,
-            device_id: package.device_id,
-            purpose: package.purpose,
-            source_evidence_id: package.source_evidence_id,
-            source_record_ids: package.source_record_ids,
-            opaque_payload_ref: package.opaque_payload_ref,
-            content_sha256: package.content_sha256,
-            created_at_ms: package.created_at_ms,
-            confirmed_for_training: package.confirmed_for_training,
-        }
     }
 }
 
@@ -579,10 +558,6 @@ mod tests {
             .authorize_package(package_request(PackagePurpose::Inference))
             .unwrap();
         assert_eq!(package.expires_at_ms() - package.created_at_ms, 86_400_000);
-
-        let mut tampered = serde_json::to_value(&package).unwrap();
-        tampered["confirmed_for_training"] = serde_json::json!(true);
-        tampered["opaque_payload_ref"] = serde_json::json!("data:image/png;base64,AAAA");
-        assert!(serde_json::from_value::<MinimalDataPackage>(tampered).is_err());
+        assert!(!package.confirmed_for_training());
     }
 }

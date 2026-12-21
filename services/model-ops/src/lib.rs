@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Display, Formatter};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use supernova_model_router::{AccountId, MinimalDataPackage, PackageId, PackagePurpose};
 use thiserror::Error;
 
@@ -9,9 +9,19 @@ pub const BACKUP_DELETION_WINDOW_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
 
 macro_rules! string_id {
     ($name:ident) => {
-        #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
         #[serde(transparent)]
-        pub struct $name(pub String);
+        pub struct $name(String);
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+            where
+                D: Deserializer<'de>,
+            {
+                let value = String::deserialize(deserializer)?;
+                Self::new(value).map_err(serde::de::Error::custom)
+            }
+        }
 
         impl $name {
             pub fn new(value: impl Into<String>) -> Result<Self, OpsError> {
@@ -20,6 +30,10 @@ macro_rules! string_id {
                     return Err(OpsError::EmptyIdentifier(stringify!($name)));
                 }
                 Ok(Self(value))
+            }
+
+            pub fn as_str(&self) -> &str {
+                &self.0
             }
         }
 
@@ -44,6 +58,13 @@ pub enum DeletionScope {
     TrainingQueue,
     Backup,
 }
+
+pub const IMMEDIATE_DELETION_SCOPES: [DeletionScope; 4] = [
+    DeletionScope::Online,
+    DeletionScope::Index,
+    DeletionScope::Cache,
+    DeletionScope::TrainingQueue,
+];
 
 pub trait DataBackend {
     fn store_package(&mut self, package: &MinimalDataPackage) -> Result<(), String>;
@@ -107,6 +128,55 @@ impl SignatureVerifier for DeterministicSignatureVerifier {
     }
 }
 
+pub trait TrainingBackend {
+    fn start(&mut self, job_id: &TrainingJobId, packages: &[PackageId]) -> Result<(), String>;
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct DeterministicTrainingBackend;
+
+impl TrainingBackend for DeterministicTrainingBackend {
+    fn start(&mut self, _job_id: &TrainingJobId, _packages: &[PackageId]) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+pub trait ModelRegistryStore {
+    fn store_release(&mut self, release: &ModelRelease) -> Result<(), String>;
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct DeterministicModelRegistryStore;
+
+impl ModelRegistryStore for DeterministicModelRegistryStore {
+    fn store_release(&mut self, _release: &ModelRelease) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+pub trait ModelDistributor {
+    fn set_canary(&mut self, model: &ModelVersion, percent: u8) -> Result<(), String>;
+    fn promote(&mut self, model: &ModelVersion) -> Result<(), String>;
+    fn rollback(&mut self, model: &ModelVersion) -> Result<(), String>;
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct DeterministicModelDistributor;
+
+impl ModelDistributor for DeterministicModelDistributor {
+    fn set_canary(&mut self, _model: &ModelVersion, _percent: u8) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn promote(&mut self, _model: &ModelVersion) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn rollback(&mut self, _model: &ModelVersion) -> Result<(), String> {
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IntakeRecord {
     pub account_id: AccountId,
@@ -151,6 +221,7 @@ pub enum TrainingState {
     Running,
     Evaluated { gates: GateReport },
     Failed { message: String },
+    Cancelled { message: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -196,6 +267,7 @@ pub enum AuditAction {
     TrainingStarted,
     TrainingEvaluated,
     TrainingFailed,
+    TrainingCancelled,
     CandidateRegistered,
     SignatureVerified,
     SignatureRejected,
@@ -225,6 +297,9 @@ pub struct ModelStatusView {
 pub struct ModelOps<B, V> {
     backend: B,
     verifier: V,
+    training_backend: Box<dyn TrainingBackend>,
+    registry_store: Box<dyn ModelRegistryStore>,
+    distributor: Box<dyn ModelDistributor>,
     packages: BTreeMap<PackageId, IntakeRecord>,
     deletions: BTreeMap<OperationId, DeletionJob>,
     training: BTreeMap<TrainingJobId, TrainingJob>,
@@ -241,6 +316,34 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
         Self {
             backend,
             verifier,
+            training_backend: Box::new(DeterministicTrainingBackend),
+            registry_store: Box::new(DeterministicModelRegistryStore),
+            distributor: Box::new(DeterministicModelDistributor),
+            packages: BTreeMap::new(),
+            deletions: BTreeMap::new(),
+            training: BTreeMap::new(),
+            releases: BTreeMap::new(),
+            active: None,
+            canary: None,
+            previous_stable: None,
+            audit: Vec::new(),
+            auto_update: true,
+        }
+    }
+
+    pub fn with_adapters(
+        backend: B,
+        verifier: V,
+        training_backend: Box<dyn TrainingBackend>,
+        registry_store: Box<dyn ModelRegistryStore>,
+        distributor: Box<dyn ModelDistributor>,
+    ) -> Self {
+        Self {
+            backend,
+            verifier,
+            training_backend,
+            registry_store,
+            distributor,
             packages: BTreeMap::new(),
             deletions: BTreeMap::new(),
             training: BTreeMap::new(),
@@ -300,10 +403,11 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
             .map(|(id, _)| id.clone())
             .collect();
         let mut operations = Vec::new();
+        let mut failures = Vec::new();
         for package_id in expired {
             let operation_id =
                 OperationId::new(format!("expiry-{}-{now_ms}", package_id.as_str()))?;
-            self.delete_package(&package_id, operation_id.clone(), now_ms)?;
+            let result = self.delete_package(&package_id, operation_id.clone(), now_ms);
             self.audit(
                 now_ms,
                 "retention",
@@ -311,6 +415,12 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
                 package_id.as_str(),
             );
             operations.push(operation_id);
+            if let Err(error) = result {
+                failures.push(format!("{package_id}: {error}"));
+            }
+        }
+        if !failures.is_empty() {
+            return Err(OpsError::BatchDeletionFailed(failures));
         }
         Ok(operations)
     }
@@ -330,10 +440,16 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
             })
             .map(|(id, _)| id.clone())
             .collect();
+        let mut failures = Vec::new();
         for package_id in &package_ids {
             let scoped_id =
-                OperationId::new(format!("{}-{}", operation_id.0, package_id.as_str()))?;
-            self.delete_package(package_id, scoped_id, now_ms)?;
+                OperationId::new(format!("{}-{}", operation_id.as_str(), package_id.as_str()))?;
+            if let Err(error) = self.delete_package(package_id, scoped_id, now_ms) {
+                failures.push(format!("{package_id}: {error}"));
+            }
+        }
+        if !failures.is_empty() {
+            return Err(OpsError::BatchDeletionFailed(failures));
         }
         Ok(package_ids)
     }
@@ -349,21 +465,16 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
         } else {
             return Err(OpsError::UnknownPackage(package_id.clone()));
         }
-        let immediate = [
-            DeletionScope::Online,
-            DeletionScope::Index,
-            DeletionScope::Cache,
-            DeletionScope::TrainingQueue,
-        ];
         let mut completed = BTreeSet::new();
-        let mut failure = None;
+        let mut failures = Vec::new();
         self.audit(
             now_ms,
             "deletion",
             AuditAction::DeletionRequested,
             package_id.as_str(),
         );
-        for scope in immediate {
+        self.cancel_training_for_package(package_id, now_ms);
+        for scope in IMMEDIATE_DELETION_SCOPES {
             match self.backend.delete_scope(package_id, scope) {
                 Ok(()) => {
                     completed.insert(scope);
@@ -375,17 +486,17 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
                     );
                 }
                 Err(message) => {
-                    failure = Some(message);
                     self.audit(
                         now_ms,
                         "deletion",
                         AuditAction::DeletionFailed,
                         &format!("{}:{scope:?}", package_id.as_str()),
                     );
-                    break;
+                    failures.push(format!("{scope:?}: {message}"));
                 }
             }
         }
+        let failure = (!failures.is_empty()).then(|| failures.join("; "));
         self.deletions.insert(
             operation_id.clone(),
             DeletionJob {
@@ -402,6 +513,28 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
             return Err(OpsError::DeletionFailed(message));
         }
         Ok(())
+    }
+
+    fn cancel_training_for_package(&mut self, package_id: &PackageId, now_ms: i64) {
+        let mut cancelled_jobs = Vec::new();
+        for job in self.training.values_mut() {
+            if job.packages.contains(package_id)
+                && matches!(job.state, TrainingState::Queued | TrainingState::Running)
+            {
+                job.state = TrainingState::Cancelled {
+                    message: format!("package deleted: {package_id}"),
+                };
+                cancelled_jobs.push(job.job_id.clone());
+            }
+        }
+        for job_id in cancelled_jobs {
+            self.audit(
+                now_ms,
+                "deletion",
+                AuditAction::TrainingCancelled,
+                job_id.as_str(),
+            );
+        }
     }
 
     pub fn retry_deletion(
@@ -425,19 +558,14 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
             AuditAction::DeletionRetried,
             package_id.as_str(),
         );
-        let remaining: Vec<_> = [
-            DeletionScope::Online,
-            DeletionScope::Index,
-            DeletionScope::Cache,
-            DeletionScope::TrainingQueue,
-        ]
-        .into_iter()
-        .filter(|scope| {
-            !self.deletions[operation_id]
-                .immediate_scopes
-                .contains(scope)
-        })
-        .collect();
+        let remaining: Vec<_> = IMMEDIATE_DELETION_SCOPES
+            .into_iter()
+            .filter(|scope| {
+                !self.deletions[operation_id]
+                    .immediate_scopes
+                    .contains(scope)
+            })
+            .collect();
         for scope in remaining {
             let result = self.backend.delete_scope(&package_id, scope);
             let job = self
@@ -481,23 +609,46 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
             .map(|job| job.operation_id.clone())
             .collect();
         let mut purged = 0;
+        let mut failures = Vec::new();
         for operation_id in due {
             let package_id = self.deletions[&operation_id].package_id.clone();
-            self.backend
+            match self
+                .backend
                 .delete_scope(&package_id, DeletionScope::Backup)
-                .map_err(OpsError::DeletionFailed)?;
-            let job = self
-                .deletions
-                .get_mut(&operation_id)
-                .expect("selected deletion job exists");
-            job.backup_completed = true;
-            self.audit(
-                now_ms,
-                "deletion",
-                AuditAction::BackupPurged,
-                package_id.as_str(),
-            );
-            purged += 1;
+            {
+                Ok(()) => {
+                    let job = self
+                        .deletions
+                        .get_mut(&operation_id)
+                        .expect("selected deletion job exists");
+                    job.backup_completed = true;
+                    job.failure = None;
+                    self.audit(
+                        now_ms,
+                        "deletion",
+                        AuditAction::BackupPurged,
+                        package_id.as_str(),
+                    );
+                    purged += 1;
+                }
+                Err(message) => {
+                    let job = self
+                        .deletions
+                        .get_mut(&operation_id)
+                        .expect("selected deletion job exists");
+                    job.failure = Some(format!("Backup: {message}"));
+                    self.audit(
+                        now_ms,
+                        "deletion",
+                        AuditAction::DeletionFailed,
+                        &format!("{}:Backup", package_id.as_str()),
+                    );
+                    failures.push(format!("{package_id}: {message}"));
+                }
+            }
+        }
+        if !failures.is_empty() {
+            return Err(OpsError::BatchDeletionFailed(failures));
         }
         Ok(purged)
     }
@@ -515,18 +666,7 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
         if packages.is_empty() {
             return Err(OpsError::NoTrainingData);
         }
-        for package_id in &packages {
-            let record = self
-                .packages
-                .get(package_id)
-                .ok_or_else(|| OpsError::UnknownPackage(package_id.clone()))?;
-            if !record.active
-                || record.purpose != PackagePurpose::Training
-                || !record.confirmed_for_training
-            {
-                return Err(OpsError::UnverifiedTrainingData(package_id.clone()));
-            }
-        }
+        self.validate_training_packages(&packages)?;
         if self.training.contains_key(&job_id) {
             return Err(OpsError::DuplicateTrainingJob(job_id));
         }
@@ -538,20 +678,38 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
                 state: TrainingState::Queued,
             },
         );
-        self.audit(at_ms, "training", AuditAction::TrainingQueued, &job_id.0);
+        self.audit(
+            at_ms,
+            "training",
+            AuditAction::TrainingQueued,
+            job_id.as_str(),
+        );
         Ok(())
     }
 
     pub fn start_training(&mut self, job_id: &TrainingJobId, at_ms: i64) -> Result<(), OpsError> {
         let job = self
             .training
-            .get_mut(job_id)
+            .get(job_id)
             .ok_or_else(|| OpsError::UnknownTrainingJob(job_id.clone()))?;
         if job.state != TrainingState::Queued {
             return Err(OpsError::InvalidTrainingTransition);
         }
-        job.state = TrainingState::Running;
-        self.audit(at_ms, "training", AuditAction::TrainingStarted, &job_id.0);
+        let packages = job.packages.clone();
+        self.validate_training_packages(&packages)?;
+        self.training_backend
+            .start(job_id, &packages)
+            .map_err(OpsError::Backend)?;
+        self.training
+            .get_mut(job_id)
+            .expect("selected training job exists")
+            .state = TrainingState::Running;
+        self.audit(
+            at_ms,
+            "training",
+            AuditAction::TrainingStarted,
+            job_id.as_str(),
+        );
         Ok(())
     }
 
@@ -563,18 +721,39 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
     ) -> Result<(), OpsError> {
         let job = self
             .training
-            .get_mut(job_id)
+            .get(job_id)
             .ok_or_else(|| OpsError::UnknownTrainingJob(job_id.clone()))?;
         if job.state != TrainingState::Running {
             return Err(OpsError::InvalidTrainingTransition);
         }
+        let packages = job.packages.clone();
+        self.validate_training_packages(&packages)?;
         let action = if gates.all_passed() {
             AuditAction::TrainingEvaluated
         } else {
             AuditAction::TrainingFailed
         };
-        job.state = TrainingState::Evaluated { gates };
-        self.audit(at_ms, "training", action, &job_id.0);
+        self.training
+            .get_mut(job_id)
+            .expect("selected training job exists")
+            .state = TrainingState::Evaluated { gates };
+        self.audit(at_ms, "training", action, job_id.as_str());
+        Ok(())
+    }
+
+    fn validate_training_packages(&self, packages: &[PackageId]) -> Result<(), OpsError> {
+        for package_id in packages {
+            let record = self
+                .packages
+                .get(package_id)
+                .ok_or_else(|| OpsError::UnknownPackage(package_id.clone()))?;
+            if !record.active
+                || record.purpose != PackagePurpose::Training
+                || !record.confirmed_for_training
+            {
+                return Err(OpsError::UnverifiedTrainingData(package_id.clone()));
+            }
+        }
         Ok(())
     }
 
@@ -600,23 +779,24 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
         if self.releases.contains_key(&model_version) {
             return Err(OpsError::DuplicateModel(model_version));
         }
-        self.releases.insert(
-            model_version.clone(),
-            ModelRelease {
-                model_version: model_version.clone(),
-                artifact_sha256,
-                source_job,
-                gates,
-                signature: None,
-                status: ReleaseStatus::Candidate,
-                canary_percent: None,
-            },
-        );
+        let release = ModelRelease {
+            model_version: model_version.clone(),
+            artifact_sha256,
+            source_job,
+            gates,
+            signature: None,
+            status: ReleaseStatus::Candidate,
+            canary_percent: None,
+        };
+        self.registry_store
+            .store_release(&release)
+            .map_err(OpsError::Backend)?;
+        self.releases.insert(model_version.clone(), release);
         self.audit(
             at_ms,
             "registry",
             AuditAction::CandidateRegistered,
-            &model_version.0,
+            model_version.as_str(),
         );
         Ok(())
     }
@@ -627,26 +807,34 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
         signature: String,
         at_ms: i64,
     ) -> Result<(), OpsError> {
-        let release = self
+        let mut release = self
             .releases
-            .get_mut(model_version)
+            .get(model_version)
+            .cloned()
             .ok_or_else(|| OpsError::UnknownModel(model_version.clone()))?;
+        if release.status != ReleaseStatus::Candidate {
+            return Err(OpsError::InvalidReleaseState(model_version.clone()));
+        }
         if !self.verifier.verify(&release.artifact_sha256, &signature) {
             self.audit(
                 at_ms,
                 "registry",
                 AuditAction::SignatureRejected,
-                &model_version.0,
+                model_version.as_str(),
             );
             return Err(OpsError::InvalidSignature);
         }
         release.signature = Some(signature);
         release.status = ReleaseStatus::Signed;
+        self.registry_store
+            .store_release(&release)
+            .map_err(OpsError::Backend)?;
+        self.releases.insert(model_version.clone(), release);
         self.audit(
             at_ms,
             "registry",
             AuditAction::SignatureVerified,
-            &model_version.0,
+            model_version.as_str(),
         );
         Ok(())
     }
@@ -660,21 +848,29 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
         if percent == 0 || percent > 100 || self.canary.is_some() {
             return Err(OpsError::InvalidCanary);
         }
-        let release = self
+        let mut release = self
             .releases
-            .get_mut(model_version)
+            .get(model_version)
+            .cloned()
             .ok_or_else(|| OpsError::UnknownModel(model_version.clone()))?;
         if release.status != ReleaseStatus::Signed {
             return Err(OpsError::UnsignedModel);
         }
+        self.distributor
+            .set_canary(model_version, percent)
+            .map_err(OpsError::Backend)?;
         release.status = ReleaseStatus::Canary;
         release.canary_percent = Some(percent);
+        self.registry_store
+            .store_release(&release)
+            .map_err(OpsError::Backend)?;
+        self.releases.insert(model_version.clone(), release);
         self.canary = Some(model_version.clone());
         self.audit(
             at_ms,
             "rollout",
             AuditAction::CanaryStarted,
-            &model_version.0,
+            model_version.as_str(),
         );
         Ok(())
     }
@@ -687,16 +883,29 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
         if self.canary.as_ref() != Some(model_version) {
             return Err(OpsError::NotCanaryModel(model_version.clone()));
         }
+        self.distributor
+            .promote(model_version)
+            .map_err(OpsError::Backend)?;
         self.previous_stable = self.active.replace(model_version.clone());
         let active = self.active.as_ref().expect("active model just set").clone();
-        let release = self
+        let mut release = self
             .releases
-            .get_mut(&active)
+            .get(&active)
+            .cloned()
             .expect("canary release exists");
         release.status = ReleaseStatus::Active;
         release.canary_percent = None;
+        self.registry_store
+            .store_release(&release)
+            .map_err(OpsError::Backend)?;
+        self.releases.insert(active.clone(), release);
         self.canary = None;
-        self.audit(at_ms, "rollout", AuditAction::ModelPromoted, &active.0);
+        self.audit(
+            at_ms,
+            "rollout",
+            AuditAction::ModelPromoted,
+            active.as_str(),
+        );
         Ok(())
     }
 
@@ -716,18 +925,74 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
         if self.canary.as_ref() != Some(model_version) {
             return Err(OpsError::NotCanaryModel(model_version.clone()));
         }
-        if let Some(release) = self.releases.get_mut(model_version) {
-            release.status = ReleaseStatus::RolledBack;
-            release.canary_percent = None;
-        }
+        self.distributor
+            .rollback(model_version)
+            .map_err(OpsError::Backend)?;
+        let mut release = self
+            .releases
+            .get(model_version)
+            .cloned()
+            .ok_or_else(|| OpsError::UnknownModel(model_version.clone()))?;
+        release.status = ReleaseStatus::RolledBack;
+        release.canary_percent = None;
+        self.registry_store
+            .store_release(&release)
+            .map_err(OpsError::Backend)?;
+        self.releases.insert(model_version.clone(), release);
         self.canary = None;
         self.audit(
             at_ms,
             "rollout",
             AuditAction::ModelRolledBack,
-            &model_version.0,
+            model_version.as_str(),
         );
         Ok(())
+    }
+
+    pub fn rollback_active(
+        &mut self,
+        model_version: &ModelVersion,
+        at_ms: i64,
+    ) -> Result<ModelVersion, OpsError> {
+        if self.active.as_ref() != Some(model_version) {
+            return Err(OpsError::NotActiveModel(model_version.clone()));
+        }
+        let previous = self
+            .previous_stable
+            .clone()
+            .ok_or(OpsError::NoPreviousStableModel)?;
+        self.distributor
+            .rollback(model_version)
+            .map_err(OpsError::Backend)?;
+        let mut previous_release = self
+            .releases
+            .get(&previous)
+            .cloned()
+            .ok_or_else(|| OpsError::UnknownModel(previous.clone()))?;
+        previous_release.status = ReleaseStatus::Active;
+        self.registry_store
+            .store_release(&previous_release)
+            .map_err(OpsError::Backend)?;
+        self.releases.insert(previous.clone(), previous_release);
+        let mut current_release = self
+            .releases
+            .get(model_version)
+            .cloned()
+            .ok_or_else(|| OpsError::UnknownModel(model_version.clone()))?;
+        current_release.status = ReleaseStatus::RolledBack;
+        self.registry_store
+            .store_release(&current_release)
+            .map_err(OpsError::Backend)?;
+        self.releases.insert(model_version.clone(), current_release);
+        self.active = Some(previous.clone());
+        self.previous_stable = None;
+        self.audit(
+            at_ms,
+            "rollout",
+            AuditAction::ModelRolledBack,
+            model_version.as_str(),
+        );
+        Ok(previous)
     }
 
     pub fn set_auto_update(&mut self, enabled: bool, at_ms: i64) {
@@ -781,6 +1046,8 @@ pub enum OpsError {
     Backend(String),
     #[error("deletion failed: {0}")]
     DeletionFailed(String),
+    #[error("batch deletion completed with failures: {0:?}")]
+    BatchDeletionFailed(Vec<String>),
     #[error("unknown deletion operation: {0}")]
     UnknownDeletion(OperationId),
     #[error("training data is empty")]
@@ -801,6 +1068,8 @@ pub enum OpsError {
     DuplicateModel(ModelVersion),
     #[error("unknown model version: {0}")]
     UnknownModel(ModelVersion),
+    #[error("model release is not in a state that permits this transition: {0}")]
+    InvalidReleaseState(ModelVersion),
     #[error("model signature is invalid")]
     InvalidSignature,
     #[error("model must be signed before canary")]
@@ -809,6 +1078,10 @@ pub enum OpsError {
     InvalidCanary,
     #[error("model is not the active canary: {0}")]
     NotCanaryModel(ModelVersion),
+    #[error("model is not the active release: {0}")]
+    NotActiveModel(ModelVersion),
+    #[error("no previous stable model is available for rollback")]
+    NoPreviousStableModel,
 }
 
 pub type DeterministicModelOps = ModelOps<DeterministicBackend, DeterministicSignatureVerifier>;
@@ -880,6 +1153,32 @@ mod tests {
         }
     }
 
+    fn promote_model(
+        ops: &mut DeterministicModelOps,
+        name: &str,
+        created_at_ms: i64,
+    ) -> ModelVersion {
+        let pkg = package(PackagePurpose::Training, created_at_ms);
+        ops.intake(pkg.clone(), created_at_ms).unwrap();
+        let job = TrainingJobId::new(format!("train-{name}")).unwrap();
+        ops.queue_training(job.clone(), vec![pkg.package_id().clone()], created_at_ms)
+            .unwrap();
+        ops.start_training(&job, created_at_ms).unwrap();
+        ops.finish_training(&job, passed_gates(), created_at_ms)
+            .unwrap();
+        let model = ModelVersion::new(name).unwrap();
+        let digest_character =
+            b"0123456789abcdef"[usize::try_from(created_at_ms % 16).unwrap()] as char;
+        let digest = digest_character.to_string().repeat(64);
+        ops.register_candidate(model.clone(), digest.clone(), job, created_at_ms)
+            .unwrap();
+        ops.verify_signature(&model, format!("valid:{digest}"), created_at_ms)
+            .unwrap();
+        ops.start_canary(&model, 10, created_at_ms).unwrap();
+        ops.promote_canary(&model, created_at_ms).unwrap();
+        model
+    }
+
     #[test]
     fn retention_and_deletion_cover_immediate_scopes_and_30_day_backup() {
         let mut ops = DeterministicModelOps::deterministic();
@@ -922,7 +1221,7 @@ mod tests {
                 OperationId::new("delete").unwrap(),
                 2,
             ),
-            Err(OpsError::DeletionFailed(_))
+            Err(OpsError::BatchDeletionFailed(_))
         ));
         let scoped_operation = OperationId::new(format!("delete-{package_id}")).unwrap();
         let failed = ops.deletion_job(&scoped_operation).unwrap();
@@ -940,7 +1239,79 @@ mod tests {
                 .iter()
                 .any(|entry| entry.action == AuditAction::DeletionRetried)
         );
-        assert_eq!(operation_id.0, "delete-pkg-1-Inference");
+        assert_eq!(operation_id, scoped_operation);
+    }
+
+    #[test]
+    fn batch_revocation_continues_and_cancels_training() {
+        let mut ops = DeterministicModelOps::deterministic();
+        let first = package(PackagePurpose::Inference, 1);
+        let second = package(PackagePurpose::Inference, 2);
+        ops.backend_mut()
+            .fail_scope(first.package_id().clone(), DeletionScope::Online);
+        ops.intake(first.clone(), 1).unwrap();
+        ops.intake(second, 2).unwrap();
+        assert!(matches!(
+            ops.revoke_and_delete(
+                first.account_id(),
+                PackagePurpose::Inference,
+                OperationId::new("batch").unwrap(),
+                3,
+            ),
+            Err(OpsError::BatchDeletionFailed(_))
+        ));
+        assert!(ops.packages.values().all(|record| !record.active));
+        assert_eq!(ops.deletions.len(), 2);
+
+        let training = package(PackagePurpose::Training, 3);
+        ops.intake(training.clone(), 3).unwrap();
+        let job = TrainingJobId::new("cancelled-training").unwrap();
+        ops.queue_training(job.clone(), vec![training.package_id().clone()], 4)
+            .unwrap();
+        ops.start_training(&job, 5).unwrap();
+        ops.revoke_and_delete(
+            training.account_id(),
+            PackagePurpose::Training,
+            OperationId::new("revoke-training").unwrap(),
+            6,
+        )
+        .unwrap();
+        assert!(matches!(
+            ops.training[&job].state,
+            TrainingState::Cancelled { .. }
+        ));
+        assert_eq!(
+            ops.finish_training(&job, passed_gates(), 7),
+            Err(OpsError::InvalidTrainingTransition)
+        );
+    }
+
+    #[test]
+    fn backup_failure_is_recorded_and_retryable() {
+        let mut ops = DeterministicModelOps::deterministic();
+        let pkg = package(PackagePurpose::Inference, 1);
+        let package_id = pkg.package_id().clone();
+        ops.intake(pkg.clone(), 1).unwrap();
+        ops.revoke_and_delete(
+            pkg.account_id(),
+            PackagePurpose::Inference,
+            OperationId::new("delete").unwrap(),
+            2,
+        )
+        .unwrap();
+        let operation_id = OperationId::new(format!("delete-{package_id}")).unwrap();
+        let due = ops.deletion_job(&operation_id).unwrap().backup_due_at_ms;
+        ops.backend_mut()
+            .fail_scope(package_id.clone(), DeletionScope::Backup);
+        assert!(matches!(
+            ops.purge_due_backups(due),
+            Err(OpsError::BatchDeletionFailed(_))
+        ));
+        assert!(!ops.deletion_job(&operation_id).unwrap().backup_completed);
+        assert!(ops.deletion_job(&operation_id).unwrap().failure.is_some());
+        ops.backend_mut()
+            .clear_failure(&package_id, DeletionScope::Backup);
+        assert_eq!(ops.purge_due_backups(due).unwrap(), 1);
     }
 
     #[test]
@@ -1002,6 +1373,24 @@ mod tests {
         assert_eq!(
             supernova_model_router::TRAINING_DATA_RETENTION_MS,
             5_184_000_000
+        );
+    }
+
+    #[test]
+    fn active_model_rolls_back_to_previous_stable_and_cannot_be_resigned() {
+        let mut ops = DeterministicModelOps::deterministic();
+        let first = promote_model(&mut ops, "model-1", 10);
+        let second = promote_model(&mut ops, "model-2", 20);
+        assert_eq!(ops.model_status().active, Some(second.clone()));
+        assert_eq!(ops.rollback_active(&second, 21).unwrap(), first.clone());
+        assert_eq!(ops.model_status().active, Some(first.clone()));
+        assert_eq!(
+            ops.verify_signature(&first, "valid:ignored".into(), 22),
+            Err(OpsError::InvalidReleaseState(first))
+        );
+        assert_eq!(
+            ops.verify_signature(&second, "valid:ignored".into(), 23),
+            Err(OpsError::InvalidReleaseState(second))
         );
     }
 }

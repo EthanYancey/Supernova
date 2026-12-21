@@ -1686,7 +1686,6 @@ name = "supernova-candidate-engine"
 version = "0.1.0"
 dependencies = [
  "serde",
- "serde_json",
  "supernova-evidence",
  "supernova-model",
  "supernova-structure",
@@ -1825,7 +1824,6 @@ name = "supernova-model-ops"
 version = "0.1.0"
 dependencies = [
  "serde",
- "serde_json",
  "supernova-evidence",
  "supernova-model-router",
  "thiserror",
@@ -1836,7 +1834,6 @@ name = "supernova-model-router"
 version = "0.1.0"
 dependencies = [
  "serde",
- "serde_json",
  "supernova-evidence",
  "thiserror",
 ]
