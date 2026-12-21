@@ -190,16 +190,9 @@ pub struct CandidateJob {
     pub state: CandidateJobState,
 }
 
-pub trait LocalCandidateModel {
-    fn infer_local(&mut self, base: &BaseTreeVersion)
+pub trait CandidateModel {
+    fn infer(&mut self, package: &MinimalDataPackage)
     -> Result<Vec<CandidateNode>, CandidateError>;
-}
-
-pub trait RemoteCandidateModel {
-    fn infer_remote(
-        &mut self,
-        package: &MinimalDataPackage,
-    ) -> Result<Vec<CandidateNode>, CandidateError>;
 }
 
 impl CandidateJob {
@@ -237,30 +230,11 @@ impl CandidateJob {
         Ok(())
     }
 
-    pub fn run_local(
-        &mut self,
-        base: &BaseTreeVersion,
-        model: &mut impl LocalCandidateModel,
-        reserved_user_ids: &BTreeSet<String>,
-    ) -> Result<(), CandidateError> {
-        self.start()?;
-        let nodes = match model.infer_local(base) {
-            Ok(nodes) => nodes,
-            Err(error) => {
-                self.state = CandidateJobState::Failed {
-                    message: error.to_string(),
-                };
-                return Err(error);
-            }
-        };
-        self.finish_run(base, nodes, reserved_user_ids)
-    }
-
-    pub fn run_remote(
+    pub fn run(
         &mut self,
         base: &BaseTreeVersion,
         package: &MinimalDataPackage,
-        model: &mut impl RemoteCandidateModel,
+        model: &mut impl CandidateModel,
         reserved_user_ids: &BTreeSet<String>,
     ) -> Result<(), CandidateError> {
         if package.purpose() != PackagePurpose::Inference
@@ -269,7 +243,7 @@ impl CandidateJob {
             return Err(CandidateError::InvalidRemotePackage);
         }
         self.start()?;
-        let nodes = match model.infer_remote(package) {
+        let nodes = match model.infer(package) {
             Ok(nodes) => nodes,
             Err(error) => {
                 self.state = CandidateJobState::Failed {
@@ -351,6 +325,7 @@ mod tests {
     use super::*;
     use supernova_evidence::{EvidenceFrame, EvidenceSnapshot, FrameId};
     use supernova_model::Provenance;
+    use supernova_model_router::{AccountId, ConsentRegistry, DeviceId, PackageId, PackageRequest};
     use supernova_structure::{ObservedNode, Visibility};
     use supernova_versioning::{GenerationMetadata, VersionTree};
 
@@ -429,10 +404,10 @@ mod tests {
 
     struct OneCandidate;
 
-    impl LocalCandidateModel for OneCandidate {
-        fn infer_local(
+    impl CandidateModel for OneCandidate {
+        fn infer(
             &mut self,
-            _base: &BaseTreeVersion,
+            _package: &MinimalDataPackage,
         ) -> Result<Vec<CandidateNode>, CandidateError> {
             Ok(vec![candidate("hidden-action")])
         }
@@ -489,8 +464,25 @@ mod tests {
     #[test]
     fn candidate_model_adapter_runs_through_validation() {
         let base = base();
+        let mut consent = ConsentRegistry::default();
+        let account = AccountId::new("account-1").unwrap();
+        consent.enable_cloud_inference(account.clone(), 1);
+        let package = consent
+            .authorize_package(PackageRequest {
+                package_id: PackageId::new("package-1").unwrap(),
+                account_id: account,
+                device_id: DeviceId::new("device-1").unwrap(),
+                purpose: PackagePurpose::Inference,
+                source_evidence_id: base.evidence_id.clone(),
+                source_record_ids: vec!["frame-1".into()],
+                opaque_payload_ref: "opaque://candidate-input".into(),
+                content_sha256: "a".repeat(64),
+                created_at_ms: 1,
+                training_kind: None,
+            })
+            .unwrap();
         let mut job = CandidateJob::after_base(CandidateJobId::new("job-model").unwrap(), &base);
-        job.run_local(&base, &mut OneCandidate, &BTreeSet::new())
+        job.run(&base, &package, &mut OneCandidate, &BTreeSet::new())
             .unwrap();
         assert!(matches!(job.state, CandidateJobState::Succeeded { .. }));
     }

@@ -206,6 +206,7 @@ pub struct DeletionJob {
     pub immediate_scopes: BTreeSet<DeletionScope>,
     pub backup_completed: bool,
     pub failure: Option<String>,
+    pub backup_failure: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -518,6 +519,7 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
                 immediate_scopes: completed,
                 backup_completed: false,
                 failure: failure.clone(),
+                backup_failure: None,
             },
         );
         if let Some(message) = failure {
@@ -641,12 +643,8 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
                         .deletions
                         .get_mut(&operation_id)
                         .expect("selected deletion job exists");
-                    let immediate_complete =
-                        job.immediate_scopes.len() == IMMEDIATE_DELETION_SCOPES.len();
                     job.backup_completed = true;
-                    if immediate_complete {
-                        job.failure = None;
-                    }
+                    job.backup_failure = None;
                     self.audit(
                         now_ms,
                         "deletion",
@@ -660,7 +658,7 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
                         .deletions
                         .get_mut(&operation_id)
                         .expect("selected deletion job exists");
-                    job.failure = Some(format!("Backup: {message}"));
+                    job.backup_failure = Some(message.clone());
                     self.audit(
                         now_ms,
                         "deletion",
@@ -739,10 +737,23 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
 
     pub fn run_training(&mut self, job_id: &TrainingJobId, at_ms: i64) -> Result<(), OpsError> {
         self.start_training(job_id, at_ms)?;
-        let gates = self
-            .training_backend
-            .evaluate(job_id)
-            .map_err(OpsError::Backend)?;
+        let gates = match self.training_backend.evaluate(job_id) {
+            Ok(gates) => gates,
+            Err(error) => {
+                if let Some(job) = self.training.get_mut(job_id) {
+                    job.state = TrainingState::Failed {
+                        message: error.clone(),
+                    };
+                }
+                self.audit(
+                    at_ms,
+                    "training",
+                    AuditAction::TrainingFailed,
+                    job_id.as_str(),
+                );
+                return Err(OpsError::Backend(error));
+            }
+        };
         self.finish_training(job_id, gates, at_ms)
     }
 
@@ -987,19 +998,21 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
         if self.canary.as_ref() != Some(model_version) {
             return Err(OpsError::NotCanaryModel(model_version.clone()));
         }
-        self.distributor
-            .rollback(model_version)
-            .map_err(OpsError::Backend)?;
-        let mut release = self
+        let original_release = self
             .releases
             .get(model_version)
             .cloned()
             .ok_or_else(|| OpsError::UnknownModel(model_version.clone()))?;
+        let mut release = original_release.clone();
         release.status = ReleaseStatus::RolledBack;
         release.canary_percent = None;
         self.registry_store
             .store_release(&release)
             .map_err(OpsError::Backend)?;
+        if let Err(error) = self.distributor.rollback(model_version) {
+            let _ = self.registry_store.store_release(&original_release);
+            return Err(OpsError::Backend(error));
+        }
         self.releases.insert(model_version.clone(), release);
         self.canary = None;
         self.audit(
@@ -1023,28 +1036,35 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
             .previous_stable
             .clone()
             .ok_or(OpsError::NoPreviousStableModel)?;
-        self.distributor
-            .rollback(model_version)
-            .map_err(OpsError::Backend)?;
-        let mut previous_release = self
+        let original_previous = self
             .releases
             .get(&previous)
             .cloned()
             .ok_or_else(|| OpsError::UnknownModel(previous.clone()))?;
-        previous_release.status = ReleaseStatus::Active;
-        self.registry_store
-            .store_release(&previous_release)
-            .map_err(OpsError::Backend)?;
-        self.releases.insert(previous.clone(), previous_release);
-        let mut current_release = self
+        let original_current = self
             .releases
             .get(model_version)
             .cloned()
             .ok_or_else(|| OpsError::UnknownModel(model_version.clone()))?;
+        let mut previous_release = original_previous.clone();
+        previous_release.status = ReleaseStatus::Active;
+        let mut current_release = original_current.clone();
         current_release.status = ReleaseStatus::RolledBack;
         self.registry_store
             .store_release(&current_release)
             .map_err(OpsError::Backend)?;
+        self.registry_store
+            .store_release(&previous_release)
+            .map_err(|error| {
+                let _ = self.registry_store.store_release(&original_current);
+                OpsError::Backend(error)
+            })?;
+        if let Err(error) = self.distributor.rollback(model_version) {
+            let _ = self.registry_store.store_release(&original_current);
+            let _ = self.registry_store.store_release(&original_previous);
+            return Err(OpsError::Backend(error));
+        }
+        self.releases.insert(previous.clone(), previous_release);
         self.releases.insert(model_version.clone(), current_release);
         self.active = Some(previous.clone());
         self.previous_stable = None;
@@ -1225,9 +1245,7 @@ mod tests {
         let job = TrainingJobId::new(format!("train-{name}")).unwrap();
         ops.queue_training(job.clone(), vec![pkg.package_id().clone()], created_at_ms)
             .unwrap();
-        ops.start_training(&job, created_at_ms).unwrap();
-        ops.finish_training(&job, passed_gates(), created_at_ms)
-            .unwrap();
+        ops.run_training(&job, created_at_ms).unwrap();
         let model = ModelVersion::new(name).unwrap();
         let digest_character =
             b"0123456789abcdef"[usize::try_from(created_at_ms % 16).unwrap()] as char;
@@ -1250,6 +1268,13 @@ mod tests {
         assert_eq!(training.expires_at_ms(), 5_184_000_001);
         ops.intake(inference.clone(), 1).unwrap();
         ops.intake(training.clone(), 1).unwrap();
+        ops.record_data_access(inference.package_id(), "worker-1", 2)
+            .unwrap();
+        assert!(
+            ops.audit_log()
+                .iter()
+                .any(|entry| entry.action == AuditAction::DataAccessed)
+        );
         let jobs = ops.sweep_expired(86_400_001).unwrap();
         assert_eq!(jobs.len(), 1);
         let job = ops.deletion_job(&jobs[0]).unwrap();
@@ -1346,6 +1371,39 @@ mod tests {
             ops.finish_training(&job, passed_gates(), 7),
             Err(OpsError::InvalidTrainingTransition)
         );
+
+        let evaluated = package(PackagePurpose::Training, 4);
+        ops.intake(evaluated.clone(), 4).unwrap();
+        let evaluated_job = TrainingJobId::new("evaluated-before-revoke").unwrap();
+        ops.queue_training(
+            evaluated_job.clone(),
+            vec![evaluated.package_id().clone()],
+            5,
+        )
+        .unwrap();
+        ops.start_training(&evaluated_job, 6).unwrap();
+        ops.finish_training(&evaluated_job, passed_gates(), 7)
+            .unwrap();
+        ops.revoke_and_delete(
+            evaluated.account_id(),
+            PackagePurpose::Training,
+            OperationId::new("revoke-evaluated").unwrap(),
+            8,
+        )
+        .unwrap();
+        assert!(matches!(
+            ops.training[&evaluated_job].state,
+            TrainingState::Cancelled { .. }
+        ));
+        assert_eq!(
+            ops.register_candidate(
+                ModelVersion::new("blocked-model").unwrap(),
+                "c".repeat(64),
+                evaluated_job,
+                9,
+            ),
+            Err(OpsError::TrainingGateFailed)
+        );
     }
 
     #[test]
@@ -1370,7 +1428,12 @@ mod tests {
             Err(OpsError::BatchDeletionFailed(_))
         ));
         assert!(!ops.deletion_job(&operation_id).unwrap().backup_completed);
-        assert!(ops.deletion_job(&operation_id).unwrap().failure.is_some());
+        assert!(
+            ops.deletion_job(&operation_id)
+                .unwrap()
+                .backup_failure
+                .is_some()
+        );
         ops.backend_mut()
             .clear_failure(&package_id, DeletionScope::Backup);
         assert_eq!(ops.purge_due_backups(due).unwrap(), 1);
