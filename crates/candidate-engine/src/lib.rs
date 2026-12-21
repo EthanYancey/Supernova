@@ -3,6 +3,7 @@ use std::fmt::{Display, Formatter};
 
 use serde::{Deserialize, Serialize};
 use supernova_evidence::EvidenceId;
+use supernova_model_router::{MinimalDataPackage, PackagePurpose};
 use supernova_structure::{NormalizedRect, ObservedStructure};
 use supernova_versioning::{BaseTreeVersion, VersionId};
 use thiserror::Error;
@@ -189,8 +190,16 @@ pub struct CandidateJob {
     pub state: CandidateJobState,
 }
 
-pub trait CandidateModel {
-    fn infer(&mut self, base: &BaseTreeVersion) -> Result<Vec<CandidateNode>, CandidateError>;
+pub trait LocalCandidateModel {
+    fn infer_local(&mut self, base: &BaseTreeVersion)
+    -> Result<Vec<CandidateNode>, CandidateError>;
+}
+
+pub trait RemoteCandidateModel {
+    fn infer_remote(
+        &mut self,
+        package: &MinimalDataPackage,
+    ) -> Result<Vec<CandidateNode>, CandidateError>;
 }
 
 impl CandidateJob {
@@ -228,14 +237,14 @@ impl CandidateJob {
         Ok(())
     }
 
-    pub fn run(
+    pub fn run_local(
         &mut self,
         base: &BaseTreeVersion,
-        model: &mut impl CandidateModel,
+        model: &mut impl LocalCandidateModel,
         reserved_user_ids: &BTreeSet<String>,
     ) -> Result<(), CandidateError> {
         self.start()?;
-        let nodes = match model.infer(base) {
+        let nodes = match model.infer_local(base) {
             Ok(nodes) => nodes,
             Err(error) => {
                 self.state = CandidateJobState::Failed {
@@ -244,8 +253,56 @@ impl CandidateJob {
                 return Err(error);
             }
         };
-        let layer = CandidateLayer::new(base, nodes, reserved_user_ids)?;
-        self.complete(layer, base, reserved_user_ids)
+        self.finish_run(base, nodes, reserved_user_ids)
+    }
+
+    pub fn run_remote(
+        &mut self,
+        base: &BaseTreeVersion,
+        package: &MinimalDataPackage,
+        model: &mut impl RemoteCandidateModel,
+        reserved_user_ids: &BTreeSet<String>,
+    ) -> Result<(), CandidateError> {
+        if package.purpose() != PackagePurpose::Inference
+            || package.source_evidence_id() != &base.evidence_id
+        {
+            return Err(CandidateError::InvalidRemotePackage);
+        }
+        self.start()?;
+        let nodes = match model.infer_remote(package) {
+            Ok(nodes) => nodes,
+            Err(error) => {
+                self.state = CandidateJobState::Failed {
+                    message: error.to_string(),
+                };
+                return Err(error);
+            }
+        };
+        self.finish_run(base, nodes, reserved_user_ids)
+    }
+
+    fn finish_run(
+        &mut self,
+        base: &BaseTreeVersion,
+        nodes: Vec<CandidateNode>,
+        reserved_user_ids: &BTreeSet<String>,
+    ) -> Result<(), CandidateError> {
+        let layer = match CandidateLayer::new(base, nodes, reserved_user_ids) {
+            Ok(layer) => layer,
+            Err(error) => {
+                self.state = CandidateJobState::Failed {
+                    message: error.to_string(),
+                };
+                return Err(error);
+            }
+        };
+        if let Err(error) = self.complete(layer, base, reserved_user_ids) {
+            self.state = CandidateJobState::Failed {
+                message: error.to_string(),
+            };
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub fn fail(&mut self, message: impl Into<String>) -> Result<(), CandidateError> {
@@ -285,6 +342,8 @@ pub enum CandidateError {
     InvalidTransition,
     #[error("candidate failure message must not be empty")]
     EmptyFailure,
+    #[error("remote candidate model requires an authorized inference package for this evidence")]
+    InvalidRemotePackage,
 }
 
 #[cfg(test)]
@@ -370,8 +429,11 @@ mod tests {
 
     struct OneCandidate;
 
-    impl CandidateModel for OneCandidate {
-        fn infer(&mut self, _base: &BaseTreeVersion) -> Result<Vec<CandidateNode>, CandidateError> {
+    impl LocalCandidateModel for OneCandidate {
+        fn infer_local(
+            &mut self,
+            _base: &BaseTreeVersion,
+        ) -> Result<Vec<CandidateNode>, CandidateError> {
             Ok(vec![candidate("hidden-action")])
         }
     }
@@ -428,7 +490,8 @@ mod tests {
     fn candidate_model_adapter_runs_through_validation() {
         let base = base();
         let mut job = CandidateJob::after_base(CandidateJobId::new("job-model").unwrap(), &base);
-        job.run(&base, &mut OneCandidate, &BTreeSet::new()).unwrap();
+        job.run_local(&base, &mut OneCandidate, &BTreeSet::new())
+            .unwrap();
         assert!(matches!(job.state, CandidateJobState::Succeeded { .. }));
     }
 }

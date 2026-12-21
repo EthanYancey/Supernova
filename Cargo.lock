@@ -1688,6 +1688,7 @@ dependencies = [
  "serde",
  "supernova-evidence",
  "supernova-model",
+ "supernova-model-router",
  "supernova-structure",
  "supernova-versioning",
  "thiserror",

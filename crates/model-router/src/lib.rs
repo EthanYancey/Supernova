@@ -107,7 +107,7 @@ impl Display for PackageId {
     }
 }
 
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
 pub struct AccountConsent {
     cloud_inference_enabled_at_ms: Option<i64>,
     account_auto_upgrade: bool,
@@ -128,7 +128,7 @@ impl AccountConsent {
     }
 }
 
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
 pub struct ConsentRegistry {
     accounts: BTreeMap<AccountId, AccountConsent>,
 }

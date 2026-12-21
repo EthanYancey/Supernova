@@ -130,6 +130,7 @@ impl SignatureVerifier for DeterministicSignatureVerifier {
 
 pub trait TrainingBackend {
     fn start(&mut self, job_id: &TrainingJobId, packages: &[PackageId]) -> Result<(), String>;
+    fn evaluate(&mut self, job_id: &TrainingJobId) -> Result<GateReport, String>;
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -138,6 +139,15 @@ pub struct DeterministicTrainingBackend;
 impl TrainingBackend for DeterministicTrainingBackend {
     fn start(&mut self, _job_id: &TrainingJobId, _packages: &[PackageId]) -> Result<(), String> {
         Ok(())
+    }
+
+    fn evaluate(&mut self, _job_id: &TrainingJobId) -> Result<GateReport, String> {
+        Ok(GateReport {
+            benchmark_id: "deterministic-frozen-benchmark".into(),
+            benchmark_passed: true,
+            regression_passed: true,
+            privacy_security_passed: true,
+        })
     }
 }
 
@@ -256,6 +266,7 @@ pub struct ModelRelease {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AuditAction {
+    DataAccessed,
     PackageStored,
     PackageExpired,
     DeletionRequested,
@@ -519,7 +530,12 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
         let mut cancelled_jobs = Vec::new();
         for job in self.training.values_mut() {
             if job.packages.contains(package_id)
-                && matches!(job.state, TrainingState::Queued | TrainingState::Running)
+                && matches!(
+                    job.state,
+                    TrainingState::Queued
+                        | TrainingState::Running
+                        | TrainingState::Evaluated { .. }
+                )
             {
                 job.state = TrainingState::Cancelled {
                     message: format!("package deleted: {package_id}"),
@@ -566,15 +582,16 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
                     .contains(scope)
             })
             .collect();
+        let mut failures = Vec::new();
         for scope in remaining {
             let result = self.backend.delete_scope(&package_id, scope);
-            let job = self
-                .deletions
-                .get_mut(operation_id)
-                .expect("selected deletion job exists");
             match result {
                 Ok(()) => {
-                    job.immediate_scopes.insert(scope);
+                    self.deletions
+                        .get_mut(operation_id)
+                        .expect("selected deletion job exists")
+                        .immediate_scopes
+                        .insert(scope);
                     self.audit(
                         now_ms,
                         "deletion",
@@ -583,21 +600,24 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
                     );
                 }
                 Err(message) => {
-                    job.failure = Some(message.clone());
                     self.audit(
                         now_ms,
                         "deletion",
                         AuditAction::DeletionFailed,
                         &format!("{}:{scope:?}", package_id.as_str()),
                     );
-                    return Err(OpsError::DeletionFailed(message));
+                    failures.push(format!("{scope:?}: {message}"));
                 }
             }
         }
-        self.deletions
+        let job = self
+            .deletions
             .get_mut(operation_id)
-            .expect("selected deletion job exists")
-            .failure = None;
+            .expect("selected deletion job exists");
+        job.failure = (!failures.is_empty()).then(|| failures.join("; "));
+        if !failures.is_empty() {
+            return Err(OpsError::BatchDeletionFailed(failures));
+        }
         Ok(())
     }
 
@@ -621,8 +641,12 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
                         .deletions
                         .get_mut(&operation_id)
                         .expect("selected deletion job exists");
+                    let immediate_complete =
+                        job.immediate_scopes.len() == IMMEDIATE_DELETION_SCOPES.len();
                     job.backup_completed = true;
-                    job.failure = None;
+                    if immediate_complete {
+                        job.failure = None;
+                    }
                     self.audit(
                         now_ms,
                         "deletion",
@@ -713,7 +737,16 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
         Ok(())
     }
 
-    pub fn finish_training(
+    pub fn run_training(&mut self, job_id: &TrainingJobId, at_ms: i64) -> Result<(), OpsError> {
+        self.start_training(job_id, at_ms)?;
+        let gates = self
+            .training_backend
+            .evaluate(job_id)
+            .map_err(OpsError::Backend)?;
+        self.finish_training(job_id, gates, at_ms)
+    }
+
+    fn finish_training(
         &mut self,
         job_id: &TrainingJobId,
         gates: GateReport,
@@ -741,6 +774,26 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
         Ok(())
     }
 
+    pub fn record_data_access(
+        &mut self,
+        package_id: &PackageId,
+        actor: &str,
+        at_ms: i64,
+    ) -> Result<(), OpsError> {
+        if actor.trim().is_empty() {
+            return Err(OpsError::EmptyIdentifier("access actor"));
+        }
+        let record = self
+            .packages
+            .get(package_id)
+            .ok_or_else(|| OpsError::UnknownPackage(package_id.clone()))?;
+        if !record.active {
+            return Err(OpsError::UnverifiedTrainingData(package_id.clone()));
+        }
+        self.audit(at_ms, actor, AuditAction::DataAccessed, package_id.as_str());
+        Ok(())
+    }
+
     fn validate_training_packages(&self, packages: &[PackageId]) -> Result<(), OpsError> {
         for package_id in packages {
             let record = self
@@ -764,13 +817,16 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
         source_job: TrainingJobId,
         at_ms: i64,
     ) -> Result<(), OpsError> {
-        let gates = match self.training.get(&source_job) {
-            Some(TrainingJob {
-                state: TrainingState::Evaluated { gates },
-                ..
-            }) if gates.all_passed() => gates.clone(),
+        let job = self
+            .training
+            .get(&source_job)
+            .ok_or_else(|| OpsError::UnknownTrainingJob(source_job.clone()))?;
+        let packages = job.packages.clone();
+        let gates = match &job.state {
+            TrainingState::Evaluated { gates } if gates.all_passed() => gates.clone(),
             _ => return Err(OpsError::TrainingGateFailed),
         };
+        self.validate_training_packages(&packages)?;
         if artifact_sha256.len() != 64
             || !artifact_sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
         {
@@ -856,14 +912,16 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
         if release.status != ReleaseStatus::Signed {
             return Err(OpsError::UnsignedModel);
         }
-        self.distributor
-            .set_canary(model_version, percent)
-            .map_err(OpsError::Backend)?;
+        let original_release = release.clone();
         release.status = ReleaseStatus::Canary;
         release.canary_percent = Some(percent);
         self.registry_store
             .store_release(&release)
             .map_err(OpsError::Backend)?;
+        if let Err(error) = self.distributor.set_canary(model_version, percent) {
+            let _ = self.registry_store.store_release(&original_release);
+            return Err(OpsError::Backend(error));
+        }
         self.releases.insert(model_version.clone(), release);
         self.canary = Some(model_version.clone());
         self.audit(
@@ -883,21 +941,25 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
         if self.canary.as_ref() != Some(model_version) {
             return Err(OpsError::NotCanaryModel(model_version.clone()));
         }
-        self.distributor
-            .promote(model_version)
-            .map_err(OpsError::Backend)?;
-        self.previous_stable = self.active.replace(model_version.clone());
-        let active = self.active.as_ref().expect("active model just set").clone();
+        let previous_active = self.active.clone();
+        let active = model_version.clone();
         let mut release = self
             .releases
             .get(&active)
             .cloned()
             .expect("canary release exists");
+        let original_release = release.clone();
         release.status = ReleaseStatus::Active;
         release.canary_percent = None;
         self.registry_store
             .store_release(&release)
             .map_err(OpsError::Backend)?;
+        if let Err(error) = self.distributor.promote(model_version) {
+            let _ = self.registry_store.store_release(&original_release);
+            return Err(OpsError::Backend(error));
+        }
+        self.previous_stable = previous_active;
+        self.active = Some(active.clone());
         self.releases.insert(active.clone(), release);
         self.canary = None;
         self.audit(

@@ -7,6 +7,7 @@ edition.workspace = true
 serde.workspace = true
 supernova-evidence = { path = "../evidence" }
 supernova-model = { path = "../model" }
+supernova-model-router = { path = "../model-router" }
 supernova-structure = { path = "../structure" }
 supernova-versioning = { path = "../versioning" }
 thiserror.workspace = true
