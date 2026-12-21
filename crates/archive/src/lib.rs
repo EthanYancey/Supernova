@@ -7,7 +7,7 @@ use supernova_corrections::{
 use supernova_evidence::{EvidenceId, EvidenceSnapshot};
 use supernova_structure::{ObservedStructure, StructureError};
 use supernova_versioning::{
-    BaseTreeVersion, GenerationMetadata, UserFeedback, VersionId, VersionTree,
+    BaseTreeVersion, GenerationMetadata, UserFeedback, VersionId, VersionStatus, VersionTree,
 };
 use thiserror::Error;
 
@@ -225,6 +225,66 @@ impl EvidenceArchive {
         )?)
     }
 
+    pub fn switch_version(
+        &mut self,
+        evidence_id: &EvidenceId,
+        version_id: &VersionId,
+    ) -> Result<&BaseTreeVersion, ArchiveError> {
+        let record = self
+            .records
+            .get_mut(evidence_id)
+            .ok_or_else(|| ArchiveError::UnknownEvidence(evidence_id.clone()))?;
+        Ok(record.versions.switch(version_id)?)
+    }
+
+    pub fn set_version_status(
+        &mut self,
+        evidence_id: &EvidenceId,
+        version_id: &VersionId,
+        status: VersionStatus,
+    ) -> Result<(), ArchiveError> {
+        let record = self
+            .records
+            .get_mut(evidence_id)
+            .ok_or_else(|| ArchiveError::UnknownEvidence(evidence_id.clone()))?;
+        record.versions.set_status(version_id, status)?;
+        Ok(())
+    }
+
+    pub fn dismiss_conflict(
+        &mut self,
+        evidence_id: &EvidenceId,
+        version_id: &VersionId,
+        operation_id: &str,
+    ) -> Result<(), ArchiveError> {
+        if operation_id.trim().is_empty() {
+            return Err(ArchiveError::EmptyConflictOperationId);
+        }
+        let record = self
+            .records
+            .get_mut(evidence_id)
+            .ok_or_else(|| ArchiveError::UnknownEvidence(evidence_id.clone()))?;
+        let conflicts = record
+            .pending_conflicts
+            .get_mut(version_id)
+            .ok_or_else(|| ArchiveError::UnknownPendingConflict {
+                version_id: version_id.clone(),
+                operation_id: operation_id.to_owned(),
+            })?;
+        let index = conflicts
+            .iter()
+            .position(|conflict| conflict.operation_id == operation_id)
+            .ok_or_else(|| ArchiveError::UnknownPendingConflict {
+                version_id: version_id.clone(),
+                operation_id: operation_id.to_owned(),
+            })?;
+        conflicts.remove(index);
+        if conflicts.is_empty() {
+            record.pending_conflicts.remove(version_id);
+        }
+        Ok(())
+    }
+
     pub fn add_correction_layer(
         &mut self,
         evidence_id: &EvidenceId,
@@ -356,6 +416,11 @@ pub enum ArchiveError {
     DuplicatePatchId(PatchId),
     #[error("pending conflict has an empty operation id")]
     EmptyConflictOperationId,
+    #[error("pending conflict {operation_id} does not exist for version {version_id}")]
+    UnknownPendingConflict {
+        version_id: VersionId,
+        operation_id: String,
+    },
     #[error(transparent)]
     Correction(#[from] CorrectionError),
     #[error(transparent)]

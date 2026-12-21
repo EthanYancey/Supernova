@@ -1723,6 +1723,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "supernova-desktop-workbench"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "supernova-archive",
+ "supernova-corrections",
+ "supernova-evidence",
+ "supernova-feedback",
+ "supernova-model",
+ "supernova-structure",
+ "supernova-versioning",
+ "thiserror",
+]
+
+[[package]]
 name = "supernova-evidence"
 version = "0.1.0"
 dependencies = [
@@ -1752,6 +1768,17 @@ dependencies = [
  "supernova-task-contract",
  "supernova-versioning",
  "tempfile",
+ "thiserror",
+]
+
+[[package]]
+name = "supernova-feedback"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "supernova-evidence",
+ "supernova-versioning",
  "thiserror",
 ]
 

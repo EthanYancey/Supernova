@@ -1,0 +1,18 @@
+[package]
+name = "supernova-desktop-workbench"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+supernova-archive = { path = "../../crates/archive" }
+supernova-corrections = { path = "../../crates/corrections" }
+supernova-evidence = { path = "../../crates/evidence" }
+supernova-feedback = { path = "../../crates/feedback" }
+supernova-structure = { path = "../../crates/structure" }
+supernova-versioning = { path = "../../crates/versioning" }
+thiserror.workspace = true
+
+[dev-dependencies]
+supernova-model = { path = "../../crates/model" }

@@ -1,0 +1,11 @@
+[package]
+name = "supernova-feedback"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+supernova-evidence = { path = "../evidence" }
+supernova-versioning = { path = "../versioning" }
+thiserror.workspace = true

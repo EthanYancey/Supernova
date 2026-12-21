@@ -1,11 +1,13 @@
 [workspace]
 resolver = "3"
 members = [
+  "apps/desktop",
   "crates/archive",
   "crates/capture",
   "crates/context-bridge",
   "crates/evidence",
   "crates/export-bundle",
+  "crates/feedback",
   "crates/model",
   "crates/observation",
   "crates/path-safety",
