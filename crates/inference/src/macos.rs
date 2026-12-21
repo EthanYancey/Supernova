@@ -8,8 +8,8 @@ use objc2_core_foundation::{
 use objc2_core_graphics::{CGWindowListCopyWindowInfo, CGWindowListOption};
 
 use crate::{
-    AccessibilityNode, AccessibilitySnapshot, AccessibilitySnapshotSource, InferenceError,
-    MAX_ACCESSIBILITY_NODES, PixelRect,
+    AccessibilityNode, AccessibilitySnapshotSource, AccessibilityTarget,
+    CapturedAccessibilitySnapshot, InferenceError, MAX_ACCESSIBILITY_NODES, PixelRect,
 };
 
 const MAX_DEPTH: usize = 12;
@@ -45,17 +45,15 @@ struct WindowBounds {
 pub struct MacOsAccessibilitySource;
 
 impl AccessibilitySnapshotSource for MacOsAccessibilitySource {
-    fn capture_for_frame(
+    fn capture(
         &self,
-        evidence: &supernova_evidence::EvidenceSnapshot,
-        frame: &supernova_evidence::EvidenceFrame,
+        target: &AccessibilityTarget,
         captured_at_ms: i64,
-    ) -> Result<AccessibilitySnapshot, InferenceError> {
-        let window_id = frame
-            .source_window
-            .as_ref()
-            .and_then(|window| window.window_id.parse::<u32>().ok())
-            .ok_or(InferenceError::MissingNativeWindowId)?;
+    ) -> Result<CapturedAccessibilitySnapshot, InferenceError> {
+        let window_id = target
+            .window_id
+            .parse::<u32>()
+            .map_err(|_| InferenceError::MissingNativeWindowId)?;
         let metadata = window_metadata(window_id)?;
         let application = unsafe { AXUIElementCreateApplication(metadata.pid) };
         if application.is_null() {
@@ -71,15 +69,18 @@ impl AccessibilitySnapshotSource for MacOsAccessibilitySource {
         if !frame_matches_window(position, size, metadata.bounds) {
             return Err(InferenceError::AccessibilityWindowChanged);
         }
+        if window_scale(metadata.bounds, target.width, target.height).is_none() {
+            return Err(InferenceError::AccessibilityWindowChanged);
+        }
 
         let stable_root = format!("window:{window_id}");
-        let mut collector = NodeCollector::new(&stable_root, metadata.bounds);
+        let mut collector =
+            NodeCollector::new(&stable_root, metadata.bounds, target.width, target.height);
         collector.collect(focused_window.0, "0".into(), 0, None)?;
         let nodes = collector.nodes;
 
-        Ok(AccessibilitySnapshot {
-            evidence_id: evidence.evidence_id().clone(),
-            frame_id: frame.frame_id.clone(),
+        Ok(CapturedAccessibilitySnapshot {
+            target: target.clone(),
             captured_at_ms,
             provider_version: "macos-ax/v1".into(),
             nodes,
@@ -91,19 +92,28 @@ impl AccessibilitySnapshotSource for MacOsAccessibilitySource {
 struct NodeCollector<'a> {
     window_id: &'a str,
     window: WindowBounds,
+    target_width: u32,
+    target_height: u32,
     visited: HashSet<usize>,
+    used_ids: HashSet<String>,
     nodes: Vec<AccessibilityNode>,
-    order: i64,
 }
 
 impl<'a> NodeCollector<'a> {
-    fn new(window_id: &'a str, window: WindowBounds) -> Self {
+    fn new(
+        window_id: &'a str,
+        window: WindowBounds,
+        target_width: u32,
+        target_height: u32,
+    ) -> Self {
         Self {
             window_id,
             window,
+            target_width,
+            target_height,
             visited: HashSet::new(),
+            used_ids: HashSet::new(),
             nodes: Vec::new(),
-            order: 0,
         }
     }
 
@@ -114,8 +124,13 @@ impl<'a> NodeCollector<'a> {
         depth: usize,
         parent_id: Option<&str>,
     ) -> Result<(), InferenceError> {
-        if depth > MAX_DEPTH || self.nodes.len() >= MAX_ACCESSIBILITY_NODES {
-            return Ok(());
+        if depth > MAX_DEPTH {
+            return Err(InferenceError::AccessibilityDepthExceeded { limit: MAX_DEPTH });
+        }
+        if self.nodes.len() >= MAX_ACCESSIBILITY_NODES {
+            return Err(InferenceError::NodeBudgetExceeded {
+                limit: MAX_ACCESSIBILITY_NODES,
+            });
         }
         if !self.visited.insert(element as usize) {
             return Ok(());
@@ -123,7 +138,13 @@ impl<'a> NodeCollector<'a> {
         let Some((position, size)) = element_frame(element)? else {
             return Ok(());
         };
-        let Some(bbox) = window_relative_bbox(position, size, self.window) else {
+        let Some(bbox) = window_relative_bbox(
+            position,
+            size,
+            self.window,
+            self.target_width,
+            self.target_height,
+        ) else {
             return Ok(());
         };
         let role = attribute_string(element, "AXRole")?.unwrap_or_else(|| "unknown".into());
@@ -133,12 +154,22 @@ impl<'a> NodeCollector<'a> {
         )?;
         let state = accessibility_state(element)?;
         let hidden = attribute_bool(element, "AXHidden")?.unwrap_or(false);
+        let identifier =
+            attribute_string(element, "AXIdentifier")?.filter(|value| !value.trim().is_empty());
 
-        let stable_id = if depth == 0 {
+        let base_id = if depth == 0 {
             self.window_id.into()
+        } else if let Some(identifier) = identifier {
+            format!("{}:id:{identifier}", self.window_id)
         } else {
             format!("{}:{path}", self.window_id)
         };
+        let mut stable_id = base_id.clone();
+        let mut suffix = 1;
+        while !self.used_ids.insert(stable_id.clone()) {
+            stable_id = format!("{base_id}:{suffix}");
+            suffix += 1;
+        }
         self.nodes.push(AccessibilityNode {
             stable_id: stable_id.clone(),
             parent_id: parent_id.map(str::to_owned),
@@ -146,11 +177,9 @@ impl<'a> NodeCollector<'a> {
             label,
             state,
             pixel_bbox: bbox,
-            z_index: self.order,
+            z_index: 0,
             visible: !hidden,
         });
-        self.order += 1;
-
         let Some(children) = copy_attribute(element, "AXChildren")? else {
             return Ok(());
         };
@@ -268,11 +297,14 @@ fn window_relative_bbox(
     position: CGPoint,
     size: CGSize,
     window: WindowBounds,
+    target_width: u32,
+    target_height: u32,
 ) -> Option<PixelRect> {
-    let x = (position.x - window.x).max(0.0);
-    let y = (position.y - window.y).max(0.0);
-    let right = (position.x + size.width - window.x).min(window.width);
-    let bottom = (position.y + size.height - window.y).min(window.height);
+    let (scale_x, scale_y) = window_scale(window, target_width, target_height)?;
+    let x = (position.x - window.x).max(0.0) * scale_x;
+    let y = (position.y - window.y).max(0.0) * scale_y;
+    let right = (position.x + size.width - window.x).min(window.width) * scale_x;
+    let bottom = (position.y + size.height - window.y).min(window.height) * scale_y;
     if right <= x || bottom <= y {
         None
     } else {
@@ -283,6 +315,17 @@ fn window_relative_bbox(
             height: bottom - y,
         })
     }
+}
+
+fn window_scale(window: WindowBounds, target_width: u32, target_height: u32) -> Option<(f64, f64)> {
+    if target_width == 0 || target_height == 0 || window.width <= 0.0 || window.height <= 0.0 {
+        return None;
+    }
+    let scale_x = target_width as f64 / window.width;
+    let scale_y = target_height as f64 / window.height;
+    let relative_delta = (scale_x - scale_y).abs() / scale_x.max(scale_y);
+    (scale_x.is_finite() && scale_y.is_finite() && relative_delta <= 0.02)
+        .then_some((scale_x, scale_y))
 }
 
 fn frame_matches_window(position: CGPoint, size: CGSize, window: WindowBounds) -> bool {
@@ -481,6 +524,8 @@ mod tests {
                 width: 500.0,
                 height: 400.0,
             },
+            500,
+            400,
         )
         .unwrap();
         assert_eq!(
@@ -521,9 +566,40 @@ mod tests {
                     y: 10.0,
                     width: 50.0,
                     height: 50.0
-                }
+                },
+                50,
+                50
             )
             .is_none()
+        );
+    }
+
+    #[test]
+    fn converts_retina_point_bounds_to_frame_pixel_bounds() {
+        let bbox = window_relative_bbox(
+            CGPoint { x: 110.0, y: 60.0 },
+            CGSize {
+                width: 100.0,
+                height: 50.0,
+            },
+            WindowBounds {
+                x: 100.0,
+                y: 50.0,
+                width: 500.0,
+                height: 400.0,
+            },
+            1000,
+            800,
+        )
+        .unwrap();
+        assert_eq!(
+            bbox,
+            PixelRect {
+                x: 20.0,
+                y: 20.0,
+                width: 200.0,
+                height: 100.0
+            }
         );
     }
 }

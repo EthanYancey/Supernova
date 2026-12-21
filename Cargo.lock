@@ -1825,6 +1825,7 @@ name = "supernova-structure"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde_json",
  "supernova-evidence",
  "supernova-model",
  "thiserror",

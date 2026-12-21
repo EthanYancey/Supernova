@@ -1,8 +1,9 @@
 use supernova_capture::{CaptureController, CaptureError, FrozenCapture};
 use supernova_evidence::EvidenceSnapshot;
 use supernova_inference::{
-    AccessibilitySnapshot, AccessibilitySnapshotSource, InferenceError, ObservedFrame,
-    ObservedStructureEngine, StructureArtifacts,
+    AccessibilitySnapshot, AccessibilitySnapshotSource, AccessibilityTarget,
+    CapturedAccessibilitySnapshot, InferenceError, ObservedFrame, ObservedStructureEngine,
+    StructureArtifacts,
 };
 use thiserror::Error;
 
@@ -12,35 +13,45 @@ pub struct ObservedFreeze {
     pub artifacts: StructureArtifacts,
 }
 
-/// Freezes the current frame, captures its accessibility snapshot immediately,
-/// and builds the deterministic base structure with bound crop/mask assets.
+/// Captures accessibility for the current target before freezing, then binds it
+/// to the frozen primary frame and builds deterministic structure assets.
 pub fn freeze_and_build<S: AccessibilitySnapshotSource>(
     controller: &mut CaptureController,
     source: &S,
     engine: &ObservedStructureEngine,
     frozen_at_ms: u64,
 ) -> Result<ObservedFreeze, ObservationError> {
+    let frozen_at_i64 =
+        i64::try_from(frozen_at_ms).map_err(|_| ObservationError::InvalidTimestamp)?;
+    let target = controller
+        .current_frame_target()
+        .ok_or(ObservationError::CaptureTargetMissing)?;
+    let target = AccessibilityTarget {
+        window_id: target
+            .window_id
+            .ok_or(ObservationError::CaptureTargetMissing)?,
+        width: target.width,
+        height: target.height,
+    };
+    let captured_accessibility = source.capture(&target, frozen_at_i64)?;
     let capture = controller.freeze(frozen_at_ms)?;
-    build_frozen_observation(capture, source, engine, frozen_at_ms)
+    build_frozen_observation(capture, captured_accessibility, engine)
 }
 
 /// Completes the pipeline for an already frozen capture. All outputs are
 /// rejected unless they remain bound to the same evidence and primary frame.
-pub fn build_frozen_observation<S: AccessibilitySnapshotSource>(
+pub fn build_frozen_observation(
     capture: FrozenCapture,
-    source: &S,
+    captured_accessibility: CapturedAccessibilitySnapshot,
     engine: &ObservedStructureEngine,
-    frozen_at_ms: u64,
 ) -> Result<ObservedFreeze, ObservationError> {
-    let frozen_at_ms =
-        i64::try_from(frozen_at_ms).map_err(|_| ObservationError::InvalidTimestamp)?;
     let evidence = &capture.evidence;
     let primary = evidence
         .frames()
         .iter()
         .find(|frame| &frame.frame_id == evidence.primary_frame_id())
         .ok_or(ObservationError::PrimaryFrameMissing)?;
-    let accessibility = source.capture_for_frame(evidence, primary, frozen_at_ms)?;
+    let accessibility = captured_accessibility.bind(evidence, primary.frame_id.clone())?;
     let captured = capture
         .frames
         .iter()
@@ -103,6 +114,8 @@ pub enum ObservationError {
     BindingMismatch,
     #[error("freeze timestamp does not fit in i64")]
     InvalidTimestamp,
+    #[error("capture has no frozen-window target")]
+    CaptureTargetMissing,
 }
 
 #[cfg(test)]
@@ -110,20 +123,20 @@ mod tests {
     use super::*;
     use supernova_capture::CapturedFrame;
     use supernova_evidence::{EvidenceFrame, FrameId};
-    use supernova_inference::{AccessibilityNode, PixelRect};
+    use supernova_inference::{
+        AccessibilityNode, AccessibilityTarget, CapturedAccessibilitySnapshot, PixelRect,
+    };
 
     struct FixtureSource;
 
     impl AccessibilitySnapshotSource for FixtureSource {
-        fn capture_for_frame(
+        fn capture(
             &self,
-            evidence: &EvidenceSnapshot,
-            frame: &EvidenceFrame,
+            target: &AccessibilityTarget,
             captured_at_ms: i64,
-        ) -> Result<AccessibilitySnapshot, InferenceError> {
-            Ok(AccessibilitySnapshot {
-                evidence_id: evidence.evidence_id().clone(),
-                frame_id: frame.frame_id.clone(),
+        ) -> Result<CapturedAccessibilitySnapshot, InferenceError> {
+            Ok(CapturedAccessibilitySnapshot {
+                target: target.clone(),
                 captured_at_ms,
                 provider_version: "fixture/v1".into(),
                 nodes: vec![AccessibilityNode {
@@ -176,9 +189,17 @@ mod tests {
             evidence,
             frames: vec![frame],
         };
-        let observed =
-            build_frozen_observation(capture, &FixtureSource, &ObservedStructureEngine, 20)
-                .unwrap();
+        let raw = FixtureSource
+            .capture(
+                &AccessibilityTarget {
+                    window_id: "window-1".into(),
+                    width: 4,
+                    height: 3,
+                },
+                20,
+            )
+            .unwrap();
+        let observed = build_frozen_observation(capture, raw, &ObservedStructureEngine).unwrap();
         let node = observed.artifacts.structure.nodes.get("ax:save").unwrap();
         assert!(observed.artifacts.assets.contains_key(&node.mask_ref));
         assert!(observed.artifacts.assets.contains_key(&node.crop_ref));

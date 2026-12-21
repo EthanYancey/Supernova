@@ -160,6 +160,7 @@ pub struct TemporalSummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "ObservedStructureWire", into = "ObservedStructureWire")]
 pub struct ObservedStructure {
     pub schema_version: String,
     pub evidence_id: EvidenceId,
@@ -170,6 +171,53 @@ pub struct ObservedStructure {
     pub analyzed_frame_ids: Vec<FrameId>,
     #[serde(default)]
     pub temporal: TemporalSummary,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ObservedStructureWire {
+    schema_version: String,
+    evidence_id: EvidenceId,
+    primary_frame_id: FrameId,
+    engine_version: String,
+    nodes: BTreeMap<String, ObservedNode>,
+    unknowns: BTreeMap<String, UnknownRegion>,
+    analyzed_frame_ids: Vec<FrameId>,
+    #[serde(default)]
+    temporal: TemporalSummary,
+}
+
+impl TryFrom<ObservedStructureWire> for ObservedStructure {
+    type Error = StructureError;
+
+    fn try_from(wire: ObservedStructureWire) -> Result<Self, Self::Error> {
+        let structure = Self {
+            schema_version: wire.schema_version,
+            evidence_id: wire.evidence_id,
+            primary_frame_id: wire.primary_frame_id,
+            engine_version: wire.engine_version,
+            nodes: wire.nodes,
+            unknowns: wire.unknowns,
+            analyzed_frame_ids: wire.analyzed_frame_ids,
+            temporal: wire.temporal,
+        };
+        structure.validate_base_tree()?;
+        Ok(structure)
+    }
+}
+
+impl From<ObservedStructure> for ObservedStructureWire {
+    fn from(structure: ObservedStructure) -> Self {
+        Self {
+            schema_version: structure.schema_version,
+            evidence_id: structure.evidence_id,
+            primary_frame_id: structure.primary_frame_id,
+            engine_version: structure.engine_version,
+            nodes: structure.nodes,
+            unknowns: structure.unknowns,
+            analyzed_frame_ids: structure.analyzed_frame_ids,
+            temporal: structure.temporal,
+        }
+    }
 }
 
 impl ObservedStructure {
@@ -308,6 +356,11 @@ impl ObservedStructure {
         self.validate_coverage()
     }
 
+    /// Projects to the legacy version-tree payload.
+    ///
+    /// This projection is intentionally lossy: geometry, masks, confidence,
+    /// frame binding, visibility ratio, and occlusion evidence remain in the
+    /// authoritative `ObservedStructure`.
     pub fn into_structure_tree(self) -> Result<StructureTree, StructureError> {
         self.validate_base_tree()?;
         let mut targets = BTreeMap::new();
@@ -498,7 +551,7 @@ mod tests {
     }
 
     #[test]
-    fn validates_hierarchy_occlusion_and_lossless_legacy_projection() {
+    fn validates_hierarchy_occlusion_and_lossy_legacy_projection() {
         let (evidence_id, frame_id) = ids();
         let mut structure = ObservedStructure::new(evidence_id, frame_id.clone(), "engine-1");
         structure
@@ -549,5 +602,21 @@ mod tests {
             generated.validate_base_tree(),
             Err(StructureError::UnsupportedBaseProvenance { .. })
         ));
+    }
+
+    #[test]
+    fn deserialization_rejects_unvalidated_structure_mutation() {
+        let (evidence_id, frame_id) = ids();
+        let mut structure = ObservedStructure::new(evidence_id, frame_id.clone(), "engine");
+        structure
+            .insert_node(node(
+                frame_id,
+                "button",
+                NormalizedRect::new(0.0, 0.0, 0.5, 0.5).unwrap(),
+            ))
+            .unwrap();
+        let mut wire = serde_json::to_value(structure).unwrap();
+        wire["engine_version"] = serde_json::json!("");
+        assert!(serde_json::from_value::<ObservedStructure>(wire).is_err());
     }
 }

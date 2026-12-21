@@ -23,6 +23,65 @@ pub struct AccessibilitySnapshot {
     pub inaccessible_regions: Vec<InaccessibleRegion>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessibilityTarget {
+    pub window_id: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CapturedAccessibilitySnapshot {
+    pub target: AccessibilityTarget,
+    pub captured_at_ms: i64,
+    pub provider_version: String,
+    pub nodes: Vec<AccessibilityNode>,
+    pub inaccessible_regions: Vec<InaccessibleRegion>,
+}
+
+impl CapturedAccessibilitySnapshot {
+    pub fn bind(
+        self,
+        evidence: &EvidenceSnapshot,
+        frame_id: FrameId,
+    ) -> Result<AccessibilitySnapshot, InferenceError> {
+        if frame_id != *evidence.primary_frame_id() {
+            return Err(InferenceError::PrimaryFrameMismatch);
+        }
+        let frame = evidence
+            .frames()
+            .iter()
+            .find(|frame| frame.frame_id == frame_id)
+            .ok_or_else(|| InferenceError::UnknownFrame(frame_id.clone()))?;
+        if frame.width != self.target.width || frame.height != self.target.height {
+            return Err(InferenceError::AccessibilityWindowChanged);
+        }
+        let window_matches = frame
+            .source_window
+            .as_ref()
+            .is_none_or(|window| window.window_id == self.target.window_id);
+        if !window_matches {
+            return Err(InferenceError::AccessibilityWindowChanged);
+        }
+        if self.captured_at_ms < frame.captured_at_ms
+            || self.captured_at_ms > evidence.created_at_ms()
+        {
+            return Err(InferenceError::SnapshotOutsideFrozenWindow);
+        }
+        if self.provider_version.trim().is_empty() {
+            return Err(InferenceError::MissingProviderVersion);
+        }
+        Ok(AccessibilitySnapshot {
+            evidence_id: evidence.evidence_id().clone(),
+            frame_id,
+            captured_at_ms: self.captured_at_ms,
+            provider_version: self.provider_version,
+            nodes: self.nodes,
+            inaccessible_regions: self.inaccessible_regions,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AccessibilityNode {
     pub stable_id: String,
@@ -50,15 +109,14 @@ pub struct InaccessibleRegion {
     pub reason: UnknownReason,
 }
 
-/// Platform adapter contract. Implementations must return a snapshot already
-/// bound to this frozen evidence frame; the engine never reads the live UI.
+/// Platform adapter contract. Capture must happen before freeze and returns an
+/// unbound snapshot. The observation coordinator binds it to frozen evidence.
 pub trait AccessibilitySnapshotSource {
-    fn capture_for_frame(
+    fn capture(
         &self,
-        evidence: &EvidenceSnapshot,
-        frame: &supernova_evidence::EvidenceFrame,
+        target: &AccessibilityTarget,
         captured_at_ms: i64,
-    ) -> Result<AccessibilitySnapshot, InferenceError>;
+    ) -> Result<CapturedAccessibilitySnapshot, InferenceError>;
 }
 
 #[cfg(target_os = "macos")]
@@ -151,12 +209,13 @@ impl ObservedStructureEngine {
         structure.analyzed_frame_ids = vec![snapshot.frame_id.clone()];
 
         let mut candidates = Vec::new();
-        let mut skipped_ids = BTreeSet::new();
         for raw in &snapshot.nodes {
             match normalize_node(raw, frame.width as f64, frame.height as f64) {
                 Some(bbox) => candidates.push((raw, bbox)),
                 None => {
-                    skipped_ids.insert(raw.stable_id.clone());
+                    return Err(InferenceError::InvalidAccessibilityNode(
+                        raw.stable_id.clone(),
+                    ));
                 }
             }
         }
@@ -176,7 +235,7 @@ impl ObservedStructureEngine {
 
         for (index, (raw, bbox)) in candidates.iter().enumerate() {
             let mut occluded_by = Vec::new();
-            let mut occluded_area = 0.0;
+            let mut overlaps = Vec::new();
             for (higher, other_bbox) in candidates.iter().skip(index + 1) {
                 if higher.z_index <= raw.z_index
                     || !bbox.intersects(*other_bbox)
@@ -186,9 +245,10 @@ impl ObservedStructureEngine {
                 }
                 if let Some(overlap) = bbox.intersection(*other_bbox) {
                     occluded_by.push(higher.stable_id.clone());
-                    occluded_area += overlap.area();
+                    overlaps.push(overlap);
                 }
             }
+            let occluded_area = rect_union_area(&overlaps);
             let occlusion_ratio = (occluded_area / bbox.area()).clamp(0.0, 1.0);
             let visible_ratio = if raw.visible {
                 1.0 - occlusion_ratio
@@ -239,19 +299,13 @@ impl ObservedStructureEngine {
                 .map_err(InferenceError::Structure)?;
         }
 
-        for raw in &snapshot.nodes {
-            if !skipped_ids.contains(&raw.stable_id) {
-                add_inaccessible_if_outside(
-                    raw,
-                    frame.width as f64,
-                    frame.height as f64,
-                    &mut structure,
-                )?;
-            }
-        }
         let mut fallback_bboxes = Vec::new();
         if let Some(pixels) = pixels {
-            let mut blocked: Vec<_> = candidates.iter().map(|(_, bbox)| *bbox).collect();
+            let mut blocked: Vec<_> = candidates
+                .iter()
+                .filter(|(raw, _)| !is_container_role(&raw.role))
+                .map(|(_, bbox)| *bbox)
+                .collect();
             for region in &snapshot.inaccessible_regions {
                 if let Ok(bbox) = NormalizedRect::new(
                     region.pixel_bbox.x,
@@ -449,6 +503,14 @@ fn validate_snapshot_binding(
     if snapshot.captured_at_ms > evidence.created_at_ms() {
         return Err(InferenceError::SnapshotAfterFreeze);
     }
+    let frame = evidence
+        .frames()
+        .iter()
+        .find(|frame| frame.frame_id == snapshot.frame_id)
+        .ok_or_else(|| InferenceError::UnknownFrame(snapshot.frame_id.clone()))?;
+    if snapshot.captured_at_ms < frame.captured_at_ms {
+        return Err(InferenceError::SnapshotOutsideFrozenWindow);
+    }
     if snapshot.provider_version.trim().is_empty() {
         return Err(InferenceError::MissingProviderVersion);
     }
@@ -471,36 +533,6 @@ fn normalize_node(raw: &AccessibilityNode, width: f64, height: f64) -> Option<No
     let x_max = ((raw.pixel_bbox.x + raw.pixel_bbox.width) / width).clamp(0.0, 1.0);
     let y_max = ((raw.pixel_bbox.y + raw.pixel_bbox.height) / height).clamp(0.0, 1.0);
     NormalizedRect::new(x_min, y_min, x_max, y_max).ok()
-}
-
-fn add_inaccessible_if_outside(
-    raw: &AccessibilityNode,
-    width: f64,
-    height: f64,
-    structure: &mut ObservedStructure,
-) -> Result<(), InferenceError> {
-    let rect = PixelRect {
-        x: raw.pixel_bbox.x / width,
-        y: raw.pixel_bbox.y / height,
-        width: raw.pixel_bbox.width / width,
-        height: raw.pixel_bbox.height / height,
-    };
-    if let Ok(bbox) = NormalizedRect::new(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height)
-    {
-        let id = format!("unknown:invalid-node:{}", structure.unknowns.len());
-        structure
-            .insert_unknown(UnknownRegion {
-                unknown_id: id.clone(),
-                frame_id: structure.primary_frame_id.clone(),
-                bbox,
-                mask_ref: format!("mask://rect/{id}"),
-                reason: UnknownReason::Inaccessible,
-                related_target_ids: Vec::new(),
-                provenance: Provenance::Unknown,
-            })
-            .map_err(InferenceError::Structure)?;
-    }
-    Ok(())
 }
 
 fn add_unknown_residue(
@@ -609,6 +641,13 @@ fn non_empty(value: &str, fallback: &str) -> String {
     }
 }
 
+fn is_container_role(role: &str) -> bool {
+    matches!(
+        role.trim().to_ascii_lowercase().as_str(),
+        "window" | "pane" | "group" | "document" | "application" | "scroll_area"
+    )
+}
+
 struct TemporalVisibility {
     bbox: NormalizedRect,
     state: Option<String>,
@@ -642,7 +681,7 @@ fn visibility_for_frame(
         .collect();
     let mut result = BTreeMap::new();
     for (index, (raw, bbox)) in candidates.iter().enumerate() {
-        let mut occluded_area = 0.0;
+        let mut overlaps = Vec::new();
         for (higher, other_bbox) in candidates.iter().skip(index + 1) {
             if higher.z_index <= raw.z_index
                 || !bbox.intersects(*other_bbox)
@@ -651,9 +690,10 @@ fn visibility_for_frame(
                 continue;
             }
             if let Some(overlap) = bbox.intersection(*other_bbox) {
-                occluded_area += overlap.area();
+                overlaps.push(overlap);
             }
         }
+        let occluded_area = rect_union_area(&overlaps);
         let visible_ratio = if raw.visible {
             (1.0 - occluded_area / bbox.area()).clamp(0.0, 1.0)
         } else {
@@ -693,6 +733,51 @@ fn bbox_iou(left: NormalizedRect, right: NormalizedRect) -> f64 {
     }
 }
 
+fn rect_union_area(rectangles: &[NormalizedRect]) -> f64 {
+    if rectangles.is_empty() {
+        return 0.0;
+    }
+    let mut x_edges = Vec::with_capacity(rectangles.len() * 2);
+    for rectangle in rectangles {
+        x_edges.push(rectangle.x_min);
+        x_edges.push(rectangle.x_max);
+    }
+    x_edges.sort_by(f64::total_cmp);
+    x_edges.dedup_by(|left, right| (*left - *right).abs() <= f64::EPSILON);
+    let mut area = 0.0;
+    for pair in x_edges.windows(2) {
+        let width = pair[1] - pair[0];
+        if width <= f64::EPSILON {
+            continue;
+        }
+        let midpoint = (pair[0] + pair[1]) / 2.0;
+        let mut intervals: Vec<(f64, f64)> = rectangles
+            .iter()
+            .filter(|rectangle| midpoint >= rectangle.x_min && midpoint <= rectangle.x_max)
+            .map(|rectangle| (rectangle.y_min, rectangle.y_max))
+            .collect();
+        intervals.sort_by(|left, right| left.0.total_cmp(&right.0));
+        if intervals.is_empty() {
+            continue;
+        }
+        let mut start = intervals[0].0;
+        let mut end = intervals[0].1;
+        let mut covered_height = 0.0;
+        for (next_start, next_end) in intervals.into_iter().skip(1) {
+            if next_start <= end {
+                end = end.max(next_end);
+            } else {
+                covered_height += end - start;
+                start = next_start;
+                end = next_end;
+            }
+        }
+        covered_height += end - start;
+        area += width * covered_height;
+    }
+    area
+}
+
 fn ancestry_related(left: &str, right: &str, parents: &BTreeMap<&str, &str>) -> bool {
     is_ancestor(left, right, parents) || is_ancestor(right, left, parents)
 }
@@ -720,6 +805,8 @@ pub enum InferenceError {
     PrimaryFrameMismatch,
     #[error("accessibility snapshot was captured after evidence freeze")]
     SnapshotAfterFreeze,
+    #[error("accessibility snapshot timestamp is outside the frozen frame and freeze window")]
+    SnapshotOutsideFrozenWindow,
     #[error("accessibility provider version is empty")]
     MissingProviderVersion,
     #[error("unknown frozen frame: {0}")]
@@ -728,6 +815,10 @@ pub enum InferenceError {
     InvalidFrameDimensions,
     #[error("accessibility node budget exceeded: {limit}")]
     NodeBudgetExceeded { limit: usize },
+    #[error("accessibility tree depth exceeded: {limit}")]
+    AccessibilityDepthExceeded { limit: usize },
+    #[error("accessibility node has invalid identity or geometry: {0}")]
+    InvalidAccessibilityNode(String),
     #[error("unknown region could not be normalized")]
     InvalidUnknownRegion,
     #[error("unknown region identity must not be empty")]
@@ -899,6 +990,29 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_occluders_use_union_area_not_double_counting() {
+        let evidence = evidence();
+        let structure = ObservedStructureEngine
+            .build(
+                &evidence,
+                &snapshot(
+                    &evidence,
+                    vec![
+                        node("under", 0.0, 0.0, 100.0, 100.0, 0),
+                        node("over-1", 0.0, 0.0, 60.0, 60.0, 1),
+                        node("over-2", 0.0, 0.0, 60.0, 60.0, 2),
+                        node("over-3", 0.0, 0.0, 60.0, 60.0, 3),
+                    ],
+                ),
+            )
+            .unwrap();
+        let under = structure.nodes.get("ax:under").unwrap();
+        assert_eq!(under.visibility, Visibility::PartiallyOccluded);
+        assert!((under.visible_ratio - 0.64).abs() < 0.0001);
+        structure.validate_base_tree().unwrap();
+    }
+
+    #[test]
     fn invisible_accessibility_node_is_unknown_not_fake_observed_visibility() {
         let evidence = evidence();
         let mut invisible = node("hidden", 0.0, 0.0, 100.0, 100.0, 0);
@@ -916,6 +1030,11 @@ mod tests {
     fn rejects_cross_evidence_and_post_freeze_snapshots() {
         let evidence = evidence();
         let mut wrong = snapshot(&evidence, Vec::new());
+        wrong.captured_at_ms = 9;
+        assert!(matches!(
+            ObservedStructureEngine.build(&evidence, &wrong),
+            Err(InferenceError::SnapshotOutsideFrozenWindow)
+        ));
         wrong.captured_at_ms = 21;
         assert!(matches!(
             ObservedStructureEngine.build(&evidence, &wrong),
@@ -930,7 +1049,19 @@ mod tests {
     }
 
     #[test]
-    fn deterministic_input_gives_identical_output_and_valid_legacy_projection() {
+    fn rejects_invalid_accessibility_nodes_instead_of_silently_dropping_them() {
+        let evidence = evidence();
+        let mut invalid = node("broken", 10.0, 10.0, 0.0, 20.0, 1);
+        invalid.role = "button".into();
+        let result = ObservedStructureEngine.build(&evidence, &snapshot(&evidence, vec![invalid]));
+        assert!(matches!(
+            result,
+            Err(InferenceError::InvalidAccessibilityNode(id)) if id == "broken"
+        ));
+    }
+
+    #[test]
+    fn deterministic_input_gives_identical_output_and_lossy_legacy_projection() {
         let evidence = evidence();
         let input = snapshot(
             &evidence,

@@ -312,6 +312,13 @@ pub struct CaptureStatus {
     newest_frame_ms: Option<u64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptureFrameTarget {
+    pub width: u32,
+    pub height: u32,
+    pub window_id: Option<String>,
+}
+
 impl CaptureStatus {
     pub fn state(&self) -> CaptureState {
         self.state
@@ -430,6 +437,17 @@ impl CaptureSession {
 
     pub fn privacy_policy_version(&self) -> String {
         self.privacy.version()
+    }
+
+    pub fn current_frame_target(&self) -> Option<CaptureFrameTarget> {
+        self.buffer.back().map(|buffered| CaptureFrameTarget {
+            width: buffered.frame.width(),
+            height: buffered.frame.height(),
+            window_id: buffered
+                .frame
+                .window()
+                .map(|window| window.window_id().to_owned()),
+        })
     }
 
     #[cfg(test)]
@@ -702,6 +720,10 @@ impl<B: CaptureBackend> CaptureControllerCore<B> {
         self.session.status()
     }
 
+    fn current_frame_target(&self) -> Option<CaptureFrameTarget> {
+        self.session.current_frame_target()
+    }
+
     fn subscribe(&mut self) -> Receiver<CaptureStatus> {
         let (sender, receiver) = mpsc::channel();
         let _ = sender.send(self.session.status());
@@ -810,6 +832,10 @@ impl CaptureController {
 
     pub fn status(&self) -> CaptureStatus {
         self.core.status()
+    }
+
+    pub fn current_frame_target(&self) -> Option<CaptureFrameTarget> {
+        self.core.current_frame_target()
     }
 
     pub fn subscribe(&mut self) -> Receiver<CaptureStatus> {

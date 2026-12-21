@@ -8,3 +8,6 @@ serde.workspace = true
 supernova-evidence = { path = "../evidence" }
 supernova-model = { path = "../model" }
 thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

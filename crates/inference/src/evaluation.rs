@@ -147,10 +147,10 @@ pub fn evaluate_cases(
         matched_nodes: totals.matched,
         precision: ratio(totals.matched, totals.predicted),
         recall: ratio(totals.matched, totals.expected),
-        role_accuracy: ratio(totals.role, totals.matched),
-        state_accuracy: ratio(totals.state, totals.matched),
-        parent_accuracy: ratio(totals.parent, totals.matched),
-        visibility_accuracy: ratio(totals.visibility, totals.matched),
+        role_accuracy: accuracy(totals.role, totals.matched),
+        state_accuracy: accuracy(totals.state, totals.matched),
+        parent_accuracy: accuracy(totals.parent, totals.matched),
+        visibility_accuracy: accuracy(totals.visibility, totals.matched),
         mean_bbox_iou: totals.mean_iou_sum / matched,
         min_bbox_iou: totals.min_iou.unwrap_or(0.0),
         provenance_violations: totals.provenance_violations,
@@ -165,6 +165,14 @@ fn strip_ax(value: &str) -> &str {
 fn ratio(numerator: usize, denominator: usize) -> f64 {
     if denominator == 0 {
         1.0
+    } else {
+        numerator as f64 / denominator as f64
+    }
+}
+
+fn accuracy(numerator: usize, denominator: usize) -> f64 {
+    if denominator == 0 {
+        0.0
     } else {
         numerator as f64 / denominator as f64
     }
@@ -254,5 +262,18 @@ mod tests {
         assert_eq!(report.mean_bbox_iou, 1.0);
         assert_eq!(report.provenance_violations, 0);
         assert_eq!(report.empty_success_failures, 0);
+    }
+
+    #[test]
+    fn zero_matches_do_not_report_perfect_accuracy() {
+        let mut missing = case();
+        missing.snapshot_nodes.clear();
+        let report = evaluate_cases(&ObservedStructureEngine, &[missing]).unwrap();
+        assert_eq!(report.matched_nodes, 0);
+        assert_eq!(report.recall, 0.0);
+        assert_eq!(report.role_accuracy, 0.0);
+        assert_eq!(report.state_accuracy, 0.0);
+        assert_eq!(report.parent_accuracy, 0.0);
+        assert_eq!(report.visibility_accuracy, 0.0);
     }
 }

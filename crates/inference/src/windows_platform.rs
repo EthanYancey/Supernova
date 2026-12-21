@@ -7,18 +7,19 @@ use windows::Win32::System::Com::{
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomationElement, IUIAutomationTreeWalker, UIA_ButtonControlTypeId,
     UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId, UIA_CustomControlTypeId,
-    UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_HyperlinkControlTypeId,
-    UIA_ImageControlTypeId, UIA_ListControlTypeId, UIA_ListItemControlTypeId,
-    UIA_MenuItemControlTypeId, UIA_PaneControlTypeId, UIA_ProgressBarControlTypeId,
-    UIA_RadioButtonControlTypeId, UIA_ScrollBarControlTypeId, UIA_SliderControlTypeId,
-    UIA_SpinnerControlTypeId, UIA_TabItemControlTypeId, UIA_TextControlTypeId,
-    UIA_ToolTipControlTypeId, UIA_TreeItemControlTypeId, UIA_WindowControlTypeId,
+    UIA_DocumentControlTypeId, UIA_E_ELEMENTNOTAVAILABLE, UIA_EditControlTypeId,
+    UIA_HyperlinkControlTypeId, UIA_ImageControlTypeId, UIA_ListControlTypeId,
+    UIA_ListItemControlTypeId, UIA_MenuItemControlTypeId, UIA_PaneControlTypeId,
+    UIA_ProgressBarControlTypeId, UIA_RadioButtonControlTypeId, UIA_ScrollBarControlTypeId,
+    UIA_SliderControlTypeId, UIA_SpinnerControlTypeId, UIA_TabItemControlTypeId,
+    UIA_TextControlTypeId, UIA_ToolTipControlTypeId, UIA_TreeItemControlTypeId,
+    UIA_WindowControlTypeId,
 };
 use windows::Win32::UI::WindowsAndMessaging::IsWindow;
 
 use crate::{
-    AccessibilityNode, AccessibilitySnapshot, AccessibilitySnapshotSource, InferenceError,
-    MAX_ACCESSIBILITY_NODES, PixelRect,
+    AccessibilityNode, AccessibilitySnapshotSource, AccessibilityTarget,
+    CapturedAccessibilitySnapshot, InferenceError, MAX_ACCESSIBILITY_NODES, PixelRect,
 };
 
 const MAX_DEPTH: usize = 12;
@@ -26,17 +27,15 @@ const MAX_DEPTH: usize = 12;
 pub struct WindowsAccessibilitySource;
 
 impl AccessibilitySnapshotSource for WindowsAccessibilitySource {
-    fn capture_for_frame(
+    fn capture(
         &self,
-        evidence: &supernova_evidence::EvidenceSnapshot,
-        frame: &supernova_evidence::EvidenceFrame,
+        target: &AccessibilityTarget,
         captured_at_ms: i64,
-    ) -> Result<AccessibilitySnapshot, InferenceError> {
-        let window_id = frame
-            .source_window
-            .as_ref()
-            .and_then(|window| window.window_id.parse::<u32>().ok())
-            .ok_or(InferenceError::MissingNativeWindowId)?;
+    ) -> Result<CapturedAccessibilitySnapshot, InferenceError> {
+        let window_id = target
+            .window_id
+            .parse::<u32>()
+            .map_err(|_| InferenceError::MissingNativeWindowId)?;
         let hwnd = HWND(window_id as usize as *mut c_void);
         // SAFETY: HWND is checked before any UIA call.
         if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
@@ -57,20 +56,24 @@ impl AccessibilitySnapshotSource for WindowsAccessibilitySource {
         let root_rect =
             unsafe { root.CurrentBoundingRectangle() }.map_err(|_| accessibility_error())?;
         let window = WindowRect::from(root_rect)?;
+        let Some((scale_x, scale_y)) = window.scale(target.width, target.height) else {
+            return Err(InferenceError::AccessibilityWindowChanged);
+        };
         // SAFETY: automation is a live IUIAutomation instance.
         let walker = unsafe { automation.RawViewWalker() }.map_err(|_| accessibility_error())?;
 
         let mut collector = NodeCollector {
             walker: &walker,
             window,
+            scale_x,
+            scale_y,
+            used_ids: std::collections::HashSet::new(),
             nodes: Vec::new(),
-            order: 0,
         };
         let root_id = format!("window:{window_id}");
         collector.collect(&root, &root_id, "0".into(), 0, None)?;
-        Ok(AccessibilitySnapshot {
-            evidence_id: evidence.evidence_id().clone(),
-            frame_id: frame.frame_id.clone(),
+        Ok(CapturedAccessibilitySnapshot {
+            target: target.clone(),
             captured_at_ms,
             provider_version: "windows-uia/v1".into(),
             nodes: collector.nodes,
@@ -82,8 +85,10 @@ impl AccessibilitySnapshotSource for WindowsAccessibilitySource {
 struct NodeCollector<'a> {
     walker: &'a IUIAutomationTreeWalker,
     window: WindowRect,
+    scale_x: f64,
+    scale_y: f64,
+    used_ids: std::collections::HashSet<String>,
     nodes: Vec<AccessibilityNode>,
-    order: i64,
 }
 
 impl NodeCollector<'_> {
@@ -95,12 +100,17 @@ impl NodeCollector<'_> {
         depth: usize,
         parent_id: Option<&str>,
     ) -> Result<(), InferenceError> {
-        if depth > MAX_DEPTH || self.nodes.len() >= MAX_ACCESSIBILITY_NODES {
-            return Ok(());
+        if depth > MAX_DEPTH {
+            return Err(InferenceError::AccessibilityDepthExceeded { limit: MAX_DEPTH });
+        }
+        if self.nodes.len() >= MAX_ACCESSIBILITY_NODES {
+            return Err(InferenceError::NodeBudgetExceeded {
+                limit: MAX_ACCESSIBILITY_NODES,
+            });
         }
         let rect =
             unsafe { element.CurrentBoundingRectangle() }.map_err(|_| accessibility_error())?;
-        let Some(bbox) = self.window.local_rect(rect) else {
+        let Some(bbox) = self.window.local_rect(rect, self.scale_x, self.scale_y) else {
             return Ok(());
         };
         let control_type =
@@ -120,11 +130,19 @@ impl NodeCollector<'_> {
         let offscreen = unsafe { element.CurrentIsOffscreen() }
             .map_err(|_| accessibility_error())?
             .as_bool();
-        let stable_id = if depth == 0 {
+        let base_id = if depth == 0 {
             window_id.into()
+        } else if !automation_id.trim().is_empty() {
+            format!("{window_id}:id:{automation_id}")
         } else {
             format!("{window_id}:{path}")
         };
+        let mut stable_id = base_id.clone();
+        let mut suffix = 1;
+        while !self.used_ids.insert(stable_id.clone()) {
+            stable_id = format!("{base_id}:{suffix}");
+            suffix += 1;
+        }
         let mut states = Vec::new();
         states.push(if enabled { "enabled" } else { "disabled" });
         if focused {
@@ -142,21 +160,22 @@ impl NodeCollector<'_> {
                 .or_else(|| (!automation_id.trim().is_empty()).then_some(automation_id)),
             state: Some(states.join(",")),
             pixel_bbox: bbox,
-            z_index: self.order,
+            z_index: 0,
             visible: !offscreen,
         });
-        self.order += 1;
 
-        let mut child = unsafe { self.walker.GetFirstChildElement(element) }.ok();
+        let mut child_index = 0;
+        let mut child = optional_walker(unsafe { self.walker.GetFirstChildElement(element) })?;
         while let Some(element) = child {
             self.collect(
                 &element,
                 window_id,
-                format!("{path}.{}", self.order),
+                format!("{path}.{child_index}"),
                 depth + 1,
                 Some(&stable_id),
             )?;
-            child = unsafe { self.walker.GetNextSiblingElement(&element) }.ok();
+            child_index += 1;
+            child = optional_walker(unsafe { self.walker.GetNextSiblingElement(&element) })?;
         }
         Ok(())
     }
@@ -183,11 +202,21 @@ impl WindowRect {
         })
     }
 
-    fn local_rect(self, rect: RECT) -> Option<PixelRect> {
-        let x = (rect.left - self.left).max(0) as f64;
-        let y = (rect.top - self.top).max(0) as f64;
-        let right = (rect.right - self.left).min(self.right - self.left) as f64;
-        let bottom = (rect.bottom - self.top).min(self.bottom - self.top) as f64;
+    fn scale(self, target_width: u32, target_height: u32) -> Option<(f64, f64)> {
+        if target_width == 0 || target_height == 0 {
+            return None;
+        }
+        let scale_x = target_width as f64 / (self.right - self.left) as f64;
+        let scale_y = target_height as f64 / (self.bottom - self.top) as f64;
+        let relative_delta = (scale_x - scale_y).abs() / scale_x.max(scale_y);
+        (relative_delta <= 0.05).then_some((scale_x, scale_y))
+    }
+
+    fn local_rect(self, rect: RECT, scale_x: f64, scale_y: f64) -> Option<PixelRect> {
+        let x = (rect.left - self.left).max(0) as f64 * scale_x;
+        let y = (rect.top - self.top).max(0) as f64 * scale_y;
+        let right = (rect.right - self.left).min(self.right - self.left) as f64 * scale_x;
+        let bottom = (rect.bottom - self.top).min(self.bottom - self.top) as f64 * scale_y;
         if right <= x || bottom <= y {
             None
         } else {
@@ -251,6 +280,18 @@ fn control_type_name(control_type: i32) -> &'static str {
     }
 }
 
+fn optional_walker(
+    result: windows::core::Result<IUIAutomationElement>,
+) -> Result<Option<IUIAutomationElement>, InferenceError> {
+    match result {
+        Ok(element) => Ok(Some(element)),
+        Err(error) if error.code().0 == 0 || error.code().0 as u32 == UIA_E_ELEMENTNOTAVAILABLE => {
+            Ok(None)
+        }
+        Err(_) => Err(accessibility_error()),
+    }
+}
+
 fn accessibility_error() -> InferenceError {
     InferenceError::AccessibilityUnavailable("Windows UI Automation")
 }
@@ -268,12 +309,16 @@ mod tests {
             bottom: 450,
         };
         let local = window
-            .local_rect(RECT {
-                left: 80,
-                top: 70,
-                right: 320,
-                bottom: 250,
-            })
+            .local_rect(
+                RECT {
+                    left: 80,
+                    top: 70,
+                    right: 320,
+                    bottom: 250,
+                },
+                1.0,
+                1.0,
+            )
             .unwrap();
         assert_eq!(
             local,
@@ -284,6 +329,8 @@ mod tests {
                 height: 180.0
             }
         );
+        assert!(window.scale(1000, 800).is_some());
+        assert!(window.scale(1000, 1000).is_none());
     }
 
     #[test]
