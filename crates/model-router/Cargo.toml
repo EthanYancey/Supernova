@@ -1,0 +1,12 @@
+[package]
+name = "supernova-model-router"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+supernova-evidence = { path = "../evidence" }
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

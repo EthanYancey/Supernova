@@ -5,10 +5,12 @@ members = [
   "crates/archive",
   "crates/capture",
   "crates/context-bridge",
+  "crates/candidate-engine",
   "crates/evidence",
   "crates/export-bundle",
   "crates/feedback",
   "crates/model",
+  "crates/model-router",
   "crates/observation",
   "crates/path-safety",
   "crates/privacy",
@@ -18,6 +20,7 @@ members = [
   "crates/versioning",
   "crates/corrections",
   "crates/task-contract",
+  "services/model-ops",
 ]
 
 [workspace.package]

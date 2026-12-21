@@ -1,0 +1,13 @@
+[package]
+name = "supernova-model-ops"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+supernova-evidence = { path = "../../crates/evidence" }
+supernova-model-router = { path = "../../crates/model-router" }
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

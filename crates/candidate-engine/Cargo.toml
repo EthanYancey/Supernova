@@ -1,0 +1,15 @@
+[package]
+name = "supernova-candidate-engine"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+supernova-evidence = { path = "../evidence" }
+supernova-model = { path = "../model" }
+supernova-structure = { path = "../structure" }
+supernova-versioning = { path = "../versioning" }
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
