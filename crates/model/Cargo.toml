@@ -1,0 +1,7 @@
+[package]
+name = "supernova-model"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
