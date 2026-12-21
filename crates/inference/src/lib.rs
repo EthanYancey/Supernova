@@ -65,6 +65,10 @@ pub trait AccessibilitySnapshotSource {
 mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::MacOsAccessibilitySource;
+#[cfg(target_os = "windows")]
+mod windows_platform;
+#[cfg(target_os = "windows")]
+pub use windows_platform::WindowsAccessibilitySource;
 
 pub struct ObservedStructureEngine;
 

@@ -1767,6 +1767,7 @@ dependencies = [
  "supernova-model",
  "supernova-structure",
  "thiserror",
+ "windows",
 ]
 
 [[package]]
