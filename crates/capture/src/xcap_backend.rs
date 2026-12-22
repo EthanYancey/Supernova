@@ -191,6 +191,7 @@ fn platform_privacy_inspection(window_id: u32) -> PrivacyInspection {
     classify_windows_privacy(
         platform_input_desktop_name().as_deref(),
         platform_window_display_affinity(window_id),
+        windows_password_field_focused(),
     )
 }
 
@@ -198,18 +199,21 @@ fn platform_privacy_inspection(window_id: u32) -> PrivacyInspection {
 fn classify_windows_privacy(
     input_desktop_name: Option<&str>,
     display_affinity: Option<u32>,
+    password_field_focused: Option<bool>,
 ) -> PrivacyInspection {
     match input_desktop_name {
-        Some(name) if name.eq_ignore_ascii_case("Default") => match display_affinity {
-            Some(affinity) => PrivacyInspection {
-                verified: true,
-                secure_input_active: false,
-                lock_screen_active: false,
-                system_authorization_active: false,
-                protected_content_active: affinity != 0,
-            },
-            None => unverified_privacy_inspection(),
-        },
+        Some(name) if name.eq_ignore_ascii_case("Default") => {
+            match (display_affinity, password_field_focused) {
+                (Some(affinity), Some(secure_input_active)) => PrivacyInspection {
+                    verified: true,
+                    secure_input_active,
+                    lock_screen_active: false,
+                    system_authorization_active: false,
+                    protected_content_active: affinity != 0,
+                },
+                _ => unverified_privacy_inspection(),
+            }
+        }
         Some(name) if name.eq_ignore_ascii_case("Winlogon") => PrivacyInspection {
             verified: true,
             secure_input_active: false,
@@ -283,6 +287,41 @@ fn platform_window_display_affinity(window_id: u32) -> Option<u32> {
     Some(affinity)
 }
 
+#[cfg(target_os = "windows")]
+fn windows_password_field_focused() -> Option<bool> {
+    use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+        CoUninitialize,
+    };
+    use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation};
+
+    struct ComInitialization;
+    impl Drop for ComInitialization {
+        fn drop(&mut self) {
+            // SAFETY: This guard exists only for a successful CoInitializeEx call.
+            unsafe { CoUninitialize() };
+        }
+    }
+
+    // SAFETY: pvReserved is null and COINIT_MULTITHREADED is a valid mode.
+    let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    if initialized.is_err() && initialized != RPC_E_CHANGED_MODE {
+        return None;
+    }
+    let _com = initialized.ok().map(|_| ComInitialization);
+    // SAFETY: COM is initialized above and CUIAutomation is registered.
+    let automation: IUIAutomation =
+        unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.ok()?;
+    // SAFETY: automation is live; a missing focus target or unavailable property
+    // returns an error and the caller fails closed.
+    let focused = unsafe { automation.GetFocusedElement() }.ok()?;
+    // SAFETY: focused is a live UI Automation element. Only the boolean password
+    // classification is read; no value, selection, or text is accessed.
+    let is_password = unsafe { focused.CurrentIsPassword() }.ok()?;
+    Some(is_password.as_bool())
+}
+
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn platform_privacy_inspection(_window_id: u32) -> PrivacyInspection {
     PrivacyInspection {
@@ -300,30 +339,38 @@ mod tests {
 
     #[test]
     fn windows_default_desktop_requires_affinity_and_marks_nonzero_protected() {
-        let unknown = classify_windows_privacy(Some("Default"), None);
+        let unknown = classify_windows_privacy(Some("Default"), None, Some(false));
         assert!(!unknown.verified);
         assert!(!unknown.protected_content_active);
 
-        let ordinary = classify_windows_privacy(Some("default"), Some(0));
+        let ordinary = classify_windows_privacy(Some("default"), Some(0), Some(false));
         assert!(ordinary.verified);
         assert!(!ordinary.protected_content_active);
+        assert!(!ordinary.secure_input_active);
 
         for affinity in [1, 17, 18] {
-            let protected = classify_windows_privacy(Some("Default"), Some(affinity));
+            let protected = classify_windows_privacy(Some("Default"), Some(affinity), Some(false));
             assert!(protected.verified);
             assert!(protected.protected_content_active);
         }
+
+        let missing_probe = classify_windows_privacy(Some("Default"), Some(0), None);
+        assert!(!missing_probe.verified);
+
+        let password = classify_windows_privacy(Some("Default"), Some(0), Some(true));
+        assert!(password.verified);
+        assert!(password.secure_input_active);
     }
 
     #[test]
     fn windows_secure_desktop_or_missing_name_fails_closed() {
-        let secure = classify_windows_privacy(Some("Winlogon"), None);
+        let secure = classify_windows_privacy(Some("Winlogon"), None, None);
         assert!(secure.verified);
         assert!(secure.lock_screen_active);
         assert!(secure.system_authorization_active);
 
         for name in [None, Some(""), Some("UnexpectedDesktop")] {
-            let unknown = classify_windows_privacy(name, Some(0));
+            let unknown = classify_windows_privacy(name, Some(0), Some(false));
             assert!(!unknown.verified);
             assert!(!unknown.lock_screen_active);
             assert!(!unknown.system_authorization_active);
