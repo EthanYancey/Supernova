@@ -77,6 +77,37 @@ pub struct EasRolloutState {
     pub canary_percent: Option<u8>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EasRolloutPhase {
+    Pending,
+    Running,
+    Paused,
+    Completed,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EasRolloutObservation {
+    pub phase: EasRolloutPhase,
+    pub current_revision: Option<i32>,
+    pub update_revision: Option<i32>,
+    pub updated_replicas: Option<i32>,
+    pub total_replicas: Option<i32>,
+}
+
+impl EasRolloutObservation {
+    pub fn is_healthy_completed(&self) -> bool {
+        self.phase == EasRolloutPhase::Completed
+    }
+
+    pub fn is_terminal(&self) -> bool {
+        matches!(
+            self.phase,
+            EasRolloutPhase::Completed | EasRolloutPhase::Failed
+        )
+    }
+}
+
 pub struct AliyunEasModelDistributor {
     client: Acs3Client,
     config: EasDistributorConfig,
@@ -116,6 +147,18 @@ impl AliyunEasModelDistributor {
             canary_model: self.canary_model.clone(),
             canary_percent: self.canary_percent,
         }
+    }
+
+    pub fn observe_rollout(&self) -> Result<EasRolloutObservation, AliyunError> {
+        let response = self.client.request(
+            "GET",
+            &self.service_path("rollout"),
+            "DescribeServiceRollout",
+            "2021-07-01",
+            &[],
+            None,
+        )?;
+        parse_rollout_observation(&response)
     }
 
     pub fn restore_rollout_state(&mut self, state: EasRolloutState) -> Result<(), AliyunError> {
@@ -397,6 +440,57 @@ fn rollout_labels(active: Option<&str>, canary: Option<&str>, percent: u8) -> Va
     })
 }
 
+fn parse_rollout_observation(response: &Value) -> Result<EasRolloutObservation, AliyunError> {
+    let status = response
+        .pointer("/Rollout/Status")
+        .and_then(Value::as_object)
+        .ok_or(AliyunError::UnexpectedResponse(
+            "EAS DescribeServiceRollout response missing Rollout.Status",
+        ))?;
+    let phase = match status.get("Phase").and_then(Value::as_str) {
+        Some("Pending") => EasRolloutPhase::Pending,
+        Some("Running") => EasRolloutPhase::Running,
+        Some("Paused") => EasRolloutPhase::Paused,
+        Some("Completed") => EasRolloutPhase::Completed,
+        Some("Failed") => EasRolloutPhase::Failed,
+        Some(_) => {
+            return Err(AliyunError::UnexpectedResponse("unknown EAS rollout phase"));
+        }
+        None => {
+            return Err(AliyunError::UnexpectedResponse(
+                "EAS rollout status missing Phase",
+            ));
+        }
+    };
+    Ok(EasRolloutObservation {
+        phase,
+        current_revision: optional_non_negative_i32(status, "CurrentRevision")?,
+        update_revision: optional_non_negative_i32(status, "UpdateRevision")?,
+        updated_replicas: optional_non_negative_i32(status, "UpdatedReplicas")?,
+        total_replicas: optional_non_negative_i32(status, "TotalReplicas")?,
+    })
+}
+
+fn optional_non_negative_i32(
+    object: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<Option<i32>, AliyunError> {
+    let Some(value) = object.get(key) else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    value
+        .as_i64()
+        .and_then(|number| i32::try_from(number).ok())
+        .filter(|number| *number >= 0)
+        .map(Some)
+        .ok_or(AliyunError::UnexpectedResponse(
+            "EAS rollout numeric field must be a non-negative int32",
+        ))
+}
+
 fn with_compensation(error: String, action: &str, compensation: Result<(), String>) -> String {
     match compensation {
         Ok(()) => error,
@@ -601,6 +695,79 @@ mod tests {
             requests[3].headers.get("x-acs-action").map(String::as_str),
             Some("UpdateServiceLabel")
         );
+    }
+
+    #[test]
+    fn observes_typed_rollout_completion_and_progress() {
+        let server = TestServer::start(|_| {
+            TestResponse::json(
+                200,
+                json!({
+                    "RequestId": "r",
+                    "Rollout": {
+                        "Status": {
+                            "Phase": "Completed",
+                            "CurrentRevision": 1,
+                            "UpdateRevision": 2,
+                            "UpdatedReplicas": 2,
+                            "TotalReplicas": 2
+                        }
+                    }
+                }),
+            )
+        });
+        let distributor =
+            AliyunEasModelDistributor::new(credentials(), config(server.base_url.clone())).unwrap();
+        let observation = distributor.observe_rollout().unwrap();
+        assert_eq!(observation.phase, EasRolloutPhase::Completed);
+        assert!(observation.is_healthy_completed());
+        assert!(observation.is_terminal());
+        assert_eq!(observation.current_revision, Some(1));
+        assert_eq!(observation.update_revision, Some(2));
+        assert_eq!(observation.updated_replicas, Some(2));
+        assert_eq!(observation.total_replicas, Some(2));
+
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].method, "GET");
+        assert_eq!(
+            requests[0].target,
+            "/api/v2/services/cn-shanghai/supernova-inference/rollout"
+        );
+        assert_eq!(
+            requests[0].headers.get("x-acs-action").map(String::as_str),
+            Some("DescribeServiceRollout")
+        );
+    }
+
+    #[test]
+    fn rollout_observation_fails_closed_on_unknown_or_invalid_status() {
+        for (phase, expected) in [
+            ("Pending", EasRolloutPhase::Pending),
+            ("Running", EasRolloutPhase::Running),
+            ("Paused", EasRolloutPhase::Paused),
+            ("Failed", EasRolloutPhase::Failed),
+        ] {
+            let observation = parse_rollout_observation(&json!({
+                "Rollout": {"Status": {"Phase": phase}}
+            }))
+            .unwrap();
+            assert_eq!(observation.phase, expected);
+            assert!(!observation.is_healthy_completed());
+        }
+        assert!(
+            parse_rollout_observation(&json!({
+                "Rollout": {"Status": {"Phase": "Mystery"}}
+            }))
+            .is_err()
+        );
+        assert!(
+            parse_rollout_observation(&json!({
+                "Rollout": {"Status": {"Phase": "Running", "UpdatedReplicas": -1}}
+            }))
+            .is_err()
+        );
+        assert!(parse_rollout_observation(&json!({"Rollout": {}})).is_err());
     }
 
     #[test]

@@ -23,6 +23,7 @@
 - PAI AIWorkspace 模型及模型版本登记。
 - PAI DLC 模板作业启动、状态映射、失败映射与取消；完成报告必须由配置的可信 `SignatureVerifier` 验签。
 - PAI EAS 强类型 rollout 模板、灰度百分比、100% 提升 rollout、回滚和可恢复状态快照；`UpdateServiceVersion` 只用于回退。
+- PAI EAS `DescribeServiceRollout` 强类型状态观察，显式区分 Pending、Running、Paused、Completed、Failed，并返回 revision 与副本进度；未知状态 fail closed。
 - OSS Lifecycle 保留策略：推理 1 天、训练 60 天、备份 30 天，并可从服务端读取校验。
 - ActionTrail `LookupEvents` 服务端审计查询。
 - 阿里云错误映射为 0008A 可观察失败，不伪装云端成功。
@@ -68,6 +69,7 @@
 - KMS 验签只把 `Value=true` 映射为通过；无效摘要、鉴权失败和网络失败默认拒绝。
 - DLC 非成功状态不能被映射为全部门禁通过；取消失败会返回错误。
 - EAS 灰度百分比限制在 1..99；提升/回滚写入明确目标版本。
+- EAS rollout 状态观察测试覆盖官方五态、Completed 健康判定、请求方法与路径，以及未知 Phase/负副本数 fail closed。
 - 凭据 Secret/Token 在 Debug 输出和错误消息中保持脱敏。
 - `AliyunCredentials::from_env` 是唯一公开凭据入口，只接受 `SUPERNOVA_ALIYUN_PRINCIPAL_KIND=ram_user|sts`，拒绝缺失 token/错误组合，并调用 STS `GetCallerIdentity` 拒绝 root 或无 `user/`、`assumed-role/` 的 ARN；`from_ram_user`/`from_sts` 仅作为内部单测构造，静态构造仅限测试。
 - OSS bucket 名与 `supernova/` 对象前缀在发出任何带签名请求前校验；写入失败后的补偿删除失败会合并到返回错误。
@@ -77,6 +79,7 @@
 - EAS 恢复快照逐项核对 model/version、previous 配对与 canary 映射。
 - EAS 正向提升使用 rollout 100%，canary 回滚删除 rollout，版本回退 API 只用于回到较小稳定版本。
 - EAS 提升目标版本必须大于当前版本，回滚目标必须更小，恢复快照拒绝非递减的 previous/active 组合；提升后 label 更新失败时补偿会删除 rollout 并尝试恢复旧版本，两个补偿失败都会合并报告。
+- EAS rollout 观察把官方五态映射为类型；`Completed` 才是健康完成，`Failed` 可由控制面触发回滚，缺失或未知 Phase 返回错误。
 - ActionTrail 查询与 OSS Lifecycle apply/verify 均有本地 HTTP 契约测试。
 - `cargo fmt --all -- --check`、严格 Clippy 与 macOS/Windows 交叉编译通过。
 
@@ -107,5 +110,5 @@
 - 账号 KMS 配额拒绝了第二把 CMK（`Rejected.LimitExceeded`），因此双 CMK 分区、训练桶写入和 KMS `AsymmetricVerify` 正路径没有真实联调；代码层仍拒绝共用同一 KeyId。
 - PAI 版本更新被账号缺少 `AliyunServiceRoleForPAIWorkspace` 阻断；这不是请求体字段错误，后续需由账号管理员或控制台补齐服务链接角色后再验。
 - 上海 EAS Resources/Services 均为空，DLC 也无默认 Workspace；未创建付费计算或空壳服务，因此真实 DLC 训练与 EAS `CreateServiceRollout` 提升/回滚仍需在具备计算资源后完成。
-- EAS 适配器核对的是 `CreateServiceRollout`/标签/版本的提交响应；异步 rollout 的最终健康状态读取与自动回滚仍需真实 EAS 响应补齐，当前不能把请求成功等同于实例已健康。
+- EAS 适配器现已通过 CLI 官方元数据核对 `DescribeServiceRollout` 的 `Rollout.Status` 五态、revision 与副本字段，并提供强类型观察；真实 EAS 服务响应与达到 Failed 后的控制面自动回滚仍需计算资源补齐，当前不能把提交成功等同于实例已健康。
 - 上述项目完成前，0008B 只能标记为“适配器完成，部分生产链已验证”，不能标记为完整生产联调完成或 v1.0.0 就绪。

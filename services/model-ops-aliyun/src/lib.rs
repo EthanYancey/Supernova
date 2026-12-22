@@ -16,7 +16,8 @@ use thiserror::Error;
 pub use audit::{ActionTrailEventPage, ActionTrailEventQuery, AliyunActionTrailClient};
 pub use credentials::AliyunCredentials;
 pub use distribution::{
-    AliyunEasModelDistributor, EasDistributorConfig, EasRolloutState, RolloutBodyTemplate,
+    AliyunEasModelDistributor, EasDistributorConfig, EasRolloutObservation, EasRolloutPhase,
+    EasRolloutState, RolloutBodyTemplate,
 };
 pub use kms::{AliyunKmsSignatureVerifier, KmsVerifierConfig};
 pub use oss::{AliyunOssDataBackend, AliyunOssRetention, OssLifecycleRule, OssPartitionConfig};
