@@ -2,7 +2,7 @@
 
 All notable changes use semantic versions. This project is currently pre-1.0 and does not promise compatibility for development-era snapshots.
 
-## Unreleased
+## v0.1.0-alpha.2 - 2026-12-22
 
 ### Added
 

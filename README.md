@@ -2,7 +2,7 @@
 
 Supernova is a visual structure and task-contract engine for human-agent collaboration. It turns frozen screen evidence into an inspectable hierarchy, keeps provenance and uncertainty explicit, and produces portable context that downstream agents and tools can consume.
 
-> Status: **v0.1.0-alpha.1 engineering foundation**. This is not the v1.0.0 release. The native desktop shell, full live cloud validation, and release benchmark gates remain unfinished.
+> Status: **v0.1.0-alpha.2 engineering foundation**. This is not the v1.0.0 release. The native desktop shell, full live cloud validation, and release benchmark gates remain unfinished.
 
 ## What Works
 
@@ -47,7 +47,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 ```
 
-Windows cross-target checks used during v0.1.0-alpha.1 development:
+Windows cross-target checks used during v0.1.0-alpha.2 development:
 
 ```bash
 cargo check --workspace --all-targets --target x86_64-pc-windows-gnu
@@ -77,7 +77,7 @@ See [SPEC.md](SPEC.md) for the v1.0.0 target and [docs/tickets](docs/tickets) fo
 
 ## Release
 
-Read [v0.1.0-alpha.1 release notes](docs/releases/v0.1.0-alpha.1.md) and [CHANGELOG.md](CHANGELOG.md).
+Read [v0.1.0-alpha.2 release notes](docs/releases/v0.1.0-alpha.2.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
