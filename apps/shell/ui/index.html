@@ -21,6 +21,9 @@
     button { flex: 1; padding: 10px 12px; border: 1px solid #4a5b7a; border-radius: 8px; background: #23304a; color: inherit; font-weight: 650; cursor: pointer; }
     button:hover { background: #2e4062; }
     button:disabled { opacity: .45; cursor: not-allowed; }
+    #settings { margin-top: 18px; padding-top: 14px; border-top: 1px solid #34405a; color: #c8d2e4; }
+    #settings label { display: flex; gap: 8px; align-items: center; }
+    #settings small { display: block; margin: 6px 0 0 24px; color: #8f9cb3; }
   </style>
 </head>
 <body>
@@ -36,6 +39,10 @@
       <button id="resume" type="button">Resume</button>
       <button id="clear" type="button">Clear</button>
     </div>
+    <section id="settings">
+      <label><input id="autostart" type="checkbox" disabled> Start Supernova at login</label>
+      <small id="autostart-note">Off by default. Changes only when you toggle this setting.</small>
+    </section>
   </main>
   <script>
     const tauri = window.__TAURI__;
@@ -45,6 +52,8 @@
     const pause = document.querySelector('#pause');
     const resume = document.querySelector('#resume');
     const clear = document.querySelector('#clear');
+    const autostart = document.querySelector('#autostart');
+    const autostartNote = document.querySelector('#autostart-note');
 
     function controlsForState(value) {
       const idle = value === 'watching' || value === 'ready';
@@ -81,8 +90,30 @@
     pause.addEventListener('click', () => invoke('pause_capture'));
     resume.addEventListener('click', () => invoke('resume_capture'));
     clear.addEventListener('click', () => invoke('clear_capture'));
+    async function loadAutostart() {
+      try {
+        autostart.checked = await tauri.core.invoke('get_autostart_enabled');
+        autostart.disabled = false;
+      } catch (error) {
+        autostartNote.textContent = `Autostart status unavailable: ${error}`;
+      }
+    }
+    autostart.addEventListener('change', async () => {
+      const requested = autostart.checked;
+      autostart.disabled = true;
+      try {
+        autostart.checked = await tauri.core.invoke('set_autostart_enabled', { enabled: requested });
+        autostartNote.textContent = requested ? 'Enabled for this login account.' : 'Off. Supernova will not start at login.';
+      } catch (error) {
+        autostart.checked = !requested;
+        autostartNote.textContent = `Autostart change failed: ${error}`;
+      } finally {
+        autostart.disabled = false;
+      }
+    });
     tauri.event.listen('capture-status', event => render(event.payload));
     invoke('get_capture_status');
+    loadAutostart();
   </script>
 </body>
 </html>

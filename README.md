@@ -10,7 +10,7 @@ Supernova is a visual structure and task-contract engine for human-agent collabo
 - **Evidence and versions**: immutable frozen evidence, up to 8 base-tree versions and depth 4, explicit regeneration feedback, and independent user-correction layers.
 - **Observed structure v2**: accessibility-first structure on macOS and Windows, deterministic pixel fallback, occlusion/Z evidence, explicit unknown regions, checksum-bound crops and masks, and strict provenance separation.
 - **Headless workbench model**: view-only expand/collapse, regeneration state machine, calibration samples, version switch/compare/rollback, conflict confirmation, and auditable snapshots.
-- **Minimal native capture shell**: Tauri 2 window (`supernova-shell`) binds live capture state and Pause, Resume, and Clear controls to the Rust core. Closing the window hides it to the tray. A system tray icon changes color by state and offers Pause, Resume, Clear, Show, and Quit. Full workbench UI, autostart, signing, and packaging remain unfinished.
+- **Minimal native capture shell**: Tauri 2 window (`supernova-shell`) binds live capture state and Pause, Resume, and Clear controls to the Rust core. Closing the window hides it to the tray. A system tray icon changes color by state and offers Pause, Resume, Clear, Show, and Quit. Start at login is an explicit default-off setting. Full workbench UI, signing, and packaging remain unfinished.
 - **Task contracts and context bridge**: JSON as the machine source of truth, Markdown generated from JSON, approval state gates, evidence hashes, target assets, and portable context bundles.
 - **Local project/replay/export**: revisioned local project store, offline evidence replay, integrity checks, and self-contained export bundles.
 - **ModelOps control plane**: asynchronous candidate layer, consent epochs, 30-second routed inference grants, minimal opaque data packages, 24-hour/60-day retention rules, deletion and backup retry state, training gates, signing verification, canary promotion, compensation, and rollback.
@@ -21,7 +21,7 @@ Offline operation still uses deterministic adapters by default. Runtime environm
 ## Not Yet Complete
 
 - OS clipboard wiring.
-- Complete workbench UI beyond the minimal capture-status window, explicit autostart, packaging, signing, and updates.
+- Complete workbench UI beyond the minimal capture-status window, verified packaged autostart registration, packaging, signing, and updates.
 - 300-task independent benchmark and SPEC accuracy targets.
 - Real macOS-authorized-window and Windows-device end-to-end validation.
 - Cold-start and dual-platform P95 release measurements.

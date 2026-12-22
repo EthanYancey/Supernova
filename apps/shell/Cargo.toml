@@ -10,3 +10,4 @@ tauri-build = { version = "2", features = [] }
 serde.workspace = true
 supernova-capture = { path = "../../crates/capture" }
 tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-autostart = "2.7.0"

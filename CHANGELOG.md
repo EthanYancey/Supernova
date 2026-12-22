@@ -10,6 +10,7 @@ All notable changes use semantic versions. This project is currently pre-1.0 and
 - Windows capture privacy inspection now checks the active input desktop, each observed window's display affinity, and UI Automation's focused-element `CurrentIsPassword` property. `Winlogon` secure desktops and focused password fields pause capture, non-zero display affinity marks a protected window, and missing or unknown inspection state fails closed before pixels are requested.
 - Added a macOS Seatbelt audit for the capture test binaries. The script proves a writable path and loopback bind outside the sandbox, verifies both are denied inside it, then runs synthetic capture and boundary tests with OS-enforced `file-write*` and `network*` denial.
 - Added the minimal `supernova-shell` Tauri 2 desktop window and system tray. The window binds live status and controls; closing it hides to the tray so capture status stays visible. The tray icon changes color with capture state and exposes Pause, Resume, Clear, Show, and Quit actions.
+- Added an explicit opt-in Start Supernova at login setting. It is default-off and only changes the OS login registration after the user toggles it.
 
 ### Verified
 

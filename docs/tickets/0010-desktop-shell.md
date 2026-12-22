@@ -15,12 +15,13 @@
 - 系统托盘图标按状态变色并显示 tooltip：`ready` 绿、`watching` 灰、`paused` 黄、阻止/错误红。
 - 托盘菜单提供 Pause Capture、Resume Capture、Clear Buffer、Show Supernova、Quit Supernova；状态变化时同步按钮可用性、图标和 tooltip。
 - 关闭主窗口只隐藏窗口，不停止采集或移除托盘；托盘 Show 恢复窗口，托盘 Quit 才正常退出并释放内存。
+- 设置区提供 `Start Supernova at login` 复选框，默认关闭；只有用户切换才调用本机登录启动注册，写入后回读确认。
 
 ## 非目标
 
 - 完整结构工作台、项目打开/保存、版本树、任务合同编辑与导出。
-- 登录自启动后的后台常驻与悬浮层。
-- 显式自启动设置、安装包、代码签名、公证与自动更新。
+- 打包后登录自启动的完整登录/注销验证与悬浮层。
+- 安装包、代码签名、公证与自动更新。
 
 ## 数据流与失败模式
 
@@ -39,6 +40,7 @@ CaptureController 轮询线程
 - 托盘图标、tooltip 与菜单可用性仅随状态码变化更新，不随帧计数刷新。
 - 托盘更新失败只记录去重错误并每轮重试，不阻断窗口状态事件或采集轮询。
 - `CloseRequested` 被阻止并改为隐藏窗口；只有显式退出才结束轮询和释放控制器。
+- 自启动查询/修改失败时界面恢复原勾选状态并显示错误；启动应用本身不修改登录项。
 - 冻结、任务合同和云端能力不在本票范围。
 
 ## 验收
@@ -47,16 +49,19 @@ CaptureController 轮询线程
 - 应用实际启动并产生前台原生窗口；期间真实 `xcap` 探针能采集 Supernova 自身窗口并冻结非空证据。
 - 页面包含 live region、三个已命名按钮和初始状态读取；托盘提供四态颜色与操作菜单。
 - 文档不得把最小状态页描述为完整桌面工作台或已打包产品。
+- 自启动设置默认未勾选；只读启动不创建 LaunchAgent。
 
 ## 实现记录
 
 - 已新增 `apps/shell`、`tauri.conf.json`、`capabilities/main.json`、`ui/index.html` 及 32×32 PNG/ICO 图标。
 - 已启用 Tauri `tray-icon`，在 setup 阶段创建托盘并注入应用状态；窗口按钮和托盘菜单复用同一控制器动作与发布路径。
+- 接入 `tauri-plugin-autostart 2.7.0`，macOS 使用 `LaunchAgent`；提供 `get_autostart_enabled` 与 `set_autostart_enabled` 命令并回读实际状态。
 - macOS 原生窗口与托盘应用实际启动并保持事件循环运行，无启动错误；托盘版本运行期间 `xcap_probe` 输出 `Captured(Accepted)` 并冻结 1 帧，随后停止进程。关闭隐藏与托盘恢复/退出已编译，未通过自动化点击窗口关闭按钮或原生托盘菜单。
+- 带 autostart 插件的版本只读启动并保持运行；启动前后 `~/Library/LaunchAgents` 均无 `*supernova*` 条目。未点击开关，未执行 enable/disable，因此没有改动本机登录项，也未验证打包应用的真实登录恢复路径。
 - 全工作区 163 项测试通过；Rust 单测验证 Pause → Resume → Clear 驱动真实控制器状态，以及四态托盘颜色、tooltip、图标数据。前端启动时自检按钮可用性规则。`supernova-shell` 宿主机严格 Clippy 通过。
 - Windows 交叉 Clippy 在 `tauri-build` 生成 Windows Resource 时被本机缺少 `x86_64-w64-mingw32-windres` 阻断，未宣称 Windows 壳已交叉编译或实机验证。
 - 未通过 WebView 自动点击 Pause/Resume/Clear；Rust 命令与控制器状态转换已有自动化覆盖，DOM 按钮事件和 IPC 的端到端自动化留待后续桌面测试工具。
 
 ## 风险
 
-**高，one-way-door。** 启动窗口即持续采集；关闭仅隐藏且托盘 Quit 才退出。托盘指示若失效/隐藏，会扩大误以为已暂停的风险。
+**高，one-way-door。** 启动窗口即持续采集；关闭仅隐藏且托盘 Quit 才退出。自启动写入会影响登录后的采集，必须保持显式 opt-in。托盘指示若失效/隐藏，会扩大误以为已暂停的风险。
