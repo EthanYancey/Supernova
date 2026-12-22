@@ -2,7 +2,7 @@
 
 Supernova is a visual structure and task-contract engine for human-agent collaboration. It turns frozen screen evidence into an inspectable hierarchy, keeps provenance and uncertainty explicit, and produces portable context that downstream agents and tools can consume.
 
-> Status: **v0.1.0-alpha.1 engineering foundation**. This is not the v1.0.0 release. The native desktop shell, real cloud adapters, and release benchmark gates remain unfinished.
+> Status: **v0.1.0-alpha.1 engineering foundation**. This is not the v1.0.0 release. The native desktop shell, full live cloud validation, and release benchmark gates remain unfinished.
 
 ## What Works
 
@@ -15,7 +15,7 @@ Supernova is a visual structure and task-contract engine for human-agent collabo
 - **ModelOps control plane**: asynchronous candidate layer, consent epochs, 30-second routed inference grants, minimal opaque data packages, 24-hour/60-day retention rules, deletion and backup retry state, training gates, signing verification, canary promotion, compensation, and rollback.
 - **Alibaba Cloud adapter crate**: signed ACS3/OSS V4 HTTP adapters for OSS data partitions and lifecycle retention, KMS verification, PAI AIWorkspace model registry, PAI DLC training with signed structured gate reports, PAI EAS typed rollout control, and ActionTrail audit lookup. No production resources or credentials are configured in this repository.
 
-Offline operation still uses deterministic adapters by default. Runtime environment credentials require `SUPERNOVA_ALIYUN_PRINCIPAL_KIND=ram_user` or `sts` plus the standard `ALIBABA_CLOUD_*` variables; root credentials are rejected by the environment loader. OSS adapters only accept dedicated `supernova-*` bucket names. The adapters compile and pass loopback contract tests, but production resource provisioning, live credentials, KMS activation, ActionTrail, EAS rollout schema validation, and end-to-end cloud validation remain pending.
+Offline operation still uses deterministic adapters by default. Runtime environment credentials require `SUPERNOVA_ALIYUN_PRINCIPAL_KIND=ram_user` or `sts` plus the standard `ALIBABA_CLOUD_*` variables, then verify the live caller with STS `GetCallerIdentity`; root or unknown principals are rejected. OSS adapters only accept dedicated `supernova-*` buckets with `supernova/` object prefixes. PAI artifacts, models, EAS services, DLC gate reports, and ActionTrail queries are project-scoped. The adapters compile and pass loopback contract tests. A controlled `cn-shanghai` smoke run verified dedicated OSS SSE-KMS write/read/delete, four lifecycle rules, PAI model/version creation, and resource-scoped ActionTrail lookup, then removed its test resources. Full production validation remains pending because the account allowed only one KMS CMK, PAI lacked its service-linked role, and no DLC/EAS compute resources were available; KMS asymmetric verification and live EAS rollout promote/rollback therefore remain unverified.
 
 ## Not Yet Complete
 
@@ -24,7 +24,7 @@ Offline operation still uses deterministic adapters by default. Runtime environm
 - Real macOS-authorized-window and Windows-device end-to-end validation.
 - Cold-start and dual-platform P95 release measurements.
 - Complex semantic/alpha/transparent shape masks.
-- Live Aliyun integration: RAM least-privilege credentials, OSS buckets, independent KMS keys, PAI workspace, DLC template, EAS service, ActionTrail, and production cleanup validation.
+- Full live Aliyun integration: a second KMS CMK quota or plan, PAI service-linked role, DLC template and compute, EAS service and compute, asymmetric verification, and live rollout promote/rollback validation.
 - Canvas, game, video, voice, PSD/SVG export, and pixel-level editing are outside v1.0.0.
 
 ## Workspace

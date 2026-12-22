@@ -25,6 +25,12 @@ pub use training::{AliyunDlcTrainingBackend, DlcGateReportConfig, DlcTrainingCon
 
 pub const DEFAULT_REGION_ID: &str = "cn-shanghai";
 pub const DEFAULT_KMS_SIGNATURE_ALGORITHM: &str = "ECDSA_SHA_256";
+pub(crate) const PROJECT_RESOURCE_PREFIX: &str = "supernova-";
+pub(crate) const PROJECT_OBJECT_PREFIX: &str = "supernova/";
+
+pub(crate) fn is_project_resource_name(value: &str) -> bool {
+    value.starts_with(PROJECT_RESOURCE_PREFIX) || value.starts_with(PROJECT_OBJECT_PREFIX)
+}
 
 #[derive(Debug, Error)]
 pub enum AliyunError {

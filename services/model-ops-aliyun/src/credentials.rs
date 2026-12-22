@@ -1,6 +1,11 @@
 use std::fmt::{Debug, Formatter};
 
+use serde_json::Value;
+
 use crate::AliyunError;
+use crate::client::Acs3Client;
+
+const STS_ENDPOINT: &str = "https://sts.cn-shanghai.aliyuncs.com";
 
 #[derive(Clone)]
 pub struct AliyunCredentials {
@@ -20,7 +25,7 @@ impl AliyunCredentials {
         let security_token = std::env::var("ALIBABA_CLOUD_SECURITY_TOKEN")
             .ok()
             .filter(|value| !value.trim().is_empty());
-        match (principal_kind.as_str(), security_token) {
+        let credentials = match (principal_kind.as_str(), security_token) {
             ("ram_user", None) => Self::from_ram_user(access_key_id, access_key_secret),
             ("sts", Some(token)) => Self::from_sts(access_key_id, access_key_secret, token),
             ("ram_user", Some(_)) => Err(AliyunError::InvalidConfig(
@@ -32,17 +37,19 @@ impl AliyunCredentials {
             _ => Err(AliyunError::InvalidConfig(
                 "SUPERNOVA_ALIYUN_PRINCIPAL_KIND must be ram_user or sts; root is forbidden".into(),
             )),
-        }
+        }?;
+        credentials.verify_runtime_principal()?;
+        Ok(credentials)
     }
 
-    pub fn from_ram_user(
+    fn from_ram_user(
         access_key_id: impl Into<String>,
         access_key_secret: impl Into<String>,
     ) -> Result<Self, AliyunError> {
         Self::from_parts(access_key_id, access_key_secret, None)
     }
 
-    pub fn from_sts(
+    fn from_sts(
         access_key_id: impl Into<String>,
         access_key_secret: impl Into<String>,
         security_token: impl Into<String>,
@@ -93,6 +100,30 @@ impl AliyunCredentials {
     pub(crate) fn security_token(&self) -> Option<&str> {
         self.security_token.as_deref()
     }
+
+    fn verify_runtime_principal(&self) -> Result<(), AliyunError> {
+        let client = Acs3Client::new(STS_ENDPOINT, self.clone())?;
+        let identity = client.request("POST", "/", "GetCallerIdentity", "2015-04-01", &[], None)?;
+        validate_caller_identity(&identity)
+    }
+}
+
+fn validate_caller_identity(identity: &Value) -> Result<(), AliyunError> {
+    let arn = identity
+        .get("Arn")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or(AliyunError::UnexpectedResponse(
+            "GetCallerIdentity missing Arn",
+        ))?;
+    let identity_type = identity.get("IdentityType").and_then(Value::as_str);
+    let is_allowed_arn = arn.contains(":user/") || arn.contains(":assumed-role/");
+    if arn.ends_with(":root") || identity_type == Some("Account") || !is_allowed_arn {
+        return Err(AliyunError::InvalidConfig(format!(
+            "runtime principal must be a RAM user or assumed role, got {arn}"
+        )));
+    }
+    Ok(())
 }
 
 impl Debug for AliyunCredentials {
@@ -151,5 +182,31 @@ mod tests {
         assert!(AliyunCredentials::from_ram_user("id", "secret").is_ok());
         assert!(AliyunCredentials::from_sts("id", "secret", "token").is_ok());
         assert!(AliyunCredentials::from_sts("id", "secret", "").is_err());
+    }
+
+    #[test]
+    fn caller_identity_rejects_root_and_unknown_principals() {
+        assert!(
+            validate_caller_identity(&serde_json::json!({
+                "Arn": "acs:ram::1234567890:root",
+                "IdentityType": "Account"
+            }))
+            .is_err()
+        );
+        assert!(
+            validate_caller_identity(&serde_json::json!({
+                "Arn": "acs:ram::1234567890:user/supernova-runner",
+                "IdentityType": "RamUser"
+            }))
+            .is_ok()
+        );
+        assert!(
+            validate_caller_identity(&serde_json::json!({
+                "Arn": "acs:sts::1234567890:assumed-role/supernova-runner/session",
+                "IdentityType": "AssumedRoleUser"
+            }))
+            .is_ok()
+        );
+        assert!(validate_caller_identity(&serde_json::json!({})).is_err());
     }
 }

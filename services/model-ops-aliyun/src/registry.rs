@@ -3,7 +3,10 @@ use supernova_model_ops::{ModelRegistryStore, ModelRelease, ReleaseStatus};
 
 use crate::client::Acs3Client;
 use crate::signers::encode_segment;
-use crate::{AliyunCredentials, AliyunError, DEFAULT_REGION_ID};
+use crate::{
+    AliyunCredentials, AliyunError, DEFAULT_REGION_ID, PROJECT_OBJECT_PREFIX,
+    PROJECT_RESOURCE_PREFIX,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaiModelRegistryConfig {
@@ -198,9 +201,23 @@ fn validate_config(config: &PaiModelRegistryConfig) -> Result<(), AliyunError> {
             "PAI workspace id, model name, and artifact URI prefix are required".into(),
         ));
     }
-    if !config.artifact_uri_prefix.starts_with("oss://") {
+    if !config.model_name.starts_with(PROJECT_RESOURCE_PREFIX) {
         return Err(AliyunError::InvalidConfig(
-            "PAI artifact URI prefix must use oss://".into(),
+            "PAI model name must be dedicated to Supernova and start with supernova-".into(),
+        ));
+    }
+    let artifact_location = config
+        .artifact_uri_prefix
+        .strip_prefix("oss://")
+        .and_then(|value| value.split_once('/'));
+    if !artifact_location.is_some_and(|(bucket, prefix)| {
+        bucket.starts_with(PROJECT_RESOURCE_PREFIX)
+            && prefix
+                .trim_start_matches('/')
+                .starts_with(PROJECT_OBJECT_PREFIX)
+    }) {
+        return Err(AliyunError::InvalidConfig(
+            "PAI artifact URI must use oss://supernova-*/supernova/".into(),
         ));
     }
     Ok(())
@@ -342,7 +359,7 @@ fn version_create_body(
         "ApprovalStatus": metadata.approval_status,
         "ExtraInfo": extra_info(release),
         "FormatType": "OfflineModel",
-        "FrameworkType": "Pytorch",
+        "FrameworkType": "PyTorch",
         "Metrics": metrics(release),
         "SourceId": format!(
             "region={region_id},workspaceId={workspace_id},kind=ServiceJob,id={}",
@@ -431,8 +448,8 @@ mod tests {
                 region_id: "cn-shanghai".into(),
                 workspace_id: "ws-1".into(),
                 model_name: "supernova-ui".into(),
-                artifact_uri_prefix: "oss://supernova-models.oss-cn-shanghai.aliyuncs.com/models"
-                    .into(),
+                artifact_uri_prefix:
+                    "oss://supernova-models.oss-cn-shanghai.aliyuncs.com/supernova/models".into(),
             },
         )
         .unwrap();
@@ -458,6 +475,7 @@ mod tests {
         );
         let created: Value = serde_json::from_slice(&requests[3].body).unwrap();
         assert_eq!(created["ApprovalStatus"], "Pending");
+        assert_eq!(created["FrameworkType"], "PyTorch");
         assert!(
             created["Uri"]
                 .as_str()
@@ -479,13 +497,37 @@ mod tests {
                 region_id: "cn-shanghai".into(),
                 workspace_id: "ws-1".into(),
                 model_name: "supernova-ui".into(),
-                artifact_uri_prefix: "oss://bucket.example/models".into(),
+                artifact_uri_prefix:
+                    "oss://supernova-models.oss-cn-shanghai.aliyuncs.com/supernova/models".into(),
             },
         )
         .unwrap();
         let mut invalid = release(ReleaseStatus::Candidate, None);
         invalid.artifact_sha256 = "short".into();
         assert!(registry.store_release(&invalid).is_err());
+        assert!(server.requests().is_empty());
+    }
+
+    #[test]
+    fn rejects_other_project_model_or_artifact_bucket_before_writes() {
+        let server = TestServer::start(|_| TestResponse::status(500));
+        let mut foreign_model = PaiModelRegistryConfig {
+            endpoint: server.base_url.clone(),
+            region_id: "cn-shanghai".into(),
+            workspace_id: "ws-1".into(),
+            model_name: "gantt-dashboard".into(),
+            artifact_uri_prefix:
+                "oss://supernova-models.oss-cn-shanghai.aliyuncs.com/supernova/models".into(),
+        };
+        assert!(AliyunPaiModelRegistry::new(credentials(), foreign_model.clone()).is_err());
+
+        foreign_model.model_name = "supernova-ui".into();
+        foreign_model.artifact_uri_prefix = "oss://shared-company-bucket/models".into();
+        assert!(AliyunPaiModelRegistry::new(credentials(), foreign_model.clone()).is_err());
+
+        foreign_model.artifact_uri_prefix =
+            "oss://supernova-models.oss-cn-shanghai.aliyuncs.com/other-project/models".into();
+        assert!(AliyunPaiModelRegistry::new(credentials(), foreign_model).is_err());
         assert!(server.requests().is_empty());
     }
 }

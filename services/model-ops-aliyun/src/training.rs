@@ -10,7 +10,10 @@ use supernova_model_router::PackageId;
 use crate::client::Acs3Client;
 use crate::oss::{OssClient, validate_bucket_name};
 use crate::signers::{encode_segment, sha256_hex};
-use crate::{AliyunCredentials, AliyunError, DEFAULT_REGION_ID};
+use crate::{
+    AliyunCredentials, AliyunError, DEFAULT_REGION_ID, PROJECT_OBJECT_PREFIX,
+    PROJECT_RESOURCE_PREFIX,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DlcGateReportConfig {
@@ -323,10 +326,24 @@ fn validate_config(config: &DlcTrainingConfig) -> Result<(), AliyunError> {
         ));
     }
     validate_bucket_name(&config.gate_report.bucket)?;
-    if !config.gate_report.bucket.starts_with("supernova-") {
+    if !config
+        .gate_report
+        .bucket
+        .starts_with(PROJECT_RESOURCE_PREFIX)
+    {
         return Err(AliyunError::InvalidConfig(
             "DLC gate report bucket must be dedicated to Supernova and start with supernova-"
                 .into(),
+        ));
+    }
+    if !config
+        .gate_report
+        .prefix
+        .trim_matches('/')
+        .starts_with(PROJECT_OBJECT_PREFIX)
+    {
+        return Err(AliyunError::InvalidConfig(
+            "DLC gate report prefix must belong to Supernova and start with supernova/".into(),
         ));
     }
     Ok(())
@@ -503,6 +520,10 @@ mod tests {
         let mut config = config("http://127.0.0.1:1".into());
         config.gate_report.bucket = "shared-company-bucket".into();
         assert!(AliyunDlcTrainingBackend::new(credentials(), config).is_err());
+
+        let mut prefix_config = self::config("http://127.0.0.1:1".into());
+        prefix_config.gate_report.prefix = "other-project/gates".into();
+        assert!(AliyunDlcTrainingBackend::new(credentials(), prefix_config).is_err());
     }
 
     #[test]

@@ -1,12 +1,11 @@
 use serde_json::Value;
 
 use crate::client::Acs3Client;
-use crate::{AliyunCredentials, AliyunError, DEFAULT_REGION_ID};
+use crate::{AliyunCredentials, AliyunError, DEFAULT_REGION_ID, is_project_resource_name};
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ActionTrailEventQuery {
     pub resource_name: Option<String>,
-    pub service_name: Option<String>,
     pub start_time: Option<String>,
     pub end_time: Option<String>,
     pub direction: Option<String>,
@@ -44,19 +43,18 @@ impl AliyunActionTrailClient {
     ) -> Result<ActionTrailEventPage, AliyunError> {
         let mut parameters = Vec::new();
         let resource_name = non_empty(query.resource_name.as_deref());
-        let service_name = non_empty(query.service_name.as_deref());
-        if resource_name.is_some() && service_name.is_some() {
+        let resource_name = resource_name.ok_or_else(|| {
+            AliyunError::InvalidConfig(
+                "ActionTrail queries must be scoped to a Supernova resource name".into(),
+            )
+        })?;
+        if !is_project_resource_name(resource_name) {
             return Err(AliyunError::InvalidConfig(
-                "ActionTrail accepts only one lookup condition".into(),
+                "ActionTrail resource name must belong to Supernova".into(),
             ));
         }
-        if let Some((key, value)) = resource_name
-            .map(|value| ("ResourceName", value))
-            .or_else(|| service_name.map(|value| ("ServiceName", value)))
-        {
-            parameters.push(("LookupAttribute.1.Key".into(), key.into()));
-            parameters.push(("LookupAttribute.1.Value".into(), value.into()));
-        }
+        parameters.push(("LookupAttribute.1.Key".into(), "ResourceName".into()));
+        parameters.push(("LookupAttribute.1.Value".into(), resource_name.into()));
         push_optional(&mut parameters, "StartTime", query.start_time.as_deref());
         push_optional(&mut parameters, "EndTime", query.end_time.as_deref());
         if let Some(direction) = non_empty(query.direction.as_deref()) {
@@ -163,6 +161,7 @@ mod tests {
             client
                 .lookup_events(&ActionTrailEventQuery {
                     max_results: Some(0),
+                    resource_name: Some("supernova/training/backup/pkg-1.json".into()),
                     ..Default::default()
                 })
                 .is_err()
@@ -171,26 +170,34 @@ mod tests {
     }
 
     #[test]
-    fn rejects_multiple_lookup_conditions_and_invalid_direction() {
+    fn rejects_invalid_direction() {
         let server = TestServer::start(|_| TestResponse::json(200, json!({})));
         let client = AliyunActionTrailClient::new(credentials(), &server.base_url).unwrap();
         assert!(
             client
                 .lookup_events(&ActionTrailEventQuery {
-                    resource_name: Some("bucket/object".into()),
-                    service_name: Some("Oss".into()),
-                    ..Default::default()
-                })
-                .is_err()
-        );
-        assert!(
-            client
-                .lookup_events(&ActionTrailEventQuery {
+                    resource_name: Some("supernova/training/backup/pkg-1.json".into()),
                     direction: Some("SIDEWAYS".into()),
                     ..Default::default()
                 })
                 .is_err()
         );
+        assert!(server.requests().is_empty());
+    }
+
+    #[test]
+    fn rejects_account_wide_or_other_project_queries() {
+        let server = TestServer::start(|_| TestResponse::json(200, json!({})));
+        let client = AliyunActionTrailClient::new(credentials(), &server.base_url).unwrap();
+        for query in [
+            ActionTrailEventQuery::default(),
+            ActionTrailEventQuery {
+                resource_name: Some("gantt-relay/relay.sqlite".into()),
+                ..Default::default()
+            },
+        ] {
+            assert!(client.lookup_events(&query).is_err());
+        }
         assert!(server.requests().is_empty());
     }
 }

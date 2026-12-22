@@ -6,7 +6,7 @@ use supernova_model_ops::{ModelDistributor, ModelVersion};
 
 use crate::client::Acs3Client;
 use crate::signers::encode_segment;
-use crate::{AliyunCredentials, AliyunError, DEFAULT_REGION_ID};
+use crate::{AliyunCredentials, AliyunError, DEFAULT_REGION_ID, PROJECT_RESOURCE_PREFIX};
 
 const ACTIVE_MODEL_LABEL: &str = "supernova-active-model";
 const CANARY_MODEL_LABEL: &str = "supernova-canary-model";
@@ -17,7 +17,7 @@ const PERCENT_PLACEHOLDER: &str = "${PERCENT}";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EasDistributorConfig {
     pub endpoint: String,
-    pub cluster_id: String,
+    pub region_id: String,
     pub service_name: String,
     pub initial_active_version: i32,
     pub initial_active_model: Option<String>,
@@ -47,13 +47,13 @@ impl RolloutBodyTemplate {
 
 impl EasDistributorConfig {
     pub fn aliyun(
-        cluster_id: impl Into<String>,
+        region_id: impl Into<String>,
         service_name: impl Into<String>,
         initial_active_version: i32,
     ) -> Self {
         Self {
             endpoint: format!("https://pai-eas.{DEFAULT_REGION_ID}.aliyuncs.com"),
-            cluster_id: cluster_id.into(),
+            region_id: region_id.into(),
             service_name: service_name.into(),
             initial_active_version,
             initial_active_model: None,
@@ -124,6 +124,9 @@ impl AliyunEasModelDistributor {
                 .previous_active_version
                 .is_some_and(|version| version <= 0)
             || state
+                .previous_active_version
+                .is_some_and(|version| version >= state.active_version)
+            || state
                 .canary_percent
                 .is_some_and(|percent| !(1..=99).contains(&percent))
             || state.canary_model.is_some() != state.canary_percent.is_some()
@@ -177,12 +180,16 @@ impl AliyunEasModelDistributor {
             .ok_or_else(|| format!("no EAS version mapped for model {model}"))
     }
 
-    fn update_labels(&self, labels: Value) -> Result<(), String> {
-        let path = format!(
-            "/api/v2/services/{}/{}/label",
-            encode_segment(&self.config.cluster_id),
+    fn service_path(&self, suffix: &str) -> String {
+        format!(
+            "/api/v2/services/{}/{}/{suffix}",
+            encode_segment(&self.config.region_id),
             encode_segment(&self.config.service_name)
-        );
+        )
+    }
+
+    fn update_labels(&self, labels: Value) -> Result<(), String> {
+        let path = self.service_path("label");
         self.client
             .request(
                 "PUT",
@@ -200,11 +207,7 @@ impl AliyunEasModelDistributor {
         if version <= 0 {
             return Err("EAS service version must be positive".into());
         }
-        let path = format!(
-            "/api/v2/services/{}/{}/version",
-            encode_segment(&self.config.cluster_id),
-            encode_segment(&self.config.service_name)
-        );
+        let path = self.service_path("version");
         self.client
             .request(
                 "PUT",
@@ -218,11 +221,22 @@ impl AliyunEasModelDistributor {
         Ok(())
     }
 
-    fn prepare_rollout_body(&self, model: &ModelVersion, percent: u8) -> Result<Value, String> {
-        self.prepare_rollout_body_values(model.as_str(), percent)
+    fn restore_after_promote_failure(&self, previous_version: i32) -> Result<(), String> {
+        let mut failures = Vec::new();
+        if let Err(error) = self.delete_rollout() {
+            failures.push(format!("remove rollout failed: {error}"));
+        }
+        if let Err(error) = self.update_version(previous_version) {
+            failures.push(format!("restore EAS version failed: {error}"));
+        }
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(failures.join("; "))
+        }
     }
 
-    fn prepare_rollout_body_values(&self, model: &str, percent: u8) -> Result<Value, String> {
+    fn prepare_rollout_body(&self, model: &str, percent: u8) -> Result<Value, String> {
         let template = self.config.rollout_body_template.as_ref().ok_or_else(|| {
             "EAS rollout body template is required for canary release".to_string()
         })?;
@@ -230,11 +244,7 @@ impl AliyunEasModelDistributor {
     }
 
     fn post_rollout(&self, body: &Value) -> Result<(), String> {
-        let path = format!(
-            "/api/v2/services/{}/{}/rollout",
-            encode_segment(&self.config.cluster_id),
-            encode_segment(&self.config.service_name)
-        );
+        let path = self.service_path("rollout");
         self.client
             .request(
                 "POST",
@@ -249,11 +259,7 @@ impl AliyunEasModelDistributor {
     }
 
     fn delete_rollout(&self) -> Result<(), String> {
-        let path = format!(
-            "/api/v2/services/{}/{}/rollout",
-            encode_segment(&self.config.cluster_id),
-            encode_segment(&self.config.service_name)
-        );
+        let path = self.service_path("rollout");
         self.client
             .request(
                 "DELETE",
@@ -282,7 +288,7 @@ impl ModelDistributor for AliyunEasModelDistributor {
             return Err("canary percent must be between 1 and 99".into());
         }
         self.model_version(model)?;
-        let rollout_body = self.prepare_rollout_body(model, percent)?;
+        let rollout_body = self.prepare_rollout_body(model.as_str(), percent)?;
         let previous_labels = self.current_labels();
         self.update_labels(rollout_labels(
             self.active_model.as_deref(),
@@ -304,14 +310,17 @@ impl ModelDistributor for AliyunEasModelDistributor {
     fn promote(&mut self, model: &ModelVersion) -> Result<(), String> {
         let eas_version = self.model_version(model)?;
         let previous_version = self.active_version;
-        let promote_body = self.prepare_rollout_body(model, 100)?;
+        if eas_version <= previous_version {
+            return Err("promote target EAS version must be newer than the active version".into());
+        }
+        let promote_body = self.prepare_rollout_body(model.as_str(), 100)?;
         self.post_rollout(&promote_body)?;
         if let Err(label_error) = self.update_labels(rollout_labels(Some(model.as_str()), None, 0))
         {
             return Err(with_compensation(
                 label_error,
-                "restore EAS version",
-                self.update_version(previous_version),
+                "restore previous EAS state",
+                self.restore_after_promote_failure(previous_version),
             ));
         }
         self.previous_active_version = Some(previous_version);
@@ -333,7 +342,7 @@ impl ModelDistributor for AliyunEasModelDistributor {
             {
                 let compensation = match (previous_canary_model, previous_canary_percent) {
                     (Some(model), Some(percent)) => self
-                        .prepare_rollout_body_values(&model, percent)
+                        .prepare_rollout_body(&model, percent)
                         .and_then(|body| self.post_rollout(&body)),
                     _ => Ok(()),
                 };
@@ -354,6 +363,11 @@ impl ModelDistributor for AliyunEasModelDistributor {
             return Err("no previous EAS version is available for rollback".into());
         };
         let current_version = self.active_version;
+        if previous_version >= current_version {
+            return Err(
+                "rollback target EAS version must be smaller than the active version".into(),
+            );
+        }
         self.update_version(previous_version)?;
         let previous_model = self.previous_active_model.clone();
         if let Err(label_error) =
@@ -428,12 +442,17 @@ fn substitute_rollout(value: &Value, model: &str, percent: u8) -> Value {
 }
 
 fn validate_config(config: &EasDistributorConfig) -> Result<(), AliyunError> {
-    if config.cluster_id.trim().is_empty()
+    if config.region_id.trim().is_empty()
         || config.service_name.trim().is_empty()
         || config.initial_active_version <= 0
     {
         return Err(AliyunError::InvalidConfig(
-            "EAS cluster, service name, and initial active version are required".into(),
+            "EAS region, service name, and initial active version are required".into(),
+        ));
+    }
+    if !config.service_name.starts_with(PROJECT_RESOURCE_PREFIX) {
+        return Err(AliyunError::InvalidConfig(
+            "EAS service name must be dedicated to Supernova and start with supernova-".into(),
         ));
     }
     if config.model_versions.values().any(|version| *version <= 0) {
@@ -463,7 +482,7 @@ mod tests {
     fn config(endpoint: String) -> EasDistributorConfig {
         let mut config = EasDistributorConfig {
             endpoint,
-            cluster_id: "cluster-1".into(),
+            region_id: DEFAULT_REGION_ID.into(),
             service_name: "supernova-inference".into(),
             initial_active_version: 1,
             initial_active_model: Some("model-a".into()),
@@ -547,6 +566,20 @@ mod tests {
         mismatched.initial_active_version = 2;
         mismatched.initial_active_model = Some("model-a".into());
         assert!(AliyunEasModelDistributor::new(credentials(), mismatched).is_err());
+
+        let mut foreign_service = config(server.base_url.clone());
+        foreign_service.service_name = "gantt-relay".into();
+        assert!(AliyunEasModelDistributor::new(credentials(), foreign_service).is_err());
+
+        let mut same_version = config(server.base_url.clone());
+        same_version.map_model("model-same", 1);
+        let mut distributor = AliyunEasModelDistributor::new(credentials(), same_version).unwrap();
+        assert!(
+            distributor
+                .promote(&ModelVersion::new("model-same").unwrap())
+                .is_err()
+        );
+        assert!(server.requests().is_empty());
     }
 
     #[test]
@@ -592,6 +625,7 @@ mod tests {
             .promote(&ModelVersion::new("model-b").unwrap())
             .unwrap_err();
         assert!(error.contains("label update failed"));
+        assert!(error.contains("remove rollout failed"));
         assert!(error.contains("restore EAS version failed"));
     }
 
@@ -638,6 +672,14 @@ mod tests {
                 previous_active_model: None,
                 canary_model: Some("missing".into()),
                 canary_percent: Some(10),
+            },
+            EasRolloutState {
+                active_version: 2,
+                active_model: Some("model-b".into()),
+                previous_active_version: Some(2),
+                previous_active_model: Some("model-b".into()),
+                canary_model: None,
+                canary_percent: None,
             },
         ] {
             assert!(distributor.restore_rollout_state(invalid).is_err());

@@ -9,7 +9,9 @@ use crate::credentials::AliyunCredentials;
 use crate::signers::{
     OssSigningInput, canonical_query, encode_path, encode_segment, oss4_authorization,
 };
-use crate::{AliyunError, validate_https_or_loopback_http};
+use crate::{
+    AliyunError, PROJECT_OBJECT_PREFIX, PROJECT_RESOURCE_PREFIX, validate_https_or_loopback_http,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OssPartitionConfig {
@@ -503,9 +505,14 @@ fn validate_partition_config(config: &OssPartitionConfig) -> Result<(), AliyunEr
         ));
     }
     validate_bucket_name(&config.bucket)?;
-    if !config.bucket.starts_with("supernova-") {
+    if !config.bucket.starts_with(PROJECT_RESOURCE_PREFIX) {
         return Err(AliyunError::InvalidConfig(
             "OSS bucket must be dedicated to Supernova and start with supernova-".into(),
+        ));
+    }
+    if !prefix.starts_with(PROJECT_OBJECT_PREFIX) {
+        return Err(AliyunError::InvalidConfig(
+            "OSS object prefix must belong to Supernova and start with supernova/".into(),
         ));
     }
     if config.kms_key_id.starts_with("alias/") {
@@ -567,7 +574,7 @@ fn retention_rules(config: &OssPartitionConfig, purpose: PackagePurpose) -> Vec<
 }
 
 fn build_lifecycle_xml(rules: &[OssLifecycleRule]) -> String {
-    let mut xml = String::from(r#"<?xml version="1.0" encoding="UTF-8"?><LifecycleConfiguration>"#);
+    let mut xml = String::from(r#"<LifecycleConfiguration>"#);
     for rule in rules {
         xml.push_str("<Rule><ID>");
         xml.push_str(&xml_escape(&rule.id));
@@ -754,6 +761,17 @@ mod tests {
                 .err()
                 .unwrap();
         assert!(error.to_string().contains("dedicated to Supernova"));
+
+        let mut foreign_prefix = config(&server, "inference", "key-1");
+        foreign_prefix.prefix = "other-project/inference".into();
+        let error = AliyunOssDataBackend::new(
+            credentials(),
+            foreign_prefix,
+            config(&server, "training", "key-2"),
+        )
+        .err()
+        .unwrap();
+        assert!(error.to_string().contains("object prefix"));
     }
 
     #[test]
@@ -901,6 +919,12 @@ mod tests {
             requests
                 .iter()
                 .all(|request| request.target.ends_with("?lifecycle"))
+        );
+        assert!(
+            requests
+                .iter()
+                .filter(|request| request.method == "PUT")
+                .all(|request| !String::from_utf8_lossy(&request.body).starts_with("<?xml"))
         );
     }
 }

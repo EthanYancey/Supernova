@@ -11,14 +11,17 @@ All notable changes use semantic versions. This project is currently pre-1.0 and
 
 ### Security
 
-- Aliyun credentials are loaded from standard environment variables and redacted from Debug output.
-- Runtime environment credentials require `ram_user` or `sts`; root credentials are rejected.
+- Aliyun credentials are loaded from standard environment variables, redacted from Debug output, and verified with STS `GetCallerIdentity`; root and unknown principals are rejected.
 - Inference and training OSS partitions reject shared KMS keys; OSS writes require SSE-KMS and forbid overwrite; deletion is verified by a follow-up HEAD request, and cleanup failures are surfaced.
-- OSS adapters require dedicated `supernova-*` buckets; lifecycle policies enforce 1-day inference, 60-day training, and 30-day backup retention.
+- OSS adapters require dedicated `supernova-*` buckets and `supernova/` object prefixes; PAI artifact/model, DLC gate report, EAS service, and ActionTrail resource scopes reject other-project values.
+- Lifecycle policies enforce 1-day inference, 60-day training, and 30-day backup retention.
+- EAS promotion requires a newer version, rollback requires a smaller version, and failed promotion compensation removes the rollout and restores the previous version.
 
 ### Known Limits
 
-- No Aliyun production resources were created and no live cloud write test was run. Real credentials, KMS activation, ActionTrail configuration, PAI resources, and EAS rollout body validation remain pending explicit approval.
+- A controlled `cn-shanghai` smoke run verified dedicated OSS SSE-KMS write/read/delete, four lifecycle rules, PAI model/version creation, resource-scoped ActionTrail lookup, and cleanup. It used only synthetic payloads and a dedicated temporary RAM identity.
+- Full live validation is still incomplete. The account allowed one KMS CMK, so training-key separation and KMS asymmetric verification were not exercised live. PAI model-version update was blocked by the account's missing `AliyunServiceRoleForPAIWorkspace`. No EAS service/compute or DLC compute resource existed, so real training execution and EAS rollout promote/rollback remain unverified.
+- The test KMS key is in the mandatory deletion window; the run did not claim immediate physical deletion for KMS.
 
 ## v0.1.0-alpha.1 - 2026-12-22
 

@@ -304,6 +304,8 @@ ModelOps
 - 首个真实云适配器目标为阿里云上海区域 `cn-shanghai`。
 - 数据面使用 OSS 与 KMS；模型仓库使用 PAI AIWorkspace；训练使用 PAI DLC；发布控制使用 PAI EAS；审计使用 ActionTrail。
 - 推理与训练分区使用 `supernova-*` 专用桶、不同 OSS 对象前缀和不同 KMS CMK，代码层拒绝共用同一密钥或使用非专用个人桶。
+- Supernova 云资源必须独立命名、独立授权、独立数据面与独立审计查询范围；不得复用或修改同账号内其他项目的 ECS、OSS、KMS、RAM、PAI Workspace、DLC、EAS、ActionTrail、域名、数据库、队列或凭据。
+- 云资源名统一使用 `supernova-*`，对象键使用 `supernova/`，并尽可能附加 `Project=Supernova` 与 `RunId=<run-id>` 标签。ActionTrail 只能按 `supernova-*` 或 `supernova/` 资源过滤，禁止账号级或仅按云服务名的查询。
 - 生产运行只允许最小权限 RAM 用户或短期 STS 凭据；禁止 root AccessKey。
 - 云端适配器只接收 0008A 已授权的最小数据包，不接收原始屏幕、像素或整屏字节。
 - 真实云资源创建、生产链测试和数据清理必须分别经过精确对象及清理方案确认。

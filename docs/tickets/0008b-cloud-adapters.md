@@ -8,13 +8,15 @@
 - 数据面使用 OSS、KMS；模型仓库使用 PAI AIWorkspace；训练使用 PAI DLC；带流量策略的发布控制使用 PAI EAS。
 - 云端审计使用 ActionTrail；长期程序凭据使用最小权限 RAM 用户，禁止 root AccessKey。
 - 不修改杭州区域既有个人博客 Bucket：`yancey-blog-images`、`yancey-blog-musics`。
+- 同账号其他项目必须保持隔离；尤其禁止复用或修改 Gantt Dashboard 的 `seekskills.online`、ECS `101.201.208.170`、`gantt-relay` 系统用户、`/opt/gantt-dashboard`、`/var/lib/gantt-relay`、SQLite 数据库、systemd/Caddy 配置、DirectMail 凭据与任何关联云资源。
+- Supernova 资源统一使用 `supernova-*` 名称，对象键使用 `supernova/`；云资源尽可能附加 `Project=Supernova`、`RunId=<run-id>` 标签。不同项目不共享 OSS、KMS、RAM、PAI Workspace、DLC、EAS、ActionTrail、队列、缓存、数据库或凭据。
 - 生产资源创建和任何真实云写入仍需专门的精确对象、验证路径和清理确认，不在代码开发阶段执行。
 
 ## 范围
 
 实现一个独立适配器 crate，将 0008A 的控制面 trait 映射到真实阿里云协议：
 
-- 环境变量凭据加载，Debug/错误文本不泄露 AccessKey Secret 或 STS Token。
+- 环境变量凭据加载，运行时通过 STS `GetCallerIdentity` 核对真实 RAM 用户/扮演角色 ARN；Debug/错误文本不泄露 AccessKey Secret 或 STS Token。
 - ACS3-HMAC-SHA256 的 RPC 与 ROA 请求签名，固定协议测试向量。
 - OSS V4 请求签名；KMS 服务端加密；不可覆盖写入；删除后再读取验证。
 - KMS `AsymmetricVerify` 验签，仅接受 64 位 SHA-256 摘要与 Base64 签名。
@@ -25,7 +27,7 @@
 - ActionTrail `LookupEvents` 服务端审计查询。
 - 阿里云错误映射为 0008A 可观察失败，不伪装云端成功。
 
-本轮不创建 OSS Bucket、KMS Key、PAI Workspace、DLC 作业、EAS 服务、ActionTrail Trail 或 RAM AccessKey。真实云联调在单独确认门后执行。
+开发实现本身不创建云资源。真实云联调只在单独确认门后，以精确资源、验证路径和清理清单执行。
 
 ## 依赖
 
@@ -67,12 +69,14 @@
 - DLC 非成功状态不能被映射为全部门禁通过；取消失败会返回错误。
 - EAS 灰度百分比限制在 1..99；提升/回滚写入明确目标版本。
 - 凭据 Secret/Token 在 Debug 输出和错误消息中保持脱敏。
-- `AliyunCredentials::from_env` 只接受 `SUPERNOVA_ALIYUN_PRINCIPAL_KIND=ram_user|sts`，拒绝 root、缺失 token 或错误组合；静态构造仅限测试，生产代码走 `from_env`、`from_ram_user` 或 `from_sts`。
-- OSS bucket 名在发出任何带签名请求前校验；写入失败后的补偿删除失败会合并到返回错误。
+- `AliyunCredentials::from_env` 是唯一公开凭据入口，只接受 `SUPERNOVA_ALIYUN_PRINCIPAL_KIND=ram_user|sts`，拒绝缺失 token/错误组合，并调用 STS `GetCallerIdentity` 拒绝 root 或无 `user/`、`assumed-role/` 的 ARN；`from_ram_user`/`from_sts` 仅作为内部单测构造，静态构造仅限测试。
+- OSS bucket 名与 `supernova/` 对象前缀在发出任何带签名请求前校验；写入失败后的补偿删除失败会合并到返回错误。
+- PAI 模型名、制品 Bucket 与制品路径、DLC 门禁 Bucket/前缀、EAS 服务名必须属于 `supernova-*` 或 `supernova/`；ActionTrail 只允许按 `supernova-*` 或 `supernova/` 资源名查询，禁止账号级和仅按云服务名查询。
 - DLC `Succeeded` 不能绕过门禁；缺少验签器、签名无效、未绑定 job 或未通过冻结 `GateReport` 时失败，门禁报告桶必须是 `supernova-*` 专用桶。
 - EAS 模板构造时要求同时包含 `${MODEL_VERSION}` 与 `${PERCENT}`，且在任何云写入前完成校验。
 - EAS 恢复快照逐项核对 model/version、previous 配对与 canary 映射。
 - EAS 正向提升使用 rollout 100%，canary 回滚删除 rollout，版本回退 API 只用于回到较小稳定版本。
+- EAS 提升目标版本必须大于当前版本，回滚目标必须更小，恢复快照拒绝非递减的 previous/active 组合；提升后 label 更新失败时补偿会删除 rollout 并尝试恢复旧版本，两个补偿失败都会合并报告。
 - ActionTrail 查询与 OSS Lifecycle apply/verify 均有本地 HTTP 契约测试。
 - `cargo fmt --all -- --check`、严格 Clippy 与 macOS/Windows 交叉编译通过。
 
@@ -80,9 +84,28 @@
 
 **极高，one-way-door。** 涉及真实屏幕隐私、云端数据、跨境、模型安全和删除承诺；本轮代码完成不等于生产安全认证。未获专项批准不得执行真实云资源写入或生产链测试。
 
-## 生产联调待办
+## 受控联调记录（2026-12-22）
 
-- 创建最小权限 RAM 用户与受保护凭据注入。
-- 启用 KMS、ActionTrail，创建专用 OSS、PAI Workspace、DLC 模板与 EAS 服务。
-- 用真实响应核对 `CreateServiceRollout` 的模板字段、EAS 提升语义与回滚路径。
-- 执行精确对象、验证路径、清理方案均已批准的最小生产链测试。
+### 隔离与清理
+
+- 测试 RunId：`supernova-dev-20261222-0105`；区域：`cn-shanghai`；负载仅为合成 JSON。
+- 预检发现并全程避开：Gantt Dashboard 北京 ECS `101.201.208.170`、RAM 用户 `gantt-directmail` 与策略 `GanttDirectMailSendOnly`；OSS `yancey-blog-images`、`yancey-blog-musics`。
+- 创建并清理：`supernova-dev-20261222-0105-inference|training|audit` 三个 OSS Bucket、专用 RAM 用户/策略/AccessKey、PAI Workspace `supernova_dev_20261222`、模型 `supernova-ui-dev-20261222` 与版本 `1.0.0_bbbbbbbbbbbb`。
+- 临时 AccessKey 已删除且在 Cloud Shell 中销毁；RAM 用户、策略、PAI 版本/模型/Workspace、OSS Bucket 删除均返回成功。
+- 清理后回读：OSS 只剩两个原博客 Bucket；RAM 只剩 `gantt-directmail` 和 `GanttDirectMailSendOnly`；上海 PAI Workspace 为空；EAS 服务为 0；北京 ECS 仍只有 Gantt 实例；无 ActionTrail Trail。
+- KMS 服务已启用，唯一推理测试密钥已进入 7 天计划删除，状态为 `PendingDeletion`，删除时间 `2026-12-29T01:26:11Z`；未声称已物理删除。
+
+### 真实 API 结果
+
+- OSS：`online`、`index`、`cache`、`backup` 四个对象写入成功；读回均为 `x-oss-server-side-encryption=KMS` 且 KeyId 匹配；第二次写入被禁止覆盖；4 条生命周期规则读回一致；删除后 `object_exists` 全为 false。
+- 真实 OSS 拒绝带 `<?xml ...?>` 声明的 Lifecycle 请求体并返回 `MalformedXml`；去掉 XML 声明后服务端接受。适配器已修复并增加回归断言。
+- PAI：Workspace、Model、ModelVersion 创建成功。真实 API 拒绝 `FrameworkType=Pytorch`，合法值为 `PyTorch`；适配器已修复并增加回归断言。该手工探针早于复审后的路径门禁；最终代码要求制品 URI 路径也位于 `supernova/` 下。
+- ActionTrail：按 `supernova-dev-20261222-0105-inference` 查询只返回该 Bucket 的 6 条事件，未混入其他项目资源。
+
+### 尚未完成的生产验证
+
+- 账号 KMS 配额拒绝了第二把 CMK（`Rejected.LimitExceeded`），因此双 CMK 分区、训练桶写入和 KMS `AsymmetricVerify` 正路径没有真实联调；代码层仍拒绝共用同一 KeyId。
+- PAI 版本更新被账号缺少 `AliyunServiceRoleForPAIWorkspace` 阻断；这不是请求体字段错误，后续需由账号管理员或控制台补齐服务链接角色后再验。
+- 上海 EAS Resources/Services 均为空，DLC 也无默认 Workspace；未创建付费计算或空壳服务，因此真实 DLC 训练与 EAS `CreateServiceRollout` 提升/回滚仍需在具备计算资源后完成。
+- EAS 适配器核对的是 `CreateServiceRollout`/标签/版本的提交响应；异步 rollout 的最终健康状态读取与自动回滚仍需真实 EAS 响应补齐，当前不能把请求成功等同于实例已健康。
+- 上述项目完成前，0008B 只能标记为“适配器完成，部分生产链已验证”，不能标记为完整生产联调完成或 v1.0.0 就绪。
