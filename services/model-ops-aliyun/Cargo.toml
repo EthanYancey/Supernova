@@ -1,0 +1,18 @@
+[package]
+name = "supernova-model-ops-aliyun"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+hex.workspace = true
+hmac = "0.12"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+supernova-model-ops = { path = "../model-ops" }
+supernova-model-router = { path = "../../crates/model-router" }
+thiserror.workspace = true
+ureq = { version = "2.12", default-features = false, features = ["native-tls"] }
+url = "2"

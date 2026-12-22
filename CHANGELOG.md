@@ -2,6 +2,24 @@
 
 All notable changes use semantic versions. This project is currently pre-1.0 and does not promise compatibility for development-era snapshots.
 
+## Unreleased
+
+### Added
+
+- Alibaba Cloud `cn-shanghai` adapter crate for signed ACS3/OSS V4 requests, OSS KMS-encrypted partitioned package storage and lifecycle retention, KMS asymmetric verification, PAI AIWorkspace model registration, PAI DLC training polling/cancellation with signed structured gate reports, typed PAI EAS rollout control, and ActionTrail lookup.
+- ModelOps asynchronous training polling with `poll` as the single training-backend entry point, including a retryable state so transient cloud errors do not permanently fail running jobs.
+
+### Security
+
+- Aliyun credentials are loaded from standard environment variables and redacted from Debug output.
+- Runtime environment credentials require `ram_user` or `sts`; root credentials are rejected.
+- Inference and training OSS partitions reject shared KMS keys; OSS writes require SSE-KMS and forbid overwrite; deletion is verified by a follow-up HEAD request, and cleanup failures are surfaced.
+- OSS adapters require dedicated `supernova-*` buckets; lifecycle policies enforce 1-day inference, 60-day training, and 30-day backup retention.
+
+### Known Limits
+
+- No Aliyun production resources were created and no live cloud write test was run. Real credentials, KMS activation, ActionTrail configuration, PAI resources, and EAS rollout body validation remain pending explicit approval.
+
 ## v0.1.0-alpha.1 - 2026-12-22
 
 ### Added

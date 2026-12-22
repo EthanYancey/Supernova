@@ -13,8 +13,9 @@ Supernova is a visual structure and task-contract engine for human-agent collabo
 - **Task contracts and context bridge**: JSON as the machine source of truth, Markdown generated from JSON, approval state gates, evidence hashes, target assets, and portable context bundles.
 - **Local project/replay/export**: revisioned local project store, offline evidence replay, integrity checks, and self-contained export bundles.
 - **ModelOps control plane**: asynchronous candidate layer, consent epochs, 30-second routed inference grants, minimal opaque data packages, 24-hour/60-day retention rules, deletion and backup retry state, training gates, signing verification, canary promotion, compensation, and rollback.
+- **Alibaba Cloud adapter crate**: signed ACS3/OSS V4 HTTP adapters for OSS data partitions and lifecycle retention, KMS verification, PAI AIWorkspace model registry, PAI DLC training with signed structured gate reports, PAI EAS typed rollout control, and ActionTrail audit lookup. No production resources or credentials are configured in this repository.
 
-All external storage, training, signing, and distribution currently use deterministic adapters. No real cloud upload, training job, KMS/HSM integration, or model deployment is included.
+Offline operation still uses deterministic adapters by default. Runtime environment credentials require `SUPERNOVA_ALIYUN_PRINCIPAL_KIND=ram_user` or `sts` plus the standard `ALIBABA_CLOUD_*` variables; root credentials are rejected by the environment loader. OSS adapters only accept dedicated `supernova-*` bucket names. The adapters compile and pass loopback contract tests, but production resource provisioning, live credentials, KMS activation, ActionTrail, EAS rollout schema validation, and end-to-end cloud validation remain pending.
 
 ## Not Yet Complete
 
@@ -23,7 +24,7 @@ All external storage, training, signing, and distribution currently use determin
 - Real macOS-authorized-window and Windows-device end-to-end validation.
 - Cold-start and dual-platform P95 release measurements.
 - Complex semantic/alpha/transparent shape masks.
-- Real cloud data intake, KMS/HSM, training, signing, deployment, and backup deletion adapters.
+- Live Aliyun integration: RAM least-privilege credentials, OSS buckets, independent KMS keys, PAI workspace, DLC template, EAS service, ActionTrail, and production cleanup validation.
 - Canvas, game, video, voice, PSD/SVG export, and pixel-level editing are outside v1.0.0.
 
 ## Workspace
@@ -36,6 +37,7 @@ All external storage, training, signing, and distribution currently use determin
 | Workbench contract | `apps/desktop` |
 | Task and project handoff | `crates/task-contract`, `crates/context-bridge`, `crates/project-store`, `crates/export-bundle` |
 | Candidate and model control plane | `crates/candidate-engine`, `crates/model-router`, `services/model-ops` |
+| Alibaba Cloud adapters | `services/model-ops-aliyun` |
 
 ## Verify
 

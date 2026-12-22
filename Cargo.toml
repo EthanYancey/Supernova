@@ -21,6 +21,7 @@ members = [
   "crates/corrections",
   "crates/task-contract",
   "services/model-ops",
+  "services/model-ops-aliyun",
 ]
 
 [workspace.package]

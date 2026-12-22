@@ -133,7 +133,7 @@ impl SignatureVerifier for DeterministicSignatureVerifier {
 
 pub trait TrainingBackend {
     fn start(&mut self, job_id: &TrainingJobId, packages: &[PackageId]) -> Result<(), String>;
-    fn evaluate(&mut self, job_id: &TrainingJobId) -> Result<GateReport, String>;
+    fn poll(&mut self, job_id: &TrainingJobId) -> Result<TrainingPoll, String>;
     fn cancel(&mut self, job_id: &TrainingJobId, reason: &str) -> Result<(), String>;
 }
 
@@ -145,13 +145,13 @@ impl TrainingBackend for DeterministicTrainingBackend {
         Ok(())
     }
 
-    fn evaluate(&mut self, _job_id: &TrainingJobId) -> Result<GateReport, String> {
-        Ok(GateReport {
+    fn poll(&mut self, _job_id: &TrainingJobId) -> Result<TrainingPoll, String> {
+        Ok(TrainingPoll::Completed(GateReport {
             benchmark_id: "deterministic-frozen-benchmark".into(),
             benchmark_passed: true,
             regression_passed: true,
             privacy_security_passed: true,
-        })
+        }))
     }
 
     fn cancel(&mut self, _job_id: &TrainingJobId, _reason: &str) -> Result<(), String> {
@@ -234,6 +234,13 @@ impl GateReport {
             && self.regression_passed
             && self.privacy_security_passed
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TrainingPoll {
+    Pending,
+    Retryable { message: String },
+    Completed(GateReport),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -880,8 +887,27 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
 
     pub fn run_training(&mut self, job_id: &TrainingJobId, at_ms: i64) -> Result<(), OpsError> {
         self.start_training(job_id, at_ms)?;
-        let gates = match self.training_backend.evaluate(job_id) {
-            Ok(gates) => gates,
+        match self.poll_training(job_id, at_ms)? {
+            TrainingPoll::Pending | TrainingPoll::Retryable { .. } | TrainingPoll::Completed(_) => {
+                Ok(())
+            }
+        }
+    }
+
+    pub fn poll_training(
+        &mut self,
+        job_id: &TrainingJobId,
+        at_ms: i64,
+    ) -> Result<TrainingPoll, OpsError> {
+        let job = self
+            .training
+            .get(job_id)
+            .ok_or_else(|| OpsError::UnknownTrainingJob(job_id.clone()))?;
+        if job.state != TrainingState::Running {
+            return Err(OpsError::InvalidTrainingTransition);
+        }
+        let poll = match self.training_backend.poll(job_id) {
+            Ok(poll) => poll,
             Err(error) => {
                 if let Some(job) = self.training.get_mut(job_id) {
                     job.state = TrainingState::Failed {
@@ -897,7 +923,15 @@ impl<B: DataBackend, V: SignatureVerifier> ModelOps<B, V> {
                 return Err(OpsError::Backend(error));
             }
         };
-        self.finish_training(job_id, gates, at_ms)
+        match poll {
+            TrainingPoll::Pending => Ok(TrainingPoll::Pending),
+            TrainingPoll::Retryable { message } => Ok(TrainingPoll::Retryable { message }),
+            TrainingPoll::Completed(gates) => {
+                let result = TrainingPoll::Completed(gates.clone());
+                self.finish_training(job_id, gates, at_ms)?;
+                Ok(result)
+            }
+        }
     }
 
     fn finish_training(
@@ -1426,6 +1460,36 @@ mod tests {
         DeterministicModelOps::deterministic(consent)
     }
 
+    #[derive(Default)]
+    struct PendingTrainingBackend {
+        polls: u8,
+    }
+
+    impl TrainingBackend for PendingTrainingBackend {
+        fn start(
+            &mut self,
+            _job_id: &TrainingJobId,
+            _packages: &[PackageId],
+        ) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn poll(&mut self, _job_id: &TrainingJobId) -> Result<TrainingPoll, String> {
+            self.polls = self.polls.saturating_add(1);
+            match self.polls {
+                1 | 3 => Ok(TrainingPoll::Pending),
+                2 => Ok(TrainingPoll::Retryable {
+                    message: "temporary provider error".into(),
+                }),
+                _ => Ok(TrainingPoll::Completed(passed_gates())),
+            }
+        }
+
+        fn cancel(&mut self, _job_id: &TrainingJobId, _reason: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
     fn promote_model(
         ops: &mut DeterministicModelOps,
         name: &str,
@@ -1448,6 +1512,46 @@ mod tests {
         ops.start_canary(&model, 10, created_at_ms).unwrap();
         ops.promote_canary(&model, created_at_ms).unwrap();
         model
+    }
+
+    #[test]
+    fn async_training_pending_is_not_marked_failed() {
+        let mut ops = authorized();
+        ops.training_backend = Box::new(PendingTrainingBackend::default());
+        let pkg = package(PackagePurpose::Training, 1);
+        ops.intake(pkg.clone(), 1).unwrap();
+        let job = TrainingJobId::new("async-training").unwrap();
+        ops.queue_training(job.clone(), vec![pkg.package_id().clone()], 1)
+            .unwrap();
+        ops.run_training(&job, 2).unwrap();
+        assert_eq!(
+            ops.training.get(&job).unwrap().state,
+            TrainingState::Running
+        );
+        assert_eq!(
+            ops.poll_training(&job, 3).unwrap(),
+            TrainingPoll::Retryable {
+                message: "temporary provider error".into()
+            }
+        );
+        assert_eq!(
+            ops.training.get(&job).unwrap().state,
+            TrainingState::Running
+        );
+        assert_eq!(ops.poll_training(&job, 4).unwrap(), TrainingPoll::Pending);
+        assert!(matches!(
+            ops.poll_training(&job, 5).unwrap(),
+            TrainingPoll::Completed(GateReport {
+                benchmark_passed: true,
+                regression_passed: true,
+                privacy_security_passed: true,
+                ..
+            })
+        ));
+        assert!(matches!(
+            ops.training.get(&job).unwrap().state,
+            TrainingState::Evaluated { .. }
+        ));
     }
 
     #[test]
