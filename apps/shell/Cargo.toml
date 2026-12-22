@@ -1,0 +1,12 @@
+[package]
+name = "supernova-shell"
+version.workspace = true
+edition.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde.workspace = true
+supernova-capture = { path = "../../crates/capture" }
+tauri = { version = "2", features = [] }

@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Supernova Capture</title>
+  <style>
+    :root { color-scheme: light dark; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    body { margin: 0; padding: 24px; background: #10131a; color: #f4f7fb; }
+    main { max-width: 392px; margin: auto; }
+    h1 { margin: 0 0 6px; font-size: 22px; }
+    p { color: #aab5c8; line-height: 1.45; }
+    #card { margin: 20px 0; padding: 16px; border: 1px solid #34405a; border-radius: 12px; background: #171d29; }
+    #dot { display: inline-block; width: 10px; height: 10px; margin-right: 8px; border-radius: 50%; background: #7f8ca5; }
+    #card.ready #dot { background: #45d483; }
+    #card.blocked #dot { background: #ff6b6b; }
+    #card.paused #dot { background: #ffc857; }
+    #state { font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
+    #details { margin: 12px 0 0; color: #c8d2e4; }
+    .actions { display: flex; gap: 10px; }
+    button { flex: 1; padding: 10px 12px; border: 1px solid #4a5b7a; border-radius: 8px; background: #23304a; color: inherit; font-weight: 650; cursor: pointer; }
+    button:hover { background: #2e4062; }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Supernova Capture</h1>
+    <p>Local screen evidence only. Sensitive surfaces pause capture before pixels are read.</p>
+    <section id="card">
+      <div><span id="dot"></span><span id="state" aria-live="polite">starting</span></div>
+      <p id="details">Waiting for capture status.</p>
+    </section>
+    <div class="actions">
+      <button id="pause" type="button">Pause</button>
+      <button id="resume" type="button">Resume</button>
+      <button id="clear" type="button">Clear</button>
+    </div>
+  </main>
+  <script>
+    const tauri = window.__TAURI__;
+    const card = document.querySelector('#card');
+    const state = document.querySelector('#state');
+    const details = document.querySelector('#details');
+    const pause = document.querySelector('#pause');
+    const resume = document.querySelector('#resume');
+    const clear = document.querySelector('#clear');
+
+    function controlsForState(value) {
+      const idle = value === 'watching' || value === 'ready';
+      return { pauseDisabled: value === 'paused', resumeDisabled: idle };
+    }
+
+    for (const [value, expected] of [
+      ['ready', [false, true]],
+      ['watching', [false, true]],
+      ['paused', [true, false]],
+      ['secure_input', [false, false]],
+      ['unknown_privacy', [false, false]],
+    ]) {
+      const actual = controlsForState(value);
+      if (actual.pauseDisabled !== expected[0] || actual.resumeDisabled !== expected[1]) {
+        throw new Error(`invalid controls for ${value}`);
+      }
+    }
+
+    function render(view) {
+      state.textContent = view.state.replaceAll('_', ' ');
+      details.textContent = `${view.bufferedFrames} frame(s), ${view.bufferedBytes} byte(s) in memory`;
+      card.className = ['ready', 'watching', 'paused'].includes(view.state) ? view.state : 'blocked';
+      const controls = controlsForState(view.state);
+      pause.disabled = controls.pauseDisabled;
+      resume.disabled = controls.resumeDisabled;
+    }
+
+    async function invoke(command) {
+      try { render(await tauri.core.invoke(command)); }
+      catch (error) { details.textContent = String(error); }
+    }
+
+    pause.addEventListener('click', () => invoke('pause_capture'));
+    resume.addEventListener('click', () => invoke('resume_capture'));
+    clear.addEventListener('click', () => invoke('clear_capture'));
+    tauri.event.listen('capture-status', event => render(event.payload));
+    invoke('get_capture_status');
+  </script>
+</body>
+</html>

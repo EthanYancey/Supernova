@@ -9,6 +9,7 @@ All notable changes use semantic versions. This project is currently pre-1.0 and
 - Typed PAI EAS `DescribeServiceRollout` observation for Pending, Running, Paused, Completed, and Failed phases, revision identifiers, and replica progress. Unknown or malformed states fail closed, and explicit reconciliation rolls Failed canary or active releases back to the previous state.
 - Windows capture privacy inspection now checks the active input desktop, each observed window's display affinity, and UI Automation's focused-element `CurrentIsPassword` property. `Winlogon` secure desktops and focused password fields pause capture, non-zero display affinity marks a protected window, and missing or unknown inspection state fails closed before pixels are requested.
 - Added a macOS Seatbelt audit for the capture test binaries. The script proves a writable path and loopback bind outside the sandbox, verifies both are denied inside it, then runs synthetic capture and boundary tests with OS-enforced `file-write*` and `network*` denial.
+- Added the minimal `supernova-shell` Tauri 2 desktop window. It binds live capture status, buffered frame/byte counts, and Pause, Resume, and Clear controls to the Rust capture core.
 
 ### Verified
 

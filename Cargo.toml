@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
   "apps/desktop",
+  "apps/shell",
   "crates/archive",
   "crates/capture",
   "crates/context-bridge",
