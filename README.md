@@ -6,7 +6,7 @@ Supernova is a visual structure and task-contract engine for human-agent collabo
 
 ## What Works
 
-- **Privacy-gated capture buffer**: 5-second in-memory screen buffer with adaptive sampling, pause/clear controls, and fail-closed sensitive-window handling. macOS checks secure input, session lock, and window sharing; Windows checks the active input desktop and capture-excluding window affinity.
+- **Privacy-gated capture buffer**: 5-second in-memory screen buffer with adaptive sampling, pause/clear controls, and fail-closed sensitive-window handling. macOS checks secure input, session lock, and window sharing; Windows checks the active input desktop, UI Automation focused password fields, and capture-excluding window affinity.
 - **Evidence and versions**: immutable frozen evidence, up to 8 base-tree versions and depth 4, explicit regeneration feedback, and independent user-correction layers.
 - **Observed structure v2**: accessibility-first structure on macOS and Windows, deterministic pixel fallback, occlusion/Z evidence, explicit unknown regions, checksum-bound crops and masks, and strict provenance separation.
 - **Headless workbench model**: view-only expand/collapse, regeneration state machine, calibration samples, version switch/compare/rollback, conflict confirmation, and auditable snapshots.
