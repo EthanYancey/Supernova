@@ -47,6 +47,12 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 ```
 
+On macOS, audit the capture core with OS-enforced file-write and network denial:
+
+```bash
+scripts/audit_capture_memory_only_macos.sh
+```
+
 Windows cross-target checks used during v0.1.0-alpha.2 development:
 
 ```bash

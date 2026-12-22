@@ -34,6 +34,7 @@
 - macOS 已接入安全输入、锁屏会话和窗口共享状态检查。无法完成平台检查时保持 `unknown_privacy`，不会抓取像素。
 - Windows 已接入原生隐私检查：读取当前输入桌面名称，查询观察窗口的 `GetWindowDisplayAffinity`，并通过 UI Automation `GetFocusedElement().CurrentIsPassword()` 读取焦点控件的密码分类。只读取布尔分类，不读取输入值、选中文本或光标。仅在桌面为 `Default`、affinity 查询成功且密码属性探测成功时放行普通窗口；affinity 非零（包括 `WDA_MONITOR` 与 `WDA_EXCLUDEFROMCAPTURE`）标为受保护内容；密码字段标为安全输入并暂停；`Winlogon` 安全桌面保守标记为锁屏/系统授权并暂停；任何缺失、空焦点或未知探测状态保持 `unknown_privacy`。桌面句柄在成功打开后的所有路径关闭，COM 初始化成功时配对反初始化。
 - Windows 检查已通过宿主机分类单测、`x86_64-pc-windows-gnu` 交叉编译及双目标严格 Clippy；尚无 Windows 实机授权窗口、浏览器/Electron/Win32 密码框、安全桌面或受保护窗口运行证据。探测不可用会按规则阻止采集，真实应用兼容性和每次轮询创建 COM/UIA 对象的性能影响仍需实机测量；不得把它描述为已实测的全面 DRM 检测。
+- macOS Seatbelt 运行期审计已加入 `scripts/audit_capture_memory_only_macos.sh`。脚本先在沙箱外确认探针目录可写、回环地址可绑定，再确认沙箱内文件写入和网络绑定都被拒绝，随后在 `network*` 与 `file-write*` 均拒绝的操作系统沙箱中运行 capture 单元测试和内存边界测试；合成帧采样、隐私暂停、5 秒过期、冻结与失败关闭均通过。该证据只覆盖测试二进制内的确定性采集核心，不覆盖真实 `xcap` 后端、桌面壳、Windows、系统分页、休眠或崩溃转储。
 - 当前未完成：Windows 上述原生检查的实机验证；桌面壳层对状态流和按钮的实际绑定；显式自启动入口；受控真实录屏与操作系统级磁盘/网络监控。
 - 默认缓冲字节上限为 512 MiB，超过后清空并进入 `memory_budget_exceeded`。该值不是最终发布预算，待 ticket 0001 数据回填。
 
