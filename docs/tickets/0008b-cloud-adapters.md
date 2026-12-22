@@ -107,10 +107,43 @@
 - PAI：Workspace、Model、ModelVersion 创建成功。真实 API 拒绝 `FrameworkType=Pytorch`，合法值为 `PyTorch`；适配器已修复并增加回归断言。该手工探针早于复审后的路径门禁；最终代码要求制品 URI 路径也位于 `supernova/` 下。
 - ActionTrail：按 `supernova-dev-20261222-0105-inference` 查询只返回该 Bucket 的 6 条事件，未混入其他项目资源。
 
-### 尚未完成的生产验证
+### 当轮尚未完成的生产验证（后续状态见下节）
 
 - 账号 KMS 配额拒绝了第二把 CMK（`Rejected.LimitExceeded`），因此双 CMK 分区、训练桶写入和 KMS `AsymmetricVerify` 正路径没有真实联调；代码层仍拒绝共用同一 KeyId。
 - PAI 版本更新被账号缺少 `AliyunServiceRoleForPAIWorkspace` 阻断；这不是请求体字段错误，后续需由账号管理员或控制台补齐服务链接角色后再验。
 - 上海 EAS Resources/Services 均为空，DLC 也无默认 Workspace；未创建付费计算或空壳服务，因此真实 DLC 训练与 EAS `CreateServiceRollout` 提升/回滚仍需在具备计算资源后完成。
 - EAS 适配器现已通过 CLI 官方元数据核对 `DescribeServiceRollout` 的 `Rollout.Status` 五态、revision 与副本字段，并提供强类型观察；真实 EAS 服务响应与达到 Failed 后的控制面自动回滚仍需计算资源补齐，当前不能把提交成功等同于实例已健康。
 - 上述项目完成前，0008B 只能标记为“适配器完成，部分生产链已验证”，不能标记为完整生产联调完成或 v1.0.0 就绪。
+
+## 后续受控验证与决策（2026-12-23 CST）
+
+本轮只使用合成元数据。`BenchmarkPassed=true`、`metrics=1` 等值仅是 API 契约探针字段，不是模型评测结果、训练产物或发布批准。
+
+### PAI ModelVersion Update：已验证并清理
+
+- 先用只读 `ListWorkspaces` 确认 `cn-shanghai` 返回 0 个 Workspace；随后创建隔离 Workspace `supernova_dev_1716`（ID `1635303`），没有复用冲突的旧名称。
+- 创建 `supernova-ui-dev-20261222-1716` 模型和版本 `1.0.0_aaaaaaaaaaaa`，初始 `ApprovalStatus=Pending`。请求体沿用适配器的合法 `PyTorch` 值、合成模型元数据，以及 `supernova-*` 名称、`supernova/` 制品路径门禁。
+- 新 Workspace 名本身没有解除更新错误。`UpdateModelVersion` 仍返回 `EntityNotExist.Role`，缺失角色是 `AliyunServiceRoleForPAIWorkspace`。
+- 阿里云官方服务关联角色文档说明该角色应由 PAI 服务创建；对丢失授权，应通过服务授权入口恢复，不应手工伪造同名普通角色。通过 RAM `CreateServiceLinkedRole`、服务身份 `aiworkspace.pai.aliyuncs.com` 创建官方服务关联角色成功。PAI 控制台开通基础服务时另创建了 `AliyunServiceRoleForPaiAutoML` 与 `AliyunServiceRoleForPaiEas`；未创建 root AccessKey。
+- 角色就绪后重试 `UpdateModelVersion` 返回成功，RequestId `01A29ECA-212D-5F4B-97EE-0E69B48A99A0`。随后 `ListModelVersions` 读回同一版本为 `ApprovalStatus=Approved`、`ExtraInfo.SupernovaStatus=signed`，更新后的描述与指标存在。由此确认真实阻断是服务关联角色，不是新 Workspace 名、版本名或请求体。
+- 清理：删除版本、模型、Workspace 均成功；清理后 `ListWorkspaces` 回读 `total=0`，EAS 服务数回读 0，OSS 仍只有原先两个博客 Bucket。DLC `ListJobs` 因无默认 Workspace 返回 `OperationForbidden`，本轮未创建 DLC 模板、作业或计算资源。
+- 保留：官方 PAI/RAM 服务关联角色属于账号级平台授权，供 PAI 功能持续使用。它们不是 Supernova 的长期程序凭据；长期应用凭据边界不变。
+
+### KMS：查到付费路径，本轮不购买
+
+- `DescribeKey` 回读唯一测试密钥仍为 `PendingDeletion`，计划删除时间 `2026-12-29T01:26:11Z`；`Origin=Aliyun_KMS`、`ProtectionLevel=HSM`、`KeyUsage=ENCRYPT/DECRYPT`。它占着当前账号可用 CMK 配额，也不是 `SIGN/VERIFY` 用途密钥。
+- `ListKmsInstances` 回读 0 个实例，`GetDefaultKmsInstance` 返回空。控制台明确提示共享版 KMS 已进入 EOFS/EOS 阶段并要求迁移至 KMS 实例；未找到旧共享版自助提高 CMK 数量的免费入口，也未提交工单或申请配额。
+- 只读打开上海地域“购买专属 KMS → 软件密钥管理”报价页，未加入清单、未购买。页面默认推荐配置选择 1 个月时显示 `¥6,497.00`；关闭可选国密模块后仍显示 `¥5,997.00`。该数字是当时页面报价，未逐项压到最低配置，续费与价格变化以阿里云下单页为准。
+- 决策：本轮不购买专属 KMS、不申请提额。成本与当前只做契约验证的收益不匹配。后续若要完成双 CMK、训练隔离与 `AsymmetricVerify` 正路径，需要你明确选择付费专属 KMS，或授权另询是否有临时测试配额；在此之前继续保留“未做真实验签正路径”的限制。
+
+### DLC / EAS 付费算力：本轮不创建
+
+- 官方公开计费资料显示：DLC 公共资源按任务占用时长计费，任务结束或停止后停费；上海 `ecs.g6.2xlarge`（8 vCPU/32 GB）文档示例为 `2.02 CNY/小时`，示例 1 分 15 秒约 `0.042 CNY`，属低成本容器训练入口。
+- EAS 公共资源按实例占用分钟计费；官方文档示例费率为 CPU `0.194 CNY/核/小时`、内存 `0.024 CNY/GB/小时`，例如 2 核 4 GB 约为 `0.484 CNY/小时`。资源拉起即计费，即使没有调用；启动失败在资源占用期间也计费，异常时最多自动重试 48 小时，必须停止或删除服务才停费。系统盘和公网、OSS、SLS 等可能另计费。Serverless 低调用模式在官方文档中仅明确列 SDWebUI，不能假定适用于 Supernova 服务。
+- 当前收益仍受限：DLC 适配器需要预先存在的模板、可运行镜像/命令和写入 `supernova/` 门禁报告的真实作业，完成后还必须通过可信 `AsymmetricVerify`；现有唯一密钥处于加密用途删除窗口。EAS 适配器需要已创建的服务、至少两个可用模型版本、可加载制品与 rollout 模板；本轮代码只覆盖更新/观察/回滚，不负责创建首个 EAS 服务。
+- 决策：暂不创建最小 DLC 作业或 EAS 付费服务，不为一个尚不能闭环的探针占用计费资源。先补齐可验签密钥、训练模板/镜像、EAS 初始服务和模型制品；之后可在你确认具体规格、地域、小时上限与删除责任后，再开一个仅运行数分钟的公共 CPU 资源做真实 `CreateJob/GetJob/CancelJob` 与 `DescribeServiceRollout` 五态探针。
+
+### 更新后的边界
+
+- 0008B 已补上真实 PAI 版本更新与官方角色恢复证据，但仍是“适配器完成，部分生产链已验证”。
+- 未完成：第二把 CMK、训练桶写入、KMS `AsymmetricVerify` 正路径、真实 DLC 训练作业、真实 EAS 服务创建/rollout 提升/失败回滚。不得把本轮合成 `Approved` 元数据或公开报价视为这些能力的生产证据。

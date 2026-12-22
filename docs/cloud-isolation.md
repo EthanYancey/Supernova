@@ -26,6 +26,7 @@
 - 长期程序身份只能是专用最小权限 RAM 用户；短期任务可使用专用 RAM 角色签发的 STS 凭据。禁止 root AccessKey。
 - 每个凭据只授予当前用途必需的动作和资源 ARN；不得使用账户级通配权限。
 - 生产联调前后都执行账号资源清单核对，确认没有触碰其他项目资源。
+- PAI 官方服务关联角色是平台级身份，不是可复用程序凭据。受控重试通过 RAM `CreateServiceLinkedRole` 为服务身份 `aiworkspace.pai.aliyuncs.com` 创建 `AliyunServiceRoleForPAIWorkspace`；PAI 控制台开通时另建了 `AliyunServiceRoleForPaiAutoML` 与 `AliyunServiceRoleForPaiEas`。这些角色保留给对应官方服务，不创建 root AccessKey，也不把它们当作 Supernova 应用凭据。
 
 ## 代码门禁
 

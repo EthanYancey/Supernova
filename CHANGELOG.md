@@ -8,6 +8,11 @@ All notable changes use semantic versions. This project is currently pre-1.0 and
 
 - Typed PAI EAS `DescribeServiceRollout` observation for Pending, Running, Paused, Completed, and Failed phases, revision identifiers, and replica progress. Unknown or malformed states fail closed, and explicit reconciliation rolls Failed canary or active releases back to the previous state.
 
+### Verified
+
+- A controlled `cn-shanghai` PAI retry created the official `AliyunServiceRoleForPAIWorkspace` service-linked role, updated a synthetic model version in a new `supernova_dev_1716` workspace, read back `Approved`, and deleted the version, model, and workspace. The synthetic gate values exercise API metadata only and are not model-quality evidence.
+- No KMS plan was purchased and no DLC/EAS paid compute or job was created. The account's single legacy KMS key remains `PendingDeletion`; Shanghai dedicated KMS pricing and the prerequisites for a useful DLC/EAS run are recorded in the 0008B ticket.
+
 ## v0.1.0-alpha.2 - 2026-12-22
 
 ### Added
