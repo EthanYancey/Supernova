@@ -6,7 +6,10 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use supernova_capture::{CaptureController, CapturePolicy, CaptureStatus, PrivacyPolicy};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::image::Image;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{TrayIcon, TrayIconBuilder};
+use tauri::{App, AppHandle, Emitter, Manager, State, Wry};
 
 #[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,6 +37,13 @@ impl From<CaptureStatus> for CaptureView {
 struct ShellState {
     controller: Arc<Mutex<CaptureController>>,
     status: Arc<Mutex<CaptureView>>,
+    tray_sync: Arc<Mutex<TraySyncState>>,
+}
+
+#[derive(Default)]
+struct TraySyncState {
+    synced_state: Option<String>,
+    last_error: Option<String>,
 }
 
 impl ShellState {
@@ -42,14 +52,158 @@ impl ShellState {
             .status
             .lock()
             .map_err(|_| "capture status lock poisoned")?;
-        if *status == view {
+        let changed = *status != view;
+        if changed {
+            *status = view.clone();
+        }
+        drop(status);
+        self.sync_tray(app, &view.state);
+        if !changed {
             return Ok(());
         }
-        *status = view.clone();
-        drop(status);
         app.emit("capture-status", view)
             .map_err(|error| error.to_string())
     }
+
+    fn sync_tray(&self, app: &AppHandle, state: &str) {
+        let Some(tray) = app.try_state::<TrayHandles>() else {
+            return;
+        };
+        let Ok(mut sync) = self.tray_sync.lock() else {
+            return;
+        };
+        if sync.synced_state.as_deref() == Some(state) {
+            return;
+        }
+        match tray.update(state) {
+            Ok(()) => {
+                sync.synced_state = Some(state.to_owned());
+                sync.last_error = None;
+            }
+            Err(error) => {
+                if sync.last_error.as_deref() != Some(error.as_str()) {
+                    eprintln!("tray update failed; will retry: {error}");
+                    sync.last_error = Some(error);
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum CaptureAction {
+    Pause,
+    Resume,
+    Clear,
+}
+
+fn apply_action(
+    app: &AppHandle,
+    state: &ShellState,
+    action: CaptureAction,
+) -> Result<CaptureView, String> {
+    let view = match action {
+        CaptureAction::Pause => update_capture(state, CaptureController::pause)?,
+        CaptureAction::Resume => update_capture(state, CaptureController::resume)?,
+        CaptureAction::Clear => update_capture(state, CaptureController::clear)?,
+    };
+    state.publish(app, view.clone())?;
+    Ok(view)
+}
+
+#[derive(Clone)]
+struct TrayHandles {
+    icon: TrayIcon<Wry>,
+    pause: MenuItem<Wry>,
+    resume: MenuItem<Wry>,
+}
+
+impl TrayHandles {
+    fn new(app: &App) -> tauri::Result<Self> {
+        let pause = MenuItem::with_id(app, "tray-pause", "Pause Capture", true, None::<&str>)?;
+        let resume = MenuItem::with_id(app, "tray-resume", "Resume Capture", false, None::<&str>)?;
+        let clear = MenuItem::with_id(app, "tray-clear", "Clear Buffer", true, None::<&str>)?;
+        let separator = PredefinedMenuItem::separator(app)?;
+        let show = MenuItem::with_id(app, "tray-show", "Show Supernova", true, None::<&str>)?;
+        let quit = MenuItem::with_id(app, "tray-quit", "Quit Supernova", true, None::<&str>)?;
+        let menu = Menu::with_items(app, &[&pause, &resume, &clear, &separator, &show, &quit])?;
+        let icon = TrayIconBuilder::with_id("capture-status-tray")
+            .menu(&menu)
+            .icon(tray_icon("watching"))
+            .tooltip(tray_tooltip("watching"))
+            .on_menu_event(|app, event| match event.id().as_ref() {
+                "tray-pause" | "tray-resume" | "tray-clear" => {
+                    let action = match event.id().as_ref() {
+                        "tray-pause" => CaptureAction::Pause,
+                        "tray-resume" => CaptureAction::Resume,
+                        _ => CaptureAction::Clear,
+                    };
+                    let state = app.state::<ShellState>();
+                    let _ = apply_action(app, &state, action);
+                }
+                "tray-show" => {
+                    if let Some(window) = app.get_webview_window("main") {
+                        let _ = window.unminimize();
+                        let _ = window.show();
+                        let _ = window.set_focus();
+                    }
+                }
+                "tray-quit" => app.exit(0),
+                _ => {}
+            })
+            .build(app)?;
+        Ok(Self {
+            icon,
+            pause,
+            resume,
+        })
+    }
+
+    fn update(&self, state: &str) -> Result<(), String> {
+        let paused = state == "paused";
+        let idle = matches!(state, "watching" | "ready");
+        self.pause
+            .set_enabled(!paused)
+            .map_err(|error| error.to_string())?;
+        self.resume
+            .set_enabled(!idle)
+            .map_err(|error| error.to_string())?;
+        self.icon
+            .set_icon(Some(tray_icon(state)))
+            .map_err(|error| error.to_string())?;
+        self.icon
+            .set_tooltip(Some(tray_tooltip(state)))
+            .map_err(|error| error.to_string())
+    }
+}
+
+fn tray_color(state: &str) -> [u8; 4] {
+    match state {
+        "ready" => [69, 212, 131, 255],
+        "watching" => [127, 140, 165, 255],
+        "paused" => [255, 200, 87, 255],
+        _ => [255, 107, 107, 255],
+    }
+}
+
+fn tray_icon(state: &str) -> Image<'static> {
+    let color = tray_color(state);
+    let mut rgba = vec![0u8; 16 * 16 * 4];
+    for y in 0..16i32 {
+        for x in 0..16i32 {
+            let dx = x * 2 - 15;
+            let dy = y * 2 - 15;
+            if dx * dx + dy * dy <= 12 * 12 {
+                let offset = ((y * 16 + x) * 4) as usize;
+                rgba[offset..offset + 4].copy_from_slice(&color);
+            }
+        }
+    }
+    Image::new_owned(rgba, 16, 16)
+}
+
+fn tray_tooltip(state: &str) -> String {
+    format!("Supernova Capture: {}", state.replace('_', " "))
 }
 
 fn update_capture(
@@ -75,23 +229,17 @@ fn get_capture_status(state: State<'_, ShellState>) -> Result<CaptureView, Strin
 
 #[tauri::command]
 fn pause_capture(app: AppHandle, state: State<'_, ShellState>) -> Result<CaptureView, String> {
-    let view = update_capture(&state, CaptureController::pause)?;
-    state.publish(&app, view.clone())?;
-    Ok(view)
+    apply_action(&app, &state, CaptureAction::Pause)
 }
 
 #[tauri::command]
 fn resume_capture(app: AppHandle, state: State<'_, ShellState>) -> Result<CaptureView, String> {
-    let view = update_capture(&state, CaptureController::resume)?;
-    state.publish(&app, view.clone())?;
-    Ok(view)
+    apply_action(&app, &state, CaptureAction::Resume)
 }
 
 #[tauri::command]
 fn clear_capture(app: AppHandle, state: State<'_, ShellState>) -> Result<CaptureView, String> {
-    let view = update_capture(&state, CaptureController::clear)?;
-    state.publish(&app, view.clone())?;
-    Ok(view)
+    apply_action(&app, &state, CaptureAction::Clear)
 }
 
 fn main() {
@@ -103,8 +251,11 @@ fn main() {
             let state = ShellState {
                 controller: Arc::new(Mutex::new(controller)),
                 status: Arc::new(Mutex::new(initial)),
+                tray_sync: Arc::new(Mutex::new(TraySyncState::default())),
             };
             app.manage(state.clone());
+            let tray = TrayHandles::new(app)?;
+            app.manage(tray);
 
             let app_handle = app.handle().clone();
             thread::spawn(move || {
@@ -145,6 +296,7 @@ mod tests {
         ShellState {
             status: Arc::new(Mutex::new(CaptureView::from(controller.status()))),
             controller: Arc::new(Mutex::new(controller)),
+            tray_sync: Arc::new(Mutex::new(TraySyncState::default())),
         }
     }
 
@@ -163,5 +315,18 @@ mod tests {
         let cleared = update_capture(&state, CaptureController::clear).unwrap();
         assert_eq!(cleared.state, "watching");
         assert_eq!(cleared.buffered_bytes, 0);
+    }
+
+    #[test]
+    fn tray_icon_and_tooltip_follow_capture_state() {
+        assert_eq!(tray_color("ready"), [69, 212, 131, 255]);
+        assert_eq!(tray_color("watching"), [127, 140, 165, 255]);
+        assert_eq!(tray_color("paused"), [255, 200, 87, 255]);
+        assert_eq!(tray_color("secure_input"), [255, 107, 107, 255]);
+        assert_eq!(
+            tray_tooltip("secure_input"),
+            "Supernova Capture: secure input"
+        );
+        assert_eq!(tray_icon("ready").rgba().len(), 16 * 16 * 4);
     }
 }

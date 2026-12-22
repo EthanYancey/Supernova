@@ -36,8 +36,8 @@
 - Windows 检查已通过宿主机分类单测、`x86_64-pc-windows-gnu` 交叉编译及双目标严格 Clippy；尚无 Windows 实机授权窗口、浏览器/Electron/Win32 密码框、安全桌面或受保护窗口运行证据。探测不可用会按规则阻止采集，真实应用兼容性和每次轮询创建 COM/UIA 对象的性能影响仍需实机测量；不得把它描述为已实测的全面 DRM 检测。
 - macOS Seatbelt 运行期审计已加入 `scripts/audit_capture_memory_only_macos.sh`。脚本先在沙箱外确认探针目录可写、回环地址可绑定，再确认沙箱内文件写入和网络绑定都被拒绝，随后在 `network*` 与 `file-write*` 均拒绝的操作系统沙箱中运行 capture 单元测试和内存边界测试；合成帧采样、隐私暂停、5 秒过期、冻结与失败关闭均通过。默认证据覆盖测试二进制内的确定性采集核心；可选真实 `xcap` 模式见下，均不覆盖桌面壳、Windows、系统分页、休眠或崩溃转储。
 - 真实 macOS `xcap` 探针使用只含合成文本的前台 TextEdit 窗口完成运行；窗口 `CGWindowSharingState=1`。旧规则把 `<2` 都视为受保护，导致普通 TextEdit 被误挡为 `ProtectedContent`；修正为 `0 (kCGWindowSharingNone)` 阻止读取，`1 (ReadOnly)` 与 `2 (ReadWrite)` 可读，缺失或未文档化值保持未知并失败关闭。修正后普通模式与 Seatbelt 禁写禁网模式均实际返回 `Captured(Accepted)`、静止重复帧与 `Ready`，并冻结出非空 1 帧证据。探针不输出像素，临时窗口和文件随后关闭清理。真实后端审计入口使用显式 `--with-real-xcap` 与 `SUPERNOVA_XCAP_AUDIT_FOREGROUND_IS_SYNTHETIC=1` 防误触，并强制检查 `Captured(Accepted)` 及非零冻结帧，不能只凭退出码通过。
-- 新增 `apps/shell` Tauri 2 最小原生窗口：后台按 125 ms 轮询 `CaptureController` 并发送 `capture-status` 事件，前端显示状态、帧数和字节数；Pause、Resume、Clear 命令直接调用 Rust 控制器并读回状态。轮询失败也发布当前状态，因此显示 `capture_unavailable`，不保留过期的 `ready`。macOS 实际启动成功；运行期间真实 `xcap` 探针将 Supernova 自身前台窗口识别为可采集并冻结非空证据。Rust 自动化验证三个命令的状态转换，前端自检按钮规则；WebView 真实按钮点击尚未自动化。完整桌面工作台见 `0010-desktop-shell.md`。
-- 当前未完成：Windows 上述原生检查的实机验证；托盘/后台常驻状态指示、冻结/纠错工作台与系统剪贴板接线；显式自启动入口；更广泛真实应用、动态变化、多显示器录制与 Windows 操作系统级磁盘/网络监控。
+- 新增 `apps/shell` Tauri 2 最小原生窗口与系统托盘：后台按 125 ms 轮询 `CaptureController`，仅内容变化时发送 `capture-status`；前端显示状态、帧数和字节数，Pause、Resume、Clear 命令与托盘菜单复用 Rust 控制器动作。托盘图标按 `ready/watching/paused/阻止` 显示绿/灰/黄/红，tooltip 与菜单可用性随状态更新。轮询失败也发布当前状态，因此显示 `capture_unavailable`，不保留过期的 `ready`。macOS 实际启动成功并保持事件循环；真实 `xcap` 探针将 Supernova 自身前台窗口识别为可采集并冻结非空证据。Rust 自动化验证命令状态与托盘外观；原生托盘菜单和 WebView 按钮真实点击尚未自动化。完整桌面工作台见 `0010-desktop-shell.md`。
+- 当前未完成：Windows 上述原生检查的实机验证；隐藏/关闭窗口后的后台常驻策略、冻结/纠错工作台与系统剪贴板接线；显式自启动入口；更广泛真实应用、动态变化、多显示器录制与 Windows 操作系统级磁盘/网络监控。
 - 默认缓冲字节上限为 512 MiB，超过后清空并进入 `memory_budget_exceeded`。该值不是最终发布预算，待 ticket 0001 数据回填。
 
 ## 风险
