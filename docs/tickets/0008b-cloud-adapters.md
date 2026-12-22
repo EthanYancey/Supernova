@@ -24,6 +24,7 @@
 - PAI DLC 模板作业启动、状态映射、失败映射与取消；完成报告必须由配置的可信 `SignatureVerifier` 验签。
 - PAI EAS 强类型 rollout 模板、灰度百分比、100% 提升 rollout、回滚和可恢复状态快照；`UpdateServiceVersion` 只用于回退。
 - PAI EAS `DescribeServiceRollout` 强类型状态观察，显式区分 Pending、Running、Paused、Completed、Failed，并返回 revision 与副本进度；未知状态 fail closed。
+- PAI EAS 显式协调入口 `reconcile_rollout`：观察 Failed 时自动执行 canary 或 active 回滚；其他相位只返回观察，不改变本地状态。
 - OSS Lifecycle 保留策略：推理 1 天、训练 60 天、备份 30 天，并可从服务端读取校验。
 - ActionTrail `LookupEvents` 服务端审计查询。
 - 阿里云错误映射为 0008A 可观察失败，不伪装云端成功。
@@ -70,6 +71,7 @@
 - DLC 非成功状态不能被映射为全部门禁通过；取消失败会返回错误。
 - EAS 灰度百分比限制在 1..99；提升/回滚写入明确目标版本。
 - EAS rollout 状态观察测试覆盖官方五态、Completed 健康判定、请求方法与路径，以及未知 Phase/负副本数 fail closed。
+- `reconcile_rollout` 测试覆盖 Failed 自动回滚与补偿失败上抛；Pending/Running/Paused/Completed 不触发写请求。
 - 凭据 Secret/Token 在 Debug 输出和错误消息中保持脱敏。
 - `AliyunCredentials::from_env` 是唯一公开凭据入口，只接受 `SUPERNOVA_ALIYUN_PRINCIPAL_KIND=ram_user|sts`，拒绝缺失 token/错误组合，并调用 STS `GetCallerIdentity` 拒绝 root 或无 `user/`、`assumed-role/` 的 ARN；`from_ram_user`/`from_sts` 仅作为内部单测构造，静态构造仅限测试。
 - OSS bucket 名与 `supernova/` 对象前缀在发出任何带签名请求前校验；写入失败后的补偿删除失败会合并到返回错误。

@@ -56,6 +56,8 @@ pub enum AliyunError {
     Serialization(String),
     #[error("unexpected Aliyun response: {0}")]
     UnexpectedResponse(&'static str),
+    #[error("Aliyun operation failed: {0}")]
+    Operation(String),
 }
 
 pub(crate) fn validate_https_or_loopback_http(

@@ -149,6 +149,7 @@ impl AliyunEasModelDistributor {
         }
     }
 
+    /// Reads current rollout status without changing local or remote state.
     pub fn observe_rollout(&self) -> Result<EasRolloutObservation, AliyunError> {
         let response = self.client.request(
             "GET",
@@ -159,6 +160,33 @@ impl AliyunEasModelDistributor {
             None,
         )?;
         parse_rollout_observation(&response)
+    }
+
+    /// Reconciles a remote Failed rollout through the existing rollback path.
+    ///
+    /// The returned observation is the pre-rollback snapshot that triggered
+    /// reconciliation. Non-Failed phases are returned without state mutation.
+    pub fn reconcile_rollout(&mut self) -> Result<EasRolloutObservation, AliyunError> {
+        let observation = self.observe_rollout()?;
+        if observation.phase != EasRolloutPhase::Failed {
+            return Ok(observation);
+        }
+        let rollback_model = self
+            .canary_model
+            .clone()
+            .or_else(|| self.previous_active_version.and(self.active_model.clone()));
+        let Some(model_name) = rollback_model else {
+            return Err(AliyunError::Operation(
+                "failed EAS rollout has no rollback target".into(),
+            ));
+        };
+        let model = ModelVersion::new(&model_name).map_err(|error| {
+            AliyunError::InvalidConfig(format!("invalid EAS model name: {error}"))
+        })?;
+        self.rollback(&model).map_err(|error| {
+            AliyunError::Operation(format!("automatic EAS rollback failed: {error}"))
+        })?;
+        Ok(observation)
     }
 
     pub fn restore_rollout_state(&mut self, state: EasRolloutState) -> Result<(), AliyunError> {
@@ -768,6 +796,155 @@ mod tests {
             .is_err()
         );
         assert!(parse_rollout_observation(&json!({"Rollout": {}})).is_err());
+    }
+
+    #[test]
+    fn reconcile_failed_canary_rolls_back_rollout_and_labels() {
+        let server = TestServer::start(|request| {
+            match request.headers.get("x-acs-action").map(String::as_str) {
+                Some("DescribeServiceRollout") => {
+                    TestResponse::json(200, json!({"Rollout": {"Status": {"Phase": "Failed"}}}))
+                }
+                Some("DeleteServiceRollout") | Some("UpdateServiceLabel") => {
+                    TestResponse::json(200, json!({}))
+                }
+                _ => TestResponse::status(500),
+            }
+        });
+        let mut distributor =
+            AliyunEasModelDistributor::new(credentials(), config(server.base_url.clone())).unwrap();
+        distributor
+            .restore_rollout_state(EasRolloutState {
+                active_version: 1,
+                active_model: Some("model-a".into()),
+                previous_active_version: None,
+                previous_active_model: None,
+                canary_model: Some("model-b".into()),
+                canary_percent: Some(20),
+            })
+            .unwrap();
+
+        let observation = distributor.reconcile_rollout().unwrap();
+        assert_eq!(observation.phase, EasRolloutPhase::Failed);
+        assert_eq!(distributor.rollout_state().canary_model, None);
+        assert_eq!(distributor.rollout_state().canary_percent, None);
+        assert_eq!(
+            server
+                .requests()
+                .iter()
+                .filter_map(|request| request.headers.get("x-acs-action").map(String::as_str))
+                .collect::<Vec<_>>(),
+            vec![
+                "DescribeServiceRollout",
+                "DeleteServiceRollout",
+                "UpdateServiceLabel"
+            ]
+        );
+    }
+
+    #[test]
+    fn reconcile_failed_active_restores_previous_smaller_version() {
+        let server = TestServer::start(|request| {
+            match request.headers.get("x-acs-action").map(String::as_str) {
+                Some("DescribeServiceRollout") => {
+                    TestResponse::json(200, json!({"Rollout": {"Status": {"Phase": "Failed"}}}))
+                }
+                Some("UpdateServiceVersion") | Some("UpdateServiceLabel") => {
+                    TestResponse::json(200, json!({}))
+                }
+                _ => TestResponse::status(500),
+            }
+        });
+        let mut distributor =
+            AliyunEasModelDistributor::new(credentials(), config(server.base_url.clone())).unwrap();
+        distributor
+            .restore_rollout_state(EasRolloutState {
+                active_version: 2,
+                active_model: Some("model-b".into()),
+                previous_active_version: Some(1),
+                previous_active_model: Some("model-a".into()),
+                canary_model: None,
+                canary_percent: None,
+            })
+            .unwrap();
+
+        let observation = distributor.reconcile_rollout().unwrap();
+        assert_eq!(observation.phase, EasRolloutPhase::Failed);
+        assert_eq!(distributor.rollout_state().active_version, 1);
+        assert_eq!(
+            distributor.rollout_state().active_model.as_deref(),
+            Some("model-a")
+        );
+        assert_eq!(distributor.rollout_state().previous_active_version, None);
+        assert_eq!(
+            server
+                .requests()
+                .iter()
+                .filter_map(|request| request.headers.get("x-acs-action").map(String::as_str))
+                .collect::<Vec<_>>(),
+            vec![
+                "DescribeServiceRollout",
+                "UpdateServiceVersion",
+                "UpdateServiceLabel"
+            ]
+        );
+    }
+
+    #[test]
+    fn reconcile_non_failed_rollout_does_not_mutate_or_write() {
+        for phase in ["Pending", "Running", "Paused", "Completed"] {
+            let server = TestServer::start(move |_| {
+                TestResponse::json(200, json!({"Rollout": {"Status": {"Phase": phase}}}))
+            });
+            let mut distributor =
+                AliyunEasModelDistributor::new(credentials(), config(server.base_url.clone()))
+                    .unwrap();
+            let before = distributor.rollout_state();
+            let observation = distributor.reconcile_rollout().unwrap();
+            assert_eq!(distributor.rollout_state(), before);
+            assert!(!observation.is_terminal() || phase == "Completed");
+            let requests = server.requests();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(
+                requests[0].headers.get("x-acs-action").map(String::as_str),
+                Some("DescribeServiceRollout")
+            );
+        }
+    }
+
+    #[test]
+    fn reconcile_rollout_surfaces_compensation_failure_without_local_mutation() {
+        let server = TestServer::start(|request| {
+            match request.headers.get("x-acs-action").map(String::as_str) {
+                Some("DescribeServiceRollout") => {
+                    TestResponse::json(200, json!({"Rollout": {"Status": {"Phase": "Failed"}}}))
+                }
+                Some("DeleteServiceRollout") => TestResponse::json(
+                    500,
+                    json!({"Code": "InternalError", "Message": "rollout delete failed"}),
+                ),
+                _ => TestResponse::status(500),
+            }
+        });
+        let mut distributor =
+            AliyunEasModelDistributor::new(credentials(), config(server.base_url.clone())).unwrap();
+        distributor
+            .restore_rollout_state(EasRolloutState {
+                active_version: 1,
+                active_model: Some("model-a".into()),
+                previous_active_version: None,
+                previous_active_model: None,
+                canary_model: Some("model-b".into()),
+                canary_percent: Some(20),
+            })
+            .unwrap();
+
+        let error = distributor.reconcile_rollout().unwrap_err().to_string();
+        assert!(error.contains("automatic EAS rollback failed"));
+        assert!(error.contains("rollout delete failed"));
+        let state = distributor.rollout_state();
+        assert_eq!(state.canary_model.as_deref(), Some("model-b"));
+        assert_eq!(state.canary_percent, Some(20));
     }
 
     #[test]

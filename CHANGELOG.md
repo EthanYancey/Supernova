@@ -6,7 +6,7 @@ All notable changes use semantic versions. This project is currently pre-1.0 and
 
 ### Added
 
-- Typed PAI EAS `DescribeServiceRollout` observation for Pending, Running, Paused, Completed, and Failed phases, revision identifiers, and replica progress. Unknown or malformed states fail closed.
+- Typed PAI EAS `DescribeServiceRollout` observation for Pending, Running, Paused, Completed, and Failed phases, revision identifiers, and replica progress. Unknown or malformed states fail closed, and explicit reconciliation rolls Failed canary or active releases back to the previous state.
 
 ## v0.1.0-alpha.2 - 2026-12-22
 
