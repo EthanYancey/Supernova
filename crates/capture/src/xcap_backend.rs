@@ -186,7 +186,104 @@ fn platform_secure_input_active() -> bool {
     unsafe { IsSecureEventInputEnabled() != 0 }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+fn platform_privacy_inspection(window_id: u32) -> PrivacyInspection {
+    classify_windows_privacy(
+        platform_input_desktop_name().as_deref(),
+        platform_window_display_affinity(window_id),
+    )
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn classify_windows_privacy(
+    input_desktop_name: Option<&str>,
+    display_affinity: Option<u32>,
+) -> PrivacyInspection {
+    match input_desktop_name {
+        Some(name) if name.eq_ignore_ascii_case("Default") => match display_affinity {
+            Some(affinity) => PrivacyInspection {
+                verified: true,
+                secure_input_active: false,
+                lock_screen_active: false,
+                system_authorization_active: false,
+                protected_content_active: affinity != 0,
+            },
+            None => unverified_privacy_inspection(),
+        },
+        Some(name) if name.eq_ignore_ascii_case("Winlogon") => PrivacyInspection {
+            verified: true,
+            secure_input_active: false,
+            lock_screen_active: true,
+            system_authorization_active: true,
+            protected_content_active: display_affinity.is_some_and(|affinity| affinity != 0),
+        },
+        _ => unverified_privacy_inspection(),
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn unverified_privacy_inspection() -> PrivacyInspection {
+    PrivacyInspection {
+        verified: false,
+        secure_input_active: false,
+        lock_screen_active: false,
+        system_authorization_active: false,
+        protected_content_active: false,
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn platform_input_desktop_name() -> Option<String> {
+    use std::ffi::c_void;
+
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::StationsAndDesktops::{
+        CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, GetUserObjectInformationW,
+        OpenInputDesktop, UOI_NAME,
+    };
+
+    // SAFETY: No inherited handle is requested and the returned desktop is
+    // closed below on every path after a successful call.
+    let desktop =
+        unsafe { OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS) }.ok()?;
+    let mut buffer = [0u16; 256];
+    // SAFETY: The desktop handle is live, the buffer is writable for its full
+    // byte length, and no length pointer is requested.
+    let read = unsafe {
+        GetUserObjectInformationW(
+            HANDLE(desktop.0),
+            UOI_NAME,
+            Some(buffer.as_mut_ptr().cast::<c_void>()),
+            (buffer.len() * std::mem::size_of::<u16>()) as u32,
+            None,
+        )
+    };
+    // SAFETY: The handle came from OpenInputDesktop and is closed once here.
+    let _ = unsafe { CloseDesktop(desktop) };
+    read.ok()?;
+    let length = buffer
+        .iter()
+        .position(|unit| *unit == 0)
+        .unwrap_or(buffer.len());
+    String::from_utf16(&buffer[..length]).ok()
+}
+
+#[cfg(target_os = "windows")]
+fn platform_window_display_affinity(window_id: u32) -> Option<u32> {
+    use std::ffi::c_void;
+
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowDisplayAffinity;
+
+    let hwnd = HWND(window_id as usize as *mut c_void);
+    let mut affinity = 0u32;
+    // SAFETY: The HWND came from xcap's live window observation; a stale or
+    // invalid handle makes the API fail and the caller treats privacy as unknown.
+    unsafe { GetWindowDisplayAffinity(hwnd, &mut affinity) }.ok()?;
+    Some(affinity)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn platform_privacy_inspection(_window_id: u32) -> PrivacyInspection {
     PrivacyInspection {
         verified: false,
@@ -194,5 +291,43 @@ fn platform_privacy_inspection(_window_id: u32) -> PrivacyInspection {
         lock_screen_active: false,
         system_authorization_active: false,
         protected_content_active: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_default_desktop_requires_affinity_and_marks_nonzero_protected() {
+        let unknown = classify_windows_privacy(Some("Default"), None);
+        assert!(!unknown.verified);
+        assert!(!unknown.protected_content_active);
+
+        let ordinary = classify_windows_privacy(Some("default"), Some(0));
+        assert!(ordinary.verified);
+        assert!(!ordinary.protected_content_active);
+
+        for affinity in [1, 17, 18] {
+            let protected = classify_windows_privacy(Some("Default"), Some(affinity));
+            assert!(protected.verified);
+            assert!(protected.protected_content_active);
+        }
+    }
+
+    #[test]
+    fn windows_secure_desktop_or_missing_name_fails_closed() {
+        let secure = classify_windows_privacy(Some("Winlogon"), None);
+        assert!(secure.verified);
+        assert!(secure.lock_screen_active);
+        assert!(secure.system_authorization_active);
+
+        for name in [None, Some(""), Some("UnexpectedDesktop")] {
+            let unknown = classify_windows_privacy(name, Some(0));
+            assert!(!unknown.verified);
+            assert!(!unknown.lock_screen_active);
+            assert!(!unknown.system_authorization_active);
+            assert!(!unknown.protected_content_active);
+        }
     }
 }
