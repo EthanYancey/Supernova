@@ -91,12 +91,24 @@ fn platform_privacy_inspection(window_id: u32) -> PrivacyInspection {
     let secure_input_active = platform_secure_input_active();
     let lock_screen = platform_lock_screen_state();
     let window_sharing = platform_window_sharing_state(window_id);
+    let protected_content = macos_window_sharing_blocks_capture(window_sharing);
     PrivacyInspection {
-        verified: lock_screen.is_some() && window_sharing.is_some(),
+        verified: lock_screen.is_some() && protected_content.is_some(),
         secure_input_active,
         lock_screen_active: lock_screen.unwrap_or(false),
         system_authorization_active: false,
-        protected_content_active: window_sharing.is_some_and(|state| state < 2),
+        protected_content_active: protected_content.unwrap_or(false),
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn macos_window_sharing_blocks_capture(window_sharing: Option<i32>) -> Option<bool> {
+    // kCGWindowSharingNone (0) denies reads. ReadOnly (1) is normal for
+    // capturable application windows, and ReadWrite (2) also permits reads.
+    match window_sharing {
+        Some(0) => Some(true),
+        Some(1 | 2) => Some(false),
+        _ => None,
     }
 }
 
@@ -336,6 +348,16 @@ fn platform_privacy_inspection(_window_id: u32) -> PrivacyInspection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn macos_only_none_window_sharing_blocks_capture() {
+        assert_eq!(macos_window_sharing_blocks_capture(Some(0)), Some(true));
+        assert_eq!(macos_window_sharing_blocks_capture(Some(1)), Some(false));
+        assert_eq!(macos_window_sharing_blocks_capture(Some(2)), Some(false));
+        for unknown in [None, Some(-1), Some(3)] {
+            assert_eq!(macos_window_sharing_blocks_capture(unknown), None);
+        }
+    }
 
     #[test]
     fn windows_default_desktop_requires_affinity_and_marks_nonzero_protected() {

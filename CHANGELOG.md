@@ -15,6 +15,10 @@ All notable changes use semantic versions. This project is currently pre-1.0 and
 - A controlled `cn-shanghai` PAI retry created the official `AliyunServiceRoleForPAIWorkspace` service-linked role, updated a synthetic model version in a new `supernova_dev_1716` workspace, read back `Approved`, and deleted the version, model, and workspace. The synthetic gate values exercise API metadata only and are not model-quality evidence.
 - No KMS plan was purchased and no DLC/EAS paid compute or job was created. The account's single legacy KMS key remains `PendingDeletion`; Shanghai dedicated KMS pricing and the prerequisites for a useful DLC/EAS run are recorded in the 0008B ticket.
 
+### Fixed
+
+- macOS capture privacy now treats `kCGWindowSharingNone` (`0`) as protected, `ReadOnly` (`1`) and `ReadWrite` (`2`) as readable, and missing or undocumented values as unknown/fail-closed. `ReadOnly` is normal for capturable application windows and previously caused a real TextEdit window to be incorrectly blocked.
+
 ## v0.1.0-alpha.2 - 2026-12-22
 
 ### Added

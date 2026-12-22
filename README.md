@@ -53,6 +53,8 @@ On macOS, audit the capture core with OS-enforced file-write and network denial:
 scripts/audit_capture_memory_only_macos.sh
 ```
 
+With a non-sensitive synthetic window kept in the foreground, add `--with-real-xcap` and set `SUPERNOVA_XCAP_AUDIT_FOREGROUND_IS_SYNTHETIC=1`. The script refuses the real-capture mode without that assertion.
+
 Windows cross-target checks used during v0.1.0-alpha.2 development:
 
 ```bash
