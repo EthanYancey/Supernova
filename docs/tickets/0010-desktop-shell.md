@@ -14,11 +14,12 @@
 - 页面持续显示状态、内存帧数和字节数，并提供 Pause、Resume、Clear 按钮。
 - 系统托盘图标按状态变色并显示 tooltip：`ready` 绿、`watching` 灰、`paused` 黄、阻止/错误红。
 - 托盘菜单提供 Pause Capture、Resume Capture、Clear Buffer、Show Supernova、Quit Supernova；状态变化时同步按钮可用性、图标和 tooltip。
+- 关闭主窗口只隐藏窗口，不停止采集或移除托盘；托盘 Show 恢复窗口，托盘 Quit 才正常退出并释放内存。
 
 ## 非目标
 
 - 完整结构工作台、项目打开/保存、版本树、任务合同编辑与导出。
-- 隐藏/关闭窗口后的纯后台常驻策略与悬浮层；当前托盘存在，但主窗口仍为应用入口。
+- 登录自启动后的后台常驻与悬浮层。
 - 显式自启动设置、安装包、代码签名、公证与自动更新。
 
 ## 数据流与失败模式
@@ -37,6 +38,7 @@ CaptureController 轮询线程
 - 页面声明 `lang="en"`，并配置仅本地资源、内联样式/脚本与 Tauri IPC 的显式 CSP。
 - 托盘图标、tooltip 与菜单可用性仅随状态码变化更新，不随帧计数刷新。
 - 托盘更新失败只记录去重错误并每轮重试，不阻断窗口状态事件或采集轮询。
+- `CloseRequested` 被阻止并改为隐藏窗口；只有显式退出才结束轮询和释放控制器。
 - 冻结、任务合同和云端能力不在本票范围。
 
 ## 验收
@@ -50,11 +52,11 @@ CaptureController 轮询线程
 
 - 已新增 `apps/shell`、`tauri.conf.json`、`capabilities/main.json`、`ui/index.html` 及 32×32 PNG/ICO 图标。
 - 已启用 Tauri `tray-icon`，在 setup 阶段创建托盘并注入应用状态；窗口按钮和托盘菜单复用同一控制器动作与发布路径。
-- macOS 原生窗口与托盘应用实际启动并保持事件循环运行，无启动错误。此前无托盘的窗口版本运行期间，`xcap_probe` 输出 `Captured(Accepted)` 并冻结 1 帧；托盘版本未重跑该探针。随后停止进程。未通过自动化点击原生托盘菜单。
+- macOS 原生窗口与托盘应用实际启动并保持事件循环运行，无启动错误；托盘版本运行期间 `xcap_probe` 输出 `Captured(Accepted)` 并冻结 1 帧，随后停止进程。关闭隐藏与托盘恢复/退出已编译，未通过自动化点击窗口关闭按钮或原生托盘菜单。
 - 全工作区 163 项测试通过；Rust 单测验证 Pause → Resume → Clear 驱动真实控制器状态，以及四态托盘颜色、tooltip、图标数据。前端启动时自检按钮可用性规则。`supernova-shell` 宿主机严格 Clippy 通过。
 - Windows 交叉 Clippy 在 `tauri-build` 生成 Windows Resource 时被本机缺少 `x86_64-w64-mingw32-windres` 阻断，未宣称 Windows 壳已交叉编译或实机验证。
 - 未通过 WebView 自动点击 Pause/Resume/Clear；Rust 命令与控制器状态转换已有自动化覆盖，DOM 按钮事件和 IPC 的端到端自动化留待后续桌面测试工具。
 
 ## 风险
 
-**高，one-way-door。** 启动窗口即持续采集；托盘指示或后台常驻若失效/隐藏，会扩大误以为已暂停的风险。
+**高，one-way-door。** 启动窗口即持续采集；关闭仅隐藏且托盘 Quit 才退出。托盘指示若失效/隐藏，会扩大误以为已暂停的风险。

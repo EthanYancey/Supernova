@@ -9,7 +9,7 @@ use supernova_capture::{CaptureController, CapturePolicy, CaptureStatus, Privacy
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
-use tauri::{App, AppHandle, Emitter, Manager, State, Wry};
+use tauri::{App, AppHandle, Emitter, Manager, State, WindowEvent, Wry};
 
 #[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -244,6 +244,12 @@ fn clear_capture(app: AppHandle, state: State<'_, ShellState>) -> Result<Capture
 
 fn main() {
     tauri::Builder::default()
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
         .setup(|app| {
             let controller =
                 CaptureController::new(CapturePolicy::default(), PrivacyPolicy::default())?;
