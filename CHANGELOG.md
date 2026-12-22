@@ -7,6 +7,7 @@ All notable changes use semantic versions. This project is currently pre-1.0 and
 ### Added
 
 - Typed PAI EAS `DescribeServiceRollout` observation for Pending, Running, Paused, Completed, and Failed phases, revision identifiers, and replica progress. Unknown or malformed states fail closed, and explicit reconciliation rolls Failed canary or active releases back to the previous state.
+- Windows capture privacy inspection now checks the active input desktop and each observed window's display affinity. `Winlogon` secure desktops pause capture, non-zero display affinity marks a protected window, and missing or unknown desktop/affinity state fails closed before pixels are requested.
 
 ### Verified
 
