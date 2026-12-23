@@ -24,6 +24,7 @@ All notable changes use semantic versions. This project is currently pre-1.0 and
 - Added Redo for undone structural corrections. Undo preserves a LIFO redo stack; a new correction discards redo history, and Freeze/Clear release both stacks.
 - Added explicit local project saving in the shell. One click writes the frozen capture frames, observed structure, crop/mask assets, correction layer, and derived mask PNGs through `ProjectStore`, reloads the new revision for verification, and reports the revision, path, and counts. Empty directories, missing frozen state or assets, capture frame hash mismatches, and locked projects fail without replacing the latest revision.
 - Added read-only offline project opening in the shell. `open_project` loads the latest local revision, replays its current version with the stored correction layer, and displays evidence, version generation metadata, asset/correction/refined-mask counts, and the effective observed tree without invoking screen capture. Empty, missing, or corrupted projects fail explicitly.
+- Added offline version replay and comparison in the shell. Opened projects list stored versions, let the user switch the read-only view while keeping the stored current pointer visible, and compare any two versions for ancestry and added, removed, or changed targets and unknowns. Unknown version IDs fail explicitly and replay never mutates the saved project.
 
 ### Verified
 

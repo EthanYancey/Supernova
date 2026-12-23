@@ -35,6 +35,9 @@
     #project-replay[hidden] { display: none; }
     #project-replay h2 { margin: 0 0 6px; font-size: 16px; }
     #project-replay p { margin: 0 0 6px; font-size: 13px; overflow-wrap: anywhere; }
+    #project-version, #compare-left, #compare-right { box-sizing: border-box; flex: 1; min-width: 0; padding: 6px; border: 1px solid #4a5b7a; border-radius: 6px; background: #10131a; color: inherit; }
+    #project-version { width: 100%; }
+    #project-compare-status { min-height: 1.2em; margin: 8px 0 0; color: #9eabc1; font-size: 12px; }
     #project-node-list { display: grid; gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; }
     #structure { margin-top: 16px; padding-top: 14px; border-top: 1px solid #34405a; }
     #structure[hidden] { display: none; }
@@ -91,6 +94,15 @@
       <h2>Opened Project · Read Only</h2>
       <p id="project-summary"></p>
       <p id="project-generation"></p>
+      <div class="node-row">
+        <select id="project-version" aria-label="Project version to replay"></select>
+      </div>
+      <div class="node-row">
+        <select id="compare-left" aria-label="Left version to compare"></select>
+        <select id="compare-right" aria-label="Right version to compare"></select>
+        <button id="compare-versions" type="button">Compare</button>
+      </div>
+      <p id="project-compare-status" role="status"></p>
       <ul id="project-node-list"></ul>
     </section>
     <section id="structure" aria-label="Latest observed structure" hidden>
@@ -180,6 +192,11 @@
     const projectReplay = document.querySelector('#project-replay');
     const projectSummary = document.querySelector('#project-summary');
     const projectGeneration = document.querySelector('#project-generation');
+    const projectVersion = document.querySelector('#project-version');
+    const compareLeft = document.querySelector('#compare-left');
+    const compareRight = document.querySelector('#compare-right');
+    const compareVersions = document.querySelector('#compare-versions');
+    const compareStatus = document.querySelector('#project-compare-status');
     const projectNodeList = document.querySelector('#project-node-list');
     const autostart = document.querySelector('#autostart');
     const autostartNote = document.querySelector('#autostart-note');
@@ -220,6 +237,8 @@
     const renameStatus = document.querySelector('#rename-status');
     let latestNodes = [];
     let latestDerived = [];
+    let latestReplay = null;
+    let openedProjectDir = '';
 
     function controlsForState(value) {
       const idle = value === 'watching' || value === 'ready';
@@ -270,12 +289,39 @@
       projectReplay.hidden = true;
       projectSummary.textContent = '';
       projectGeneration.textContent = '';
+      projectVersion.replaceChildren();
+      compareLeft.replaceChildren();
+      compareRight.replaceChildren();
+      compareVersions.disabled = true;
+      compareStatus.textContent = '';
       projectNodeList.replaceChildren();
+      latestReplay = null;
+      openedProjectDir = '';
     }
 
     function renderProjectReplay(view) {
+      latestReplay = view;
       projectSummary.textContent = `Revision ${view.revision} · ${view.projectId} · evidence ${view.evidenceId} · ${view.frames} frame(s) · ${view.assets} asset(s) · ${view.corrections} correction(s) · ${view.refinedMasks} refined mask(s)`;
-      projectGeneration.textContent = `Version ${view.currentVersionId} of ${view.versions} · ${view.generation.modelVersion} · ${view.generation.pipelineVersion} · generated at ${view.generation.generatedAtMs} ms`;
+      projectGeneration.textContent = `Viewing ${view.selectedVersionId} of ${view.versions} (stored current ${view.currentVersionId}) · ${view.generation.modelVersion} · ${view.generation.pipelineVersion} · generated at ${view.generation.generatedAtMs} ms`;
+      projectVersion.replaceChildren(...view.availableVersions.map(version => {
+        const option = document.createElement('option');
+        option.value = version.versionId;
+        option.textContent = `${version.versionId} · depth ${version.depth} · ${version.status}${version.isCurrent ? ' · current' : ''}`;
+        return option;
+      }));
+      projectVersion.value = view.selectedVersionId;
+      const alternate = view.availableVersions.find(version => version.versionId !== view.selectedVersionId)?.versionId || view.selectedVersionId;
+      for (const [select, preferred] of [[compareLeft, view.availableVersions[0]?.versionId], [compareRight, alternate]]) {
+        select.replaceChildren(...view.availableVersions.map(version => {
+          const option = document.createElement('option');
+          option.value = version.versionId;
+          option.textContent = version.versionId;
+          return option;
+        }));
+        if (preferred) select.value = preferred;
+      }
+      compareVersions.disabled = view.availableVersions.length < 2;
+      compareStatus.textContent = view.availableVersions.length < 2 ? 'Save another version to compare.' : '';
       projectNodeList.replaceChildren(
         ...view.structure.nodes.map(node => treeItem(
           node.label || node.role || node.targetId,
@@ -568,6 +614,7 @@
       openProject.disabled = true;
       try {
         const result = await tauri.core.invoke('open_project', { projectDir: directory });
+        openedProjectDir = directory;
         renderProjectReplay(result);
         projectStatus.textContent = `Opened revision ${result.revision} read-only: ${result.evidenceId}.`;
       } catch (error) {
@@ -575,6 +622,40 @@
         projectStatus.textContent = `Open rejected: ${error}`;
       } finally {
         openProject.disabled = false;
+      }
+    });
+    projectVersion.addEventListener('change', async () => {
+      if (!openedProjectDir) return;
+      projectVersion.disabled = true;
+      try {
+        const result = await tauri.core.invoke('replay_project_version', {
+          projectDir: openedProjectDir,
+          versionId: projectVersion.value,
+        });
+        renderProjectReplay(result);
+        projectStatus.textContent = `Viewing version ${result.selectedVersionId} read-only: ${result.evidenceId}.`;
+      } catch (error) {
+        if (latestReplay) projectVersion.value = latestReplay.selectedVersionId;
+        projectStatus.textContent = `Version replay rejected: ${error}`;
+      } finally {
+        projectVersion.disabled = false;
+      }
+    });
+    compareVersions.addEventListener('click', async () => {
+      if (!openedProjectDir || !compareLeft.value || !compareRight.value) return;
+      compareVersions.disabled = true;
+      try {
+        const result = await tauri.core.invoke('compare_project_versions', {
+          projectDir: openedProjectDir,
+          leftVersionId: compareLeft.value,
+          rightVersionId: compareRight.value,
+        });
+        const list = items => items.length ? items.join(', ') : 'none';
+        compareStatus.textContent = `${result.left_id} vs ${result.right_id}: same evidence ${result.same_evidence ? 'yes' : 'no'} · same payload ${result.same_payload ? 'yes' : 'no'} · left ancestor of right ${result.left_is_ancestor_of_right ? 'yes' : 'no'} · changed targets ${list(result.changed_targets)} · added targets ${list(result.added_targets)} · removed targets ${list(result.removed_targets)} · changed unknowns ${list(result.changed_unknowns)}`;
+      } catch (error) {
+        compareStatus.textContent = `Comparison rejected: ${error}`;
+      } finally {
+        compareVersions.disabled = (latestReplay?.availableVersions.length || 0) < 2;
       }
     });
     async function loadAutostart() {

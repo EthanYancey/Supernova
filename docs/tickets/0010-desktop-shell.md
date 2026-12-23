@@ -21,6 +21,7 @@
 - `redo_last_correction` 重放最近撤销记录；新修正或新 Freeze/Clear 清空 Redo 历史。
 - `save_project` 仅在用户显式点击并填写本地目录后调用 `ProjectStore::save`，写入冻结帧、观察树、crop/mask、修正层与派生 mask PNG，随后调用 `ProjectStore::load` 回读校验并返回 revision、revision 路径与计数。
 - `open_project` 读取最新本地 revision，重放当前版本的观察结构与修正层，返回只读有效树、证据/版本/生成元数据与资产计数；命令不接收 `ShellState`，因此不会重新触发屏幕采集。
+- `replay_project_version` 按 version ID 只读重放指定版本；`compare_project_versions` 调用版本树比较并返回同证据、同载荷、祖先关系以及新增/移除/变更的目标和未知区。
 - 页面持续显示状态、内存帧数和字节数，并提供 Pause、Resume、Clear 按钮。
 - Freeze 按钮调用 `supernova-observation::freeze_and_build`：先抓当前平台无障碍快照，再冻结 5 秒缓冲，生成确定性 `ObservedStructure` 与 crop/mask PNG 资产，显示 evidence ID、帧数、对象数、未知区数与资产数。最新 `ObservedFreeze` 留在 ShellState；下次冻结替换，Clear Buffer 或退出释放。默认不自动写磁盘；只有显式 Save Project 才写入本地 revision，不生成任务合同。
 - 系统托盘图标按状态变色并显示 tooltip：`ready` 绿、`watching` 灰、`paused` 黄、阻止/错误红。
@@ -30,7 +31,7 @@
 
 ## 非目标
 
-- 完整结构工作台、版本树切换/比较、任务合同编辑与导出。
+- 完整结构工作台、重新生成/反馈流程、任务合同编辑与导出。
 - 自动保存、多快照列表或跨重启恢复。
 - 打包后登录自启动的完整登录/注销验证与悬浮层。
 - 安装包、代码签名、公证与自动更新。
@@ -46,6 +47,8 @@ CaptureController 轮询线程
 Freeze 按钮 → freeze_capture → 平台无障碍快照 + CaptureController.freeze + ObservedStructureEngine → 最新 ObservedFreeze 留在内存 + 摘要元数据
 Save Project 按钮 → save_project → ProjectStore.save（帧、观察结构、crop/mask、修正层、派生 mask）→ ProjectStore.load 回读校验 → revision 与路径
 Open Project 按钮 → open_project → ProjectStore.load → 当前版本 + 独立修正层重放 → 只读有效结构（不接触 CaptureController）
+版本选择 → replay_project_version → ProjectStore.load → 指定版本 + 该版本修正层重放
+Compare 按钮 → compare_project_versions → ProjectStore.load → VersionTree.compare → 祖先关系与目标/未知区差异
 ```
 
 - 控制器或状态锁中毒时命令返回错误，不报告虚假成功。
@@ -59,6 +62,7 @@ Open Project 按钮 → open_project → ProjectStore.load → 当前版本 + �
 - 空缓冲冻结返回显式错误并在页面显示，不替换已有快照；成功冻结共享帧 Arc 并保留最新快照，Clear 释放其引用。
 - 保存前校验冻结帧存在、资产引用完整、捕获帧哈希匹配、派生 mask 来源属于当前冻结资产且修正层可无冲突重放；缺状态、空目录、缺资产、错误哈希、项目锁冲突均显式失败，旧 revision 保持不变。
 - 打开项目时空目录、缺失 revision 或文件哈希损坏返回显式错误；页面清空旧回放视图，不把损坏项目显示成成功。
+- 重放未知 version ID 或比较不存在的版本返回显式错误；选择版本只改变只读视图，不修改持久化的 current 指针或项目 revision。
 - 冻结、任务合同和云端能力不在本票范围。
 
 ## 验收

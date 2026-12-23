@@ -18,7 +18,7 @@ use supernova_model::{Provenance, StructureTree, TargetView};
 use supernova_observation::{ObservedFreeze, freeze_and_build};
 use supernova_project_store::{ProjectAsset, ProjectDocument, ProjectId, ProjectStore};
 use supernova_structure::{ObservedStructure, UnknownReason, Visibility};
-use supernova_versioning::{GenerationMetadata, VersionId};
+use supernova_versioning::{GenerationMetadata, VersionComparison, VersionId, VersionStatus};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
@@ -387,6 +387,17 @@ struct ProjectGenerationView {
     generated_at_ms: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectVersionView {
+    version_id: String,
+    parent_version_id: Option<String>,
+    depth: u8,
+    status: &'static str,
+    is_current: bool,
+    created_at_ms: i64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ProjectReplayView {
@@ -397,6 +408,8 @@ struct ProjectReplayView {
     frames: usize,
     versions: usize,
     current_version_id: String,
+    selected_version_id: String,
+    available_versions: Vec<ProjectVersionView>,
     generation: ProjectGenerationView,
     corrections: usize,
     refined_masks: usize,
@@ -558,7 +571,18 @@ fn save_project_snapshot(
     })
 }
 
-fn open_project_snapshot(project_dir: &Path) -> Result<ProjectReplayView, String> {
+fn version_status_name(status: VersionStatus) -> &'static str {
+    match status {
+        VersionStatus::Draft => "draft",
+        VersionStatus::Accepted => "accepted",
+        VersionStatus::Rejected => "rejected",
+    }
+}
+
+fn replay_project_snapshot(
+    project_dir: &Path,
+    requested_version: Option<&str>,
+) -> Result<ProjectReplayView, String> {
     let loaded =
         ProjectStore::load(project_dir).map_err(|error| format!("project open failed: {error}"))?;
     let archived = loaded
@@ -568,17 +592,44 @@ fn open_project_snapshot(project_dir: &Path) -> Result<ProjectReplayView, String
         .next()
         .and_then(|evidence_id| loaded.document.archive().get(evidence_id))
         .ok_or_else(|| "opened project contains no evidence snapshot".to_string())?;
-    let current = archived
+    let current_version_id = archived
         .versions()
-        .current()
+        .current_version_id()
+        .cloned()
         .ok_or_else(|| "opened project evidence has no current version".to_string())?;
+    let selected = match requested_version {
+        Some(version_id) => {
+            let version_id = VersionId::new(version_id)
+                .map_err(|error| format!("project replay failed: {error}"))?;
+            archived
+                .versions()
+                .get(&version_id)
+                .ok_or_else(|| format!("project replay failed: unknown version: {version_id}"))?
+        }
+        None => archived
+            .versions()
+            .get(&current_version_id)
+            .ok_or_else(|| "opened project current version is missing".to_string())?,
+    };
     let corrections: Vec<CorrectionRecord> = archived
-        .corrections(&current.version_id)
+        .corrections(&selected.version_id)
         .iter()
         .flat_map(|layer| layer.operations.iter().cloned())
         .collect();
-    let effective = effective_tree(&current.tree_payload, &corrections)
+    let effective = effective_tree(&selected.tree_payload, &corrections)
         .map_err(|error| format!("project replay failed: {error}"))?;
+    let available_versions = archived
+        .versions()
+        .versions()
+        .map(|version| ProjectVersionView {
+            version_id: version.version_id.to_string(),
+            parent_version_id: version.parent_version_id.as_ref().map(ToString::to_string),
+            depth: version.depth,
+            status: version_status_name(version.status),
+            is_current: version.version_id == current_version_id,
+            created_at_ms: version.created_at_ms,
+        })
+        .collect::<Vec<_>>();
     Ok(ProjectReplayView {
         revision: loaded.revision,
         project_id: loaded.document.project_id().as_str().to_owned(),
@@ -586,11 +637,13 @@ fn open_project_snapshot(project_dir: &Path) -> Result<ProjectReplayView, String
         primary_frame_id: archived.snapshot().primary_frame_id().to_string(),
         frames: archived.snapshot().frames().len(),
         versions: archived.versions().len(),
-        current_version_id: current.version_id.to_string(),
+        current_version_id: current_version_id.to_string(),
+        selected_version_id: selected.version_id.to_string(),
+        available_versions,
         generation: ProjectGenerationView {
-            model_version: current.generation.model_version.clone(),
-            pipeline_version: current.generation.pipeline_version.clone(),
-            generated_at_ms: current.generation.generated_at_ms,
+            model_version: selected.generation.model_version.clone(),
+            pipeline_version: selected.generation.pipeline_version.clone(),
+            generated_at_ms: selected.generation.generated_at_ms,
         },
         corrections: corrections.len(),
         refined_masks: loaded
@@ -599,8 +652,36 @@ fn open_project_snapshot(project_dir: &Path) -> Result<ProjectReplayView, String
             .filter(|path| path.starts_with("assets/masks/refined/"))
             .count(),
         assets: loaded.assets.len(),
-        structure: structure_view(&current.tree_payload, &effective),
+        structure: structure_view(&selected.tree_payload, &effective),
     })
+}
+
+fn open_project_snapshot(project_dir: &Path) -> Result<ProjectReplayView, String> {
+    replay_project_snapshot(project_dir, None)
+}
+
+fn compare_project_versions_snapshot(
+    project_dir: &Path,
+    left_version_id: &str,
+    right_version_id: &str,
+) -> Result<VersionComparison, String> {
+    let loaded =
+        ProjectStore::load(project_dir).map_err(|error| format!("project open failed: {error}"))?;
+    let archived = loaded
+        .document
+        .archive()
+        .evidence_ids()
+        .next()
+        .and_then(|evidence_id| loaded.document.archive().get(evidence_id))
+        .ok_or_else(|| "opened project contains no evidence snapshot".to_string())?;
+    let left = VersionId::new(left_version_id)
+        .map_err(|error| format!("version comparison failed: {error}"))?;
+    let right = VersionId::new(right_version_id)
+        .map_err(|error| format!("version comparison failed: {error}"))?;
+    archived
+        .versions()
+        .compare(&left, &right)
+        .map_err(|error| format!("version comparison failed: {error}"))
 }
 
 fn project_dir_from_input(project_dir: &str) -> Result<&Path, String> {
@@ -623,6 +704,13 @@ fn open_project_input(project_dir: &str) -> Result<ProjectReplayView, String> {
     open_project_snapshot(project_dir_from_input(project_dir)?)
 }
 
+fn replay_project_input(project_dir: &str, version_id: &str) -> Result<ProjectReplayView, String> {
+    replay_project_snapshot(
+        project_dir_from_input(project_dir)?,
+        Some(version_id.trim()),
+    )
+}
+
 #[tauri::command]
 fn save_project(
     state: State<'_, ShellState>,
@@ -639,6 +727,27 @@ fn save_project(
 #[tauri::command]
 fn open_project(project_dir: String) -> Result<ProjectReplayView, String> {
     open_project_input(&project_dir)
+}
+
+#[tauri::command]
+fn replay_project_version(
+    project_dir: String,
+    version_id: String,
+) -> Result<ProjectReplayView, String> {
+    replay_project_input(&project_dir, &version_id)
+}
+
+#[tauri::command]
+fn compare_project_versions(
+    project_dir: String,
+    left_version_id: String,
+    right_version_id: String,
+) -> Result<VersionComparison, String> {
+    compare_project_versions_snapshot(
+        project_dir_from_input(&project_dir)?,
+        left_version_id.trim(),
+        right_version_id.trim(),
+    )
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1387,6 +1496,8 @@ fn main() {
             reset_mask_refinement,
             save_project,
             open_project,
+            replay_project_version,
+            compare_project_versions,
             get_autostart_enabled,
             set_autostart_enabled
         ])
@@ -1712,6 +1823,11 @@ mod tests {
         assert_eq!(replay.frames, 1);
         assert_eq!(replay.versions, 1);
         assert_eq!(replay.current_version_id, "v1");
+        assert_eq!(replay.selected_version_id, "v1");
+        assert_eq!(replay.available_versions.len(), 1);
+        assert_eq!(replay.available_versions[0].version_id, "v1");
+        assert!(replay.available_versions[0].is_current);
+        assert_eq!(replay.available_versions[0].status, "draft");
         assert_eq!(replay.generation.model_version, "observed-structure");
         assert_eq!(
             replay.generation.pipeline_version,
@@ -1754,6 +1870,132 @@ mod tests {
         let error = open_project_snapshot(&project_dir).unwrap_err();
         assert!(error.contains("project open failed"), "{error}");
         assert!(error.contains("revision hash"), "{error}");
+    }
+
+    #[test]
+    fn replay_selects_versions_and_compares_without_mutating_project() {
+        use supernova_archive::RegenerationRequest;
+        use supernova_versioning::UserFeedback;
+
+        let state = frozen_state();
+        apply_node_correction(&state, "ax:save", "rename", |target| {
+            CorrectionOperation::Rename {
+                target_id: "ax:save".into(),
+                before_label: target.label.clone(),
+                after_label: "Persist".into(),
+            }
+        })
+        .unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let project_dir = temp.path().join("versioned-project");
+        save_project_snapshot(&state, &project_dir, 1_700_000_000_000).unwrap();
+
+        let loaded = ProjectStore::load(&project_dir).unwrap();
+        let evidence_id = loaded
+            .document
+            .archive()
+            .evidence_ids()
+            .next()
+            .unwrap()
+            .clone();
+        let root_version_id = VersionId::new("v1").unwrap();
+        let (mut regenerated, pipeline_version) = {
+            let record = loaded.document.archive().get(&evidence_id).unwrap();
+            let root = record.versions().get(&root_version_id).unwrap();
+            (
+                root.tree_payload.clone(),
+                root.generation.pipeline_version.clone(),
+            )
+        };
+        regenerated.nodes.get_mut("ax:save").unwrap().label = Some("Regenerated".into());
+        let mut document = loaded.document;
+        document
+            .archive_mut()
+            .regenerate(RegenerationRequest {
+                evidence_id,
+                parent_version_id: root_version_id,
+                new_version_id: VersionId::new("v2").unwrap(),
+                created_at_ms: 1_700_000_000_500,
+                feedback: UserFeedback::new("Clarify submit label", None).unwrap(),
+                generation: GenerationMetadata {
+                    model_version: "regenerated".into(),
+                    pipeline_version,
+                    generated_at_ms: 1_700_000_000_500,
+                },
+                tree_payload: regenerated,
+            })
+            .unwrap();
+        let assets = loaded
+            .assets
+            .into_iter()
+            .map(|(path, bytes)| ProjectAsset { path, bytes })
+            .collect();
+        let receipt =
+            ProjectStore::save(&project_dir, &mut document, assets, 1_700_000_000_900).unwrap();
+        assert_eq!(receipt.revision, 2);
+
+        let latest = open_project_snapshot(&project_dir).unwrap();
+        assert_eq!(latest.revision, 2);
+        assert_eq!(latest.current_version_id, "v2");
+        assert_eq!(latest.selected_version_id, "v2");
+        assert_eq!(latest.available_versions.len(), 2);
+        assert!(
+            latest
+                .available_versions
+                .iter()
+                .find(|version| version.version_id == "v2")
+                .unwrap()
+                .is_current
+        );
+        let v1_view = latest
+            .available_versions
+            .iter()
+            .find(|version| version.version_id == "v1")
+            .unwrap();
+        assert!(!v1_view.is_current);
+        let v2_view = latest
+            .available_versions
+            .iter()
+            .find(|version| version.version_id == "v2")
+            .unwrap();
+        assert_eq!(v2_view.parent_version_id.as_deref(), Some("v1"));
+        assert_eq!(v2_view.depth, 2);
+        assert_eq!(latest.generation.model_version, "regenerated");
+        let latest_node = latest
+            .structure
+            .nodes
+            .iter()
+            .find(|node| node.target_id == "ax:save")
+            .unwrap();
+        assert_eq!(latest_node.label.as_deref(), Some("Regenerated"));
+
+        let root = replay_project_input(project_dir.to_str().unwrap(), "v1").unwrap();
+        assert_eq!(root.current_version_id, "v2");
+        assert_eq!(root.selected_version_id, "v1");
+        assert_eq!(root.generation.model_version, "observed-structure");
+        assert_eq!(root.corrections, 1);
+        let root_node = root
+            .structure
+            .nodes
+            .iter()
+            .find(|node| node.target_id == "ax:save")
+            .unwrap();
+        assert_eq!(root_node.label.as_deref(), Some("Persist"));
+        assert_eq!(root_node.provenance, "user_provided");
+
+        let error = replay_project_input(project_dir.to_str().unwrap(), "v9").unwrap_err();
+        assert!(error.contains("unknown version"), "{error}");
+        let comparison = compare_project_versions_snapshot(&project_dir, "v1", "v2").unwrap();
+        assert!(comparison.same_evidence);
+        assert!(!comparison.same_payload);
+        assert!(comparison.left_is_ancestor_of_right);
+        assert!(!comparison.right_is_ancestor_of_left);
+        assert_eq!(comparison.changed_targets, ["ax:save"]);
+        assert!(comparison.added_targets.is_empty());
+        assert!(comparison.removed_targets.is_empty());
+        let error = compare_project_versions_snapshot(&project_dir, "v1", "v9").unwrap_err();
+        assert!(error.contains("unknown version"), "{error}");
+        assert_eq!(ProjectStore::list_revisions(&project_dir).unwrap(), [1, 2]);
     }
 
     #[test]

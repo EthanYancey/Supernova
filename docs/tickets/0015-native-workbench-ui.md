@@ -17,8 +17,9 @@
 - 已增加 Redo：Undo 将记录压入 LIFO Redo 栈，Redo 重放并恢复后续修正；任一新修正清空 Redo，新 Freeze/Clear 清空两栈。回归验证撤销 Exclude 后 Redo 恢复排除状态且 Redo 栈清空。
 - 已增加显式本地项目保存：页面提供目录输入与 Save Project 按钮；后端把冻结原始帧、观察结构、crop/mask、当前修正层与派生 mask PNG 写入 `ProjectStore`，随后 `ProjectStore::load` 回读。回归覆盖证据、版本根、修正层、原始帧及资产字节、派生 mask、capture 帧哈希与裸 asset SHA-256 的区分、连续保存追加 revision、锁冲突失败不替换旧 revision、无冻结/空目录/缺资产/错误哈希显式拒绝。
 - 已增加只读项目打开/回放：Open Project 读取最新 revision 并显示证据、版本生成元数据、计数、冻结节点/未知区以及应用修正层后的有效树；`open_project` 不依赖 `ShellState`，不会重新触发采集。回归验证保存后重开能恢复 `user_provided` 有效标签，空目录、缺失项目和损坏 revision 显式失败并清空旧回放。
+- 已增加版本切换与比较：回放区列出全部版本 ID、深度、状态与存储的 current 标记；切换版本只读重放该版本的生成元数据、修正层与有效树，并保留显示存储 current 指针。Compare 展示两版本的证据/载荷一致性、祖先关系以及目标/未知区差异。回归用双版本项目验证 v1 修正层重放、v2 新载荷、unknown version 拒绝与 revision 不变。
 - 已通过视图映射与 camelCase 序列化单测；页面使用 `textContent` 构建节点，避免注入。
-- 未完成：交互式几何选择/穿透、派生节点几何编辑、版本切换/比较界面、任务合同界面、界面导出。
+- 未完成：交互式几何选择/穿透、派生节点几何编辑、重新生成/反馈界面、任务合同界面、界面导出。
 
 ## 风险
 
