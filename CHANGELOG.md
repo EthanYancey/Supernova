@@ -23,6 +23,7 @@ All notable changes use semantic versions. This project is currently pre-1.0 and
 - Added Merge and Split corrections in the shell. Derived groups/splits appear separately from frozen geometry nodes with `user_provided` provenance; invalid IDs, collisions and insufficient targets fail closed.
 - Added Redo for undone structural corrections. Undo preserves a LIFO redo stack; a new correction discards redo history, and Freeze/Clear release both stacks.
 - Added explicit local project saving in the shell. One click writes the frozen capture frames, observed structure, crop/mask assets, correction layer, and derived mask PNGs through `ProjectStore`, reloads the new revision for verification, and reports the revision, path, and counts. Empty directories, missing frozen state or assets, capture frame hash mismatches, and locked projects fail without replacing the latest revision.
+- Added read-only offline project opening in the shell. `open_project` loads the latest local revision, replays its current version with the stored correction layer, and displays evidence, version generation metadata, asset/correction/refined-mask counts, and the effective observed tree without invoking screen capture. Empty, missing, or corrupted projects fail explicitly.
 
 ### Verified
 

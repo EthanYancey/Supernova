@@ -379,6 +379,31 @@ struct SaveProjectView {
     refined_masks: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectGenerationView {
+    model_version: String,
+    pipeline_version: String,
+    generated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectReplayView {
+    revision: u64,
+    project_id: String,
+    evidence_id: String,
+    primary_frame_id: String,
+    frames: usize,
+    versions: usize,
+    current_version_id: String,
+    generation: ProjectGenerationView,
+    corrections: usize,
+    refined_masks: usize,
+    assets: usize,
+    structure: ObservedStructureView,
+}
+
 fn save_project_snapshot(
     state: &ShellState,
     project_dir: &Path,
@@ -533,16 +558,69 @@ fn save_project_snapshot(
     })
 }
 
+fn open_project_snapshot(project_dir: &Path) -> Result<ProjectReplayView, String> {
+    let loaded =
+        ProjectStore::load(project_dir).map_err(|error| format!("project open failed: {error}"))?;
+    let archived = loaded
+        .document
+        .archive()
+        .evidence_ids()
+        .next()
+        .and_then(|evidence_id| loaded.document.archive().get(evidence_id))
+        .ok_or_else(|| "opened project contains no evidence snapshot".to_string())?;
+    let current = archived
+        .versions()
+        .current()
+        .ok_or_else(|| "opened project evidence has no current version".to_string())?;
+    let corrections: Vec<CorrectionRecord> = archived
+        .corrections(&current.version_id)
+        .iter()
+        .flat_map(|layer| layer.operations.iter().cloned())
+        .collect();
+    let effective = effective_tree(&current.tree_payload, &corrections)
+        .map_err(|error| format!("project replay failed: {error}"))?;
+    Ok(ProjectReplayView {
+        revision: loaded.revision,
+        project_id: loaded.document.project_id().as_str().to_owned(),
+        evidence_id: archived.snapshot().evidence_id().to_string(),
+        primary_frame_id: archived.snapshot().primary_frame_id().to_string(),
+        frames: archived.snapshot().frames().len(),
+        versions: archived.versions().len(),
+        current_version_id: current.version_id.to_string(),
+        generation: ProjectGenerationView {
+            model_version: current.generation.model_version.clone(),
+            pipeline_version: current.generation.pipeline_version.clone(),
+            generated_at_ms: current.generation.generated_at_ms,
+        },
+        corrections: corrections.len(),
+        refined_masks: loaded
+            .assets
+            .keys()
+            .filter(|path| path.starts_with("assets/masks/refined/"))
+            .count(),
+        assets: loaded.assets.len(),
+        structure: structure_view(&current.tree_payload, &effective),
+    })
+}
+
+fn project_dir_from_input(project_dir: &str) -> Result<&Path, String> {
+    let project_dir = project_dir.trim();
+    if project_dir.is_empty() {
+        return Err("project directory must not be empty".into());
+    }
+    Ok(Path::new(project_dir))
+}
+
 fn save_project_input(
     state: &ShellState,
     project_dir: &str,
     now_ms: i64,
 ) -> Result<SaveProjectView, String> {
-    let project_dir = project_dir.trim();
-    if project_dir.is_empty() {
-        return Err("project directory must not be empty".into());
-    }
-    save_project_snapshot(state, Path::new(project_dir), now_ms)
+    save_project_snapshot(state, project_dir_from_input(project_dir)?, now_ms)
+}
+
+fn open_project_input(project_dir: &str) -> Result<ProjectReplayView, String> {
+    open_project_snapshot(project_dir_from_input(project_dir)?)
 }
 
 #[tauri::command]
@@ -556,6 +634,11 @@ fn save_project(
         .as_millis();
     let now_ms = i64::try_from(now_ms).map_err(|_| "system time is out of range".to_string())?;
     save_project_input(&state, &project_dir, now_ms)
+}
+
+#[tauri::command]
+fn open_project(project_dir: String) -> Result<ProjectReplayView, String> {
+    open_project_input(&project_dir)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1303,6 +1386,7 @@ fn main() {
             refine_mask_alpha,
             reset_mask_refinement,
             save_project,
+            open_project,
             get_autostart_enabled,
             set_autostart_enabled
         ])
@@ -1613,6 +1697,63 @@ mod tests {
         );
         assert!(loaded.document.asset_manifest().contains_key(&derived_ref));
         assert_eq!(loaded.assets.get(&derived_ref), Some(&expected_mask_png));
+
+        let replay = open_project_snapshot(&project_dir).unwrap();
+        assert_eq!(replay.revision, 1);
+        assert_eq!(replay.project_id, "supernova");
+        assert_eq!(
+            replay.evidence_id,
+            archived.snapshot().evidence_id().to_string()
+        );
+        assert_eq!(
+            replay.primary_frame_id,
+            original_structure.primary_frame_id.to_string()
+        );
+        assert_eq!(replay.frames, 1);
+        assert_eq!(replay.versions, 1);
+        assert_eq!(replay.current_version_id, "v1");
+        assert_eq!(replay.generation.model_version, "observed-structure");
+        assert_eq!(
+            replay.generation.pipeline_version,
+            original_structure.engine_version
+        );
+        assert_eq!(replay.corrections, 1);
+        assert_eq!(replay.refined_masks, 1);
+        assert_eq!(replay.assets, saved.assets);
+        let replayed_node = replay
+            .structure
+            .nodes
+            .iter()
+            .find(|node| node.target_id == "ax:save")
+            .unwrap();
+        assert_eq!(replayed_node.label.as_deref(), Some("Persist"));
+        assert_eq!(replayed_node.provenance, "user_provided");
+    }
+
+    #[test]
+    fn open_project_rejects_empty_missing_and_corrupted_projects() {
+        let error = open_project_input(" \t ").unwrap_err();
+        assert!(error.contains("must not be empty"), "{error}");
+        let temp = tempfile::tempdir().unwrap();
+        let missing = temp.path().join("missing-project");
+        let error = open_project_input(missing.to_str().unwrap()).unwrap_err();
+        assert!(error.contains("project open failed"), "{error}");
+
+        let state = frozen_state();
+        let project_dir = temp.path().join("saved-project");
+        save_project_snapshot(&state, &project_dir, 1_700_000_000_000).unwrap();
+        let revision_path = std::fs::read_dir(project_dir.join("revisions"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let mut bytes = std::fs::read(&revision_path).unwrap();
+        bytes.push(b' ');
+        std::fs::write(&revision_path, bytes).unwrap();
+        let error = open_project_snapshot(&project_dir).unwrap_err();
+        assert!(error.contains("project open failed"), "{error}");
+        assert!(error.contains("revision hash"), "{error}");
     }
 
     #[test]

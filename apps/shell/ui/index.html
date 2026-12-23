@@ -28,8 +28,14 @@
     #project-save { margin-top: 14px; padding: 12px; border: 1px solid #34405a; border-radius: 10px; background: #171d29; }
     #project-save h2 { margin: 0 0 6px; font-size: 16px; }
     #project-save p { margin: 0 0 8px; font-size: 13px; }
-    #project-dir { box-sizing: border-box; flex: 1; min-width: 0; padding: 6px; border: 1px solid #4a5b7a; border-radius: 6px; background: #10131a; color: inherit; }
-    #save-status { min-height: 1.2em; margin: 8px 0 0; color: #c8d2e4; font-size: 12px; overflow-wrap: anywhere; }
+    #project-dir { box-sizing: border-box; flex: 1; width: 100%; min-width: 0; padding: 6px; border: 1px solid #4a5b7a; border-radius: 6px; background: #10131a; color: inherit; }
+    #project-status { min-height: 1.2em; margin: 8px 0 0; color: #c8d2e4; font-size: 12px; overflow-wrap: anywhere; }
+    #project-actions { margin-top: 8px; }
+    #project-replay { margin-top: 14px; padding: 12px; border: 1px solid #34405a; border-radius: 10px; background: #171d29; }
+    #project-replay[hidden] { display: none; }
+    #project-replay h2 { margin: 0 0 6px; font-size: 16px; }
+    #project-replay p { margin: 0 0 6px; font-size: 13px; overflow-wrap: anywhere; }
+    #project-node-list { display: grid; gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; }
     #structure { margin-top: 16px; padding-top: 14px; border-top: 1px solid #34405a; }
     #structure[hidden] { display: none; }
     #structure h2 { margin: 0 0 6px; font-size: 16px; }
@@ -69,14 +75,23 @@
       <button id="freeze" type="button">Freeze</button>
     </div>
     <p id="freeze-result" role="status"></p>
-    <section id="project-save" aria-label="Save frozen project">
-      <h2>Save Project</h2>
-      <p>Writes the frozen frames, observed structure, correction layer, and derived masks to this local directory only when clicked.</p>
+    <section id="project-save" aria-label="Local project save and open">
+      <h2>Local Project</h2>
+      <p>Save writes the frozen frames, observed structure, correction layer, and derived masks only when clicked. Open reloads a saved revision for read-only replay without re-running screen capture.</p>
       <div class="node-row">
         <input id="project-dir" type="text" placeholder="/path/to/supernova-project" aria-label="Local project directory">
-        <button id="save-project" type="button">Save Project</button>
       </div>
-      <p id="save-status" role="status"></p>
+      <div class="actions" id="project-actions">
+        <button id="save-project" type="button">Save Project</button>
+        <button id="open-project" type="button">Open Project</button>
+      </div>
+      <p id="project-status" role="status"></p>
+    </section>
+    <section id="project-replay" aria-label="Opened project replay" hidden>
+      <h2>Opened Project · Read Only</h2>
+      <p id="project-summary"></p>
+      <p id="project-generation"></p>
+      <ul id="project-node-list"></ul>
     </section>
     <section id="structure" aria-label="Latest observed structure" hidden>
       <h2>Observed Structure</h2>
@@ -160,7 +175,12 @@
     const freezeResult = document.querySelector('#freeze-result');
     const projectDir = document.querySelector('#project-dir');
     const saveProject = document.querySelector('#save-project');
-    const saveStatus = document.querySelector('#save-status');
+    const openProject = document.querySelector('#open-project');
+    const projectStatus = document.querySelector('#project-status');
+    const projectReplay = document.querySelector('#project-replay');
+    const projectSummary = document.querySelector('#project-summary');
+    const projectGeneration = document.querySelector('#project-generation');
+    const projectNodeList = document.querySelector('#project-node-list');
     const autostart = document.querySelector('#autostart');
     const autostartNote = document.querySelector('#autostart-note');
     const structurePanel = document.querySelector('#structure');
@@ -246,6 +266,33 @@
       return item;
     }
 
+    function resetProjectReplay() {
+      projectReplay.hidden = true;
+      projectSummary.textContent = '';
+      projectGeneration.textContent = '';
+      projectNodeList.replaceChildren();
+    }
+
+    function renderProjectReplay(view) {
+      projectSummary.textContent = `Revision ${view.revision} · ${view.projectId} · evidence ${view.evidenceId} · ${view.frames} frame(s) · ${view.assets} asset(s) · ${view.corrections} correction(s) · ${view.refinedMasks} refined mask(s)`;
+      projectGeneration.textContent = `Version ${view.currentVersionId} of ${view.versions} · ${view.generation.modelVersion} · ${view.generation.pipelineVersion} · generated at ${view.generation.generatedAtMs} ms`;
+      projectNodeList.replaceChildren(
+        ...view.structure.nodes.map(node => treeItem(
+          node.label || node.role || node.targetId,
+          `${node.role} · ${node.provenance} · ${node.visibility} · replay`,
+        )),
+        ...view.structure.derivedNodes.map(node => treeItem(
+          node.label || node.role || node.targetId,
+          `${node.role || 'derived'} · ${node.provenance} · replay`,
+        )),
+        ...view.structure.unknowns.map(region => treeItem(
+          `Unknown: ${region.reason}`,
+          `${region.provenance} · replay`,
+        )),
+      );
+      projectReplay.hidden = false;
+    }
+
     function resetStructure() {
       structurePanel.hidden = true;
       structureSummary.textContent = '';
@@ -326,7 +373,6 @@
     clear.addEventListener('click', async () => {
       await invoke('clear_capture');
       resetStructure();
-      saveStatus.textContent = '';
     });
     maskApply.addEventListener('click', async () => {
       if (!maskSelect.value) return;
@@ -490,7 +536,6 @@
       try {
         const result = await tauri.core.invoke('freeze_capture');
         freezeResult.textContent = `Frozen ${result.evidenceId}: ${result.frames} frame(s), ${result.nodes} observed object(s), ${result.unknowns} unknown region(s), ${result.assets} asset(s). Kept in memory until saved, the next freeze, Clear Buffer, or exit.`;
-        saveStatus.textContent = '';
         await loadStructure();
       } catch (error) {
         freezeResult.textContent = `Freeze unavailable: ${error}`;
@@ -501,17 +546,35 @@
     saveProject.addEventListener('click', async () => {
       const directory = projectDir.value.trim();
       if (!directory) {
-        saveStatus.textContent = 'Enter a local project directory before saving.';
+        projectStatus.textContent = 'Enter a local project directory before saving.';
         return;
       }
       saveProject.disabled = true;
       try {
         const result = await tauri.core.invoke('save_project', { projectDir: directory });
-        saveStatus.textContent = `Saved revision ${result.revision}: ${result.assets} asset(s), ${result.corrections} correction(s), ${result.refinedMasks} refined mask(s) for ${result.evidenceId}. ${result.path}`;
+        projectStatus.textContent = `Saved revision ${result.revision}: ${result.assets} asset(s), ${result.corrections} correction(s), ${result.refinedMasks} refined mask(s) for ${result.evidenceId}. ${result.path}`;
       } catch (error) {
-        saveStatus.textContent = `Save rejected: ${error}`;
+        projectStatus.textContent = `Save rejected: ${error}`;
       } finally {
         saveProject.disabled = false;
+      }
+    });
+    openProject.addEventListener('click', async () => {
+      const directory = projectDir.value.trim();
+      if (!directory) {
+        projectStatus.textContent = 'Enter a local project directory before opening.';
+        return;
+      }
+      openProject.disabled = true;
+      try {
+        const result = await tauri.core.invoke('open_project', { projectDir: directory });
+        renderProjectReplay(result);
+        projectStatus.textContent = `Opened revision ${result.revision} read-only: ${result.evidenceId}.`;
+      } catch (error) {
+        resetProjectReplay();
+        projectStatus.textContent = `Open rejected: ${error}`;
+      } finally {
+        openProject.disabled = false;
       }
     });
     async function loadAutostart() {

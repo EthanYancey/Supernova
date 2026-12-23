@@ -20,7 +20,7 @@
 
 ## 实现记录
 
-- 原生 `supernova-shell` 已提供显式 Save Project：把最新冻结捕获的全部原始帧、`ObservedStructure` 根版本、观察资产、用户修正层与派生 mask PNG 写入 `ProjectStore`，并立即 `load` 回读校验。回归测试覆盖 capture 风格帧哈希、crop/mask/原始帧/派生 mask 字节、修正层、revision 追加，以及锁冲突失败不覆盖旧 revision。项目打开/回放界面、任务合同编辑与导出仍待接入。
+- 原生 `supernova-shell` 已提供显式 Save Project 与只读 Open Project：保存把最新冻结捕获的全部原始帧、`ObservedStructure` 根版本、观察资产、用户修正层与派生 mask PNG 写入 `ProjectStore` 并回读；打开读取最新 revision、重放当前版本与修正层，显示证据/生成元数据/资产计数和有效结构，不触发采集。回归覆盖 capture 风格帧哈希、crop/mask/原始帧/派生 mask 字节、修正层恢复、revision 追加、锁冲突失败不覆盖旧 revision，以及缺失或损坏项目显式失败。版本切换/比较、任务合同编辑与导出仍待接入。
 
 ## 验收
 
