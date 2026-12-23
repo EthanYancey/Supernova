@@ -146,7 +146,7 @@ impl RefinedMask {
         if x >= self.width || y >= self.height {
             return Err(MaskRefinementError::OutOfBounds);
         }
-        self.alpha[(y * self.width + x) as usize] = value;
+        self.alpha[alpha_index(self.width, x, y)] = value;
         Ok(())
     }
 
@@ -163,7 +163,7 @@ impl RefinedMask {
             return Err(MaskRefinementError::OutOfBounds);
         }
         for y in rect.y..bottom {
-            let start = (y * self.width + rect.x) as usize;
+            let start = alpha_index(self.width, rect.x, y);
             self.alpha[start..start + rect.width as usize].fill(value);
         }
         Ok(())
@@ -187,6 +187,10 @@ impl RefinedMask {
         }
         Ok(())
     }
+}
+
+fn alpha_index(width: u32, x: u32, y: u32) -> usize {
+    y as usize * width as usize + x as usize
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -264,6 +268,12 @@ mod tests {
             Err(MaskRefinementError::OutOfBounds)
         );
         assert_eq!(mask.alpha(), &[255; 4]);
+    }
+
+    #[test]
+    fn alpha_index_does_not_overflow_u32_for_large_masks() {
+        let index = alpha_index(100_000, 73, 50_000);
+        assert_eq!(index, 5_000_000_073usize);
     }
 
     #[test]

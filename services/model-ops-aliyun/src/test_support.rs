@@ -103,6 +103,9 @@ fn serve(
     handler: &Arc<dyn Fn(&RecordedRequest) -> TestResponse + Send + Sync>,
     requests: &Arc<Mutex<Vec<RecordedRequest>>>,
 ) {
+    // Accepted sockets can inherit the listener's non-blocking mode. Serving a
+    // request uses blocking reads with a timeout, so reset the mode explicitly.
+    stream.set_nonblocking(false).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(2)))
         .unwrap();
@@ -189,4 +192,36 @@ fn serve(
 
 fn find_header_end(buffer: &[u8]) -> Option<usize> {
     buffer.windows(4).position(|window| window == b"\r\n\r\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serves_repeated_and_concurrent_clients_without_eof() {
+        let server = TestServer::start(|request| {
+            TestResponse::json(200, serde_json::json!({"target": request.target}))
+        });
+        let base = server.base_url.clone();
+        let workers: Vec<_> = (0..16)
+            .map(|index| {
+                let url = format!("{base}/request-{index}");
+                std::thread::spawn(move || {
+                    let response = ureq::get(&url).call().unwrap();
+                    assert_eq!(response.status(), 200);
+                })
+            })
+            .collect();
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        for index in 0..16 {
+            let response = ureq::get(&format!("{base}/sequential-{index}"))
+                .call()
+                .unwrap();
+            assert_eq!(response.status(), 200);
+        }
+        assert_eq!(server.requests().len(), 32);
+    }
 }

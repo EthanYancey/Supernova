@@ -66,7 +66,7 @@ Freeze 按钮 → freeze_capture → 平台无障碍快照 + CaptureController.f
 - 带 autostart 插件的版本只读启动并保持运行；启动前后 `~/Library/LaunchAgents` 均无 `*supernova*` 条目。未点击开关，未执行 enable/disable，因此没有改动本机登录项，也未验证打包应用的真实登录恢复路径。
 - 带 Freeze 控件的版本实际启动并保持运行。未自动点击 WebView Freeze 按钮；Rust 单测验证空缓冲返回显式错误且不创建快照，真实 `CaptureController.freeze` 已由前面的 `xcap_probe` 运行覆盖。
 - 全工作区 164 项测试通过；Rust 单测验证 Pause → Resume → Clear 驱动真实控制器状态、空缓冲冻结错误，以及四态托盘颜色、tooltip、图标数据。前端启动时自检按钮可用性规则。`supernova-shell` 宿主机严格 Clippy 通过。
-- Windows 交叉 Clippy 在 `tauri-build` 生成 Windows Resource 时被本机缺少 `x86_64-w64-mingw32-windres` 阻断，未宣称 Windows 壳已交叉编译或实机验证。
+- MinGW `x86_64-w64-mingw32-windres` 已补齐；Windows `x86_64-pc-windows-gnu` 下 `cargo clippy -p supernova-shell --all-targets -- -D warnings` 已通过。仍无 Windows 实机运行证据，不把交叉编译等同于实机验收。
 - 未通过 WebView 自动点击 Pause/Resume/Clear/Freeze；Rust 命令与控制器状态转换已有自动化覆盖，DOM 按钮事件和 IPC 的端到端自动化留待后续桌面测试工具。
 - `freeze_and_build` 绑定、结构、未知区与 PNG 资产生成由 `supernova-observation` 单测覆盖；壳集成已编译通过，真实 macOS 无障碍权限下的 Freeze 按钮端到端点击仍待桌面自动化。
 
