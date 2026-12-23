@@ -1032,6 +1032,48 @@ fn set_current_project_version_snapshot(
     replay_project_snapshot(project_dir, Some(evidence_id.as_str()), None)
 }
 
+fn parse_version_status(value: &str) -> Result<VersionStatus, String> {
+    match value.trim() {
+        "draft" => Ok(VersionStatus::Draft),
+        "accepted" => Ok(VersionStatus::Accepted),
+        "rejected" => Ok(VersionStatus::Rejected),
+        other => Err(format!("unsupported version status: {other}")),
+    }
+}
+
+fn set_project_version_status_snapshot(
+    project_dir: &Path,
+    requested_evidence_id: Option<&str>,
+    version_id: &str,
+    status: &str,
+    now_ms: i64,
+) -> Result<ProjectReplayView, String> {
+    let mut project = load_project_for_edit(project_dir)?;
+    let evidence_id = selected_archived_evidence(&project, requested_evidence_id)?
+        .snapshot()
+        .evidence_id()
+        .clone();
+    let version_id = VersionId::new(version_id.trim()).map_err(|error| error.to_string())?;
+    let status = parse_version_status(status)?;
+    project
+        .document
+        .archive_mut()
+        .set_version_status(&evidence_id, &version_id, status)
+        .map_err(|error| format!("version status update failed: {error}"))?;
+    let assets = project
+        .assets
+        .into_iter()
+        .map(|(path, bytes)| ProjectAsset { path, bytes })
+        .collect();
+    ProjectStore::save(project_dir, &mut project.document, assets, now_ms)
+        .map_err(|error| format!("version status save failed: {error}"))?;
+    replay_project_snapshot(
+        project_dir,
+        Some(evidence_id.as_str()),
+        Some(version_id.as_str()),
+    )
+}
+
 fn load_project_for_edit(project_dir: &Path) -> Result<LoadedProject, String> {
     ProjectStore::load(project_dir).map_err(|error| format!("project open failed: {error}"))
 }
@@ -1459,6 +1501,22 @@ fn set_current_project_version(
         project_dir_from_input(&project_dir)?,
         Some(evidence_id.as_str()),
         &version_id,
+        current_unix_ms()?,
+    )
+}
+
+#[tauri::command]
+fn set_project_version_status(
+    project_dir: String,
+    evidence_id: String,
+    version_id: String,
+    status: String,
+) -> Result<ProjectReplayView, String> {
+    set_project_version_status_snapshot(
+        project_dir_from_input(&project_dir)?,
+        Some(evidence_id.as_str()),
+        &version_id,
+        &status,
         current_unix_ms()?,
     )
 }
@@ -2318,6 +2376,7 @@ fn main() {
             replay_project_version,
             compare_project_versions,
             set_current_project_version,
+            set_project_version_status,
             preview_project_contract,
             approve_project_contract,
             export_project_bundle,
@@ -2890,6 +2949,57 @@ mod tests {
         assert_eq!(
             ProjectStore::list_revisions(&project_dir).unwrap(),
             [1, 2, 3]
+        );
+
+        let accepted = set_project_version_status_snapshot(
+            &project_dir,
+            Some(evidence_id.as_str()),
+            "v2",
+            "accepted",
+            1_700_000_001_200,
+        )
+        .unwrap();
+        assert_eq!(accepted.revision, 4);
+        assert_eq!(accepted.current_version_id, "v1");
+        assert_eq!(accepted.selected_version_id, "v2");
+        assert_eq!(
+            accepted
+                .available_versions
+                .iter()
+                .find(|version| version.version_id == "v2")
+                .unwrap()
+                .status,
+            "accepted"
+        );
+        let persisted = ProjectStore::load(&project_dir).unwrap();
+        let v2_id = VersionId::new("v2").unwrap();
+        assert_eq!(
+            persisted
+                .document
+                .archive()
+                .get(&evidence_id)
+                .unwrap()
+                .versions()
+                .get(&v2_id)
+                .unwrap()
+                .status,
+            VersionStatus::Accepted
+        );
+        let comparison = compare_project_versions_snapshot(&project_dir, None, "v1", "v2").unwrap();
+        assert_eq!(comparison.left_status, VersionStatus::Draft);
+        assert_eq!(comparison.right_status, VersionStatus::Accepted);
+        let error = set_project_version_status_snapshot(
+            &project_dir,
+            Some(evidence_id.as_str()),
+            "v2",
+            "unknown",
+            1_700_000_001_300,
+        )
+        .unwrap_err();
+        assert!(error.contains("unsupported version status"), "{error}");
+        assert_eq!(
+            ProjectStore::list_revisions(&project_dir).unwrap(),
+            [1, 2, 3, 4]
         );
     }
 

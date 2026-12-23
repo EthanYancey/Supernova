@@ -35,7 +35,7 @@
     #project-replay[hidden] { display: none; }
     #project-replay h2 { margin: 0 0 6px; font-size: 16px; }
     #project-replay p { margin: 0 0 6px; font-size: 13px; overflow-wrap: anywhere; }
-    #project-evidence, #project-version, #compare-left, #compare-right { box-sizing: border-box; flex: 1; min-width: 0; padding: 6px; border: 1px solid #4a5b7a; border-radius: 6px; background: #10131a; color: inherit; }
+    #project-evidence, #project-version, #project-version-status, #compare-left, #compare-right { box-sizing: border-box; flex: 1; min-width: 0; padding: 6px; border: 1px solid #4a5b7a; border-radius: 6px; background: #10131a; color: inherit; }
     #project-evidence { width: 100%; }
     #project-compare-status { min-height: 1.2em; margin: 8px 0 0; color: #9eabc1; font-size: 12px; }
     #project-node-list { display: grid; gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; }
@@ -110,6 +110,14 @@
       <div class="node-row">
         <select id="project-version" aria-label="Project version to replay"></select>
         <button id="set-current-version" type="button" disabled>Current Version</button>
+      </div>
+      <div class="node-row">
+        <select id="project-version-status" aria-label="Selected version status">
+          <option value="draft">Draft</option>
+          <option value="accepted">Accepted</option>
+          <option value="rejected">Rejected</option>
+        </select>
+        <button id="set-version-status" type="button" disabled>Set Status</button>
       </div>
       <div class="node-row">
         <select id="compare-left" aria-label="Left version to compare"></select>
@@ -268,6 +276,8 @@
     const projectEvidence = document.querySelector('#project-evidence');
     const projectVersion = document.querySelector('#project-version');
     const setCurrentVersion = document.querySelector('#set-current-version');
+    const projectVersionStatus = document.querySelector('#project-version-status');
+    const setVersionStatus = document.querySelector('#set-version-status');
     const compareLeft = document.querySelector('#compare-left');
     const compareRight = document.querySelector('#compare-right');
     const compareVersions = document.querySelector('#compare-versions');
@@ -387,6 +397,8 @@
       projectVersion.replaceChildren();
       setCurrentVersion.disabled = true;
       setCurrentVersion.textContent = 'Current Version';
+      projectVersionStatus.value = 'draft';
+      setVersionStatus.disabled = true;
       compareLeft.replaceChildren();
       compareRight.replaceChildren();
       compareVersions.disabled = true;
@@ -428,6 +440,9 @@
       const selectedIsCurrent = view.selectedVersionId === view.currentVersionId;
       setCurrentVersion.disabled = selectedIsCurrent;
       setCurrentVersion.textContent = selectedIsCurrent ? 'Current Version' : 'Make Current';
+      const selectedVersion = view.availableVersions.find(version => version.versionId === view.selectedVersionId);
+      projectVersionStatus.value = selectedVersion?.status || 'draft';
+      setVersionStatus.disabled = true;
       const alternate = view.availableVersions.find(version => version.versionId !== view.selectedVersionId)?.versionId || view.selectedVersionId;
       for (const [select, preferred] of [[compareLeft, view.availableVersions[0]?.versionId], [compareRight, alternate]]) {
         select.replaceChildren(...view.availableVersions.map(version => {
@@ -804,6 +819,32 @@
         projectStatus.textContent = `Version switch rejected: ${error}`;
       } finally {
         setCurrentVersion.disabled = !latestReplay || latestReplay.selectedVersionId === latestReplay.currentVersionId;
+      }
+    });
+    projectVersionStatus.addEventListener('change', () => {
+      const selectedVersion = latestReplay?.availableVersions.find(version => version.versionId === latestReplay.selectedVersionId);
+      setVersionStatus.disabled = !latestReplay || projectVersionStatus.value === selectedVersion?.status;
+    });
+    setVersionStatus.addEventListener('click', async () => {
+      if (!openedProjectDir || !latestReplay) return;
+      setVersionStatus.disabled = true;
+      try {
+        const evidenceId = latestReplay.evidenceId;
+        const versionId = latestReplay.selectedVersionId;
+        const status = projectVersionStatus.value;
+        const result = await tauri.core.invoke('set_project_version_status', {
+          projectDir: openedProjectDir,
+          evidenceId,
+          versionId,
+          status,
+        });
+        renderProjectReplay(result);
+        projectStatus.textContent = `Set ${versionId} status to ${status} in revision ${result.revision}.`;
+      } catch (error) {
+        projectStatus.textContent = `Version status update rejected: ${error}`;
+      } finally {
+        const selectedVersion = latestReplay?.availableVersions.find(version => version.versionId === latestReplay.selectedVersionId);
+        setVersionStatus.disabled = !latestReplay || projectVersionStatus.value === selectedVersion?.status;
       }
     });
     projectEvidence.addEventListener('change', async () => {

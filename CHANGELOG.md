@@ -29,10 +29,11 @@ All notable changes use semantic versions. This project is currently pre-1.0 and
 - Added an explicit Copy Task Markdown action after export. The command rejects empty payloads, writes the exported contract Markdown through the official Tauri clipboard manager, and reports the copied character count; it never writes the clipboard automatically.
 - Save Project now appends a new frozen evidence snapshot into an existing project revision instead of replacing earlier evidence. New evidence uses `assets/evidence/<id>/...` namespacing for colliding crop/mask/refined assets, repeated saves append only new correction records as new layers, persisted correction removal/rewrite is rejected, and open/contract/export default to the most recently created evidence.
 - Version replay now has an explicit Make Current action. Selecting an older version and clicking Make Current persists the same version-tree pointer in a new project revision, preserves all trees/corrections/assets, and returns the reloaded current view.
+- Version replay now lets the user set an explicit `draft`, `accepted`, or `rejected` status. Status changes persist in a new project revision, keep the selected evidence/version visible, and are reported by comparisons without rewriting tree payloads or correction layers.
 
 ### Verified
 
-- `scripts/test_shell_ui.mjs` runs the shell HTML script against a mock DOM/Tauri IPC and verifies 41 interactions: capture status/controls, Freeze, save/open/evidence selection/version replay/compare/make-current, contract draft/approval, portable export, clipboard copy, and failed-open cleanup.
+- `scripts/test_shell_ui.mjs` runs the shell HTML script against a mock DOM/Tauri IPC and verifies 49 interactions: capture status/controls, Freeze, save/open/evidence selection/version replay/compare/make-current/status update, contract draft/approval, portable export, clipboard copy, and failed-open cleanup.
 - A controlled `cn-shanghai` PAI retry created the official `AliyunServiceRoleForPAIWorkspace` service-linked role, updated a synthetic model version in a new `supernova_dev_1716` workspace, read back `Approved`, and deleted the version, model, and workspace. The synthetic gate values exercise API metadata only and are not model-quality evidence.
 - No KMS plan was purchased and no DLC/EAS paid compute or job was created. The account's single legacy KMS key remains `PendingDeletion`; Shanghai dedicated KMS pricing and the prerequisites for a useful DLC/EAS run are recorded in the 0008B ticket.
 

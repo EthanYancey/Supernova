@@ -23,6 +23,7 @@
 - `open_project` 读取最新本地 revision，重放当前版本的观察结构与修正层，返回只读有效树、证据/版本/生成元数据与资产计数；命令不接收 `ShellState`，因此不会重新触发屏幕采集。
 - `replay_project_version` 按 evidence ID 与 version ID 只读重放指定版本；`compare_project_versions` 在同一 evidence 内调用版本树比较并返回同证据、同载荷、祖先关系以及新增/移除/变更的目标和未知区。合同预览/批准与便携导出同样接收当前 evidence ID。
 - `set_current_project_version` 把选定 evidence 的指定历史版本设为 current，并保存为新的项目 revision；它只移动版本树当前指针，不改写版本载荷、修正层或资产。
+- `set_project_version_status` 将当前 evidence 的指定版本状态设为 `draft`、`accepted` 或 `rejected` 并保存新 revision；未知状态显式拒绝，载荷/修正/资产保持不变。
 - `preview_project_contract`、`approve_project_contract` 与 `export_project_bundle` 基于已保存项目生成并批准声明式合同，写入新 revision 后导出便携结构包；导出不修改项目并拒绝覆盖既有输出目录。
 - `copy_export_markdown` 仅在用户显式点击后，把已导出合同 Markdown 经官方 Tauri clipboard manager 写入系统剪贴板；空文本拒绝，不自动覆盖剪贴板。
 - 页面持续显示状态、内存帧数和字节数，并提供 Pause、Resume、Clear 按钮。

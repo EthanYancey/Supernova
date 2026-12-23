@@ -20,10 +20,11 @@
 - 已增加只读项目打开/回放：Open Project 读取最新 revision 并显示证据、版本生成元数据、计数、冻结节点/未知区以及应用修正层后的有效树；`open_project` 不依赖 `ShellState`，不会重新触发采集。回归验证保存后重开能恢复 `user_provided` 有效标签，空目录、缺失项目和损坏 revision 显式失败并清空旧回放。
 - 已增加版本切换与比较：回放区列出全部版本 ID、深度、状态与存储的 current 标记；切换版本只读重放该版本的生成元数据、修正层与有效树，并保留显示存储 current 指针。Compare 展示两版本的证据/载荷一致性、祖先关系以及目标/未知区差异。回归用双版本项目验证 v1 修正层重放、v2 新载荷、unknown version 拒绝与 revision 不变。
 - 已增加显式 Make Current：查看旧版本时按钮可用，点击后调用 `set_current_project_version` 生成新 revision 并移动 current 指针；历史树、修正与资产保持，当前版本按钮禁用重复切换。回归验证 current 持久化、revision 追加与未知版本失败不写盘。
+- 已增加版本状态控制：回放区显示所选版本的 `draft/accepted/rejected`，仅当用户改动后启用 Set Status；保存后重新加载同一 evidence/version 并更新比较结果。回归验证接受状态持久化、未改动禁用、非法状态拒绝与 revision 追加。
 - 已增加任务合同与便携导出界面：表单收集 task ID、目标、已观察目标、动作、禁止项和完成条件；Preview Draft 显示完整或澄清问题，Approve & Save 仅在合同完整且用户点击后批准并写入新 revision。导出选择已批准合同与新目录，生成 manifest、结构/版本/修正 JSON、task JSON/Markdown、annotated PNG、原始 RGBA 帧、观察资产和派生 mask，并展示返回的 Markdown。回归覆盖不完整草稿零写入、完整草稿预览、批准持久化、重复合同拒绝、真实 RGBA/派生 mask 导出、manifest 校验与重复输出拒绝。
 - 已增加显式剪贴板写入：导出成功后显示 Copy Task Markdown 按钮；命令拒绝空白文本并经官方 Tauri clipboard manager 写入系统剪贴板，返回复制字符数。回归验证空内容拒绝且 Markdown 原样保留；真实按钮点击与系统剪贴板端到端交互仍归桌面 UI 自动化任务。
 - 已通过视图映射与 camelCase 序列化单测；页面使用 `textContent` 构建节点，避免注入。
-- 已增加 `scripts/test_shell_ui.mjs` 前端交互回归：在 Node `vm` 中执行真实内联脚本并注入最小 DOM/Tauri IPC 桩，41 项断言覆盖初始状态、Freeze、Save/Open、证据选择、版本重放/比较/设为当前、合同草稿/批准、便携导出、Markdown 复制和失败打开清空旧回放。
+- 已增加 `scripts/test_shell_ui.mjs` 前端交互回归：在 Node `vm` 中执行真实内联脚本并注入最小 DOM/Tauri IPC 桩，49 项断言覆盖初始状态、Freeze、Save/Open、证据选择、版本重放/比较/设为当前/状态更新、合同草稿/批准、便携导出、Markdown 复制和失败打开清空旧回放。
 - 未完成：交互式几何选择/穿透、派生节点几何编辑、重新生成/反馈界面与 OS 级导出/剪贴板交互自动化。
 
 ## 风险

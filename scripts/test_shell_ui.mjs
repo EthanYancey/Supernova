@@ -196,6 +196,14 @@ const tauri = {
           }));
           return switched;
         }
+        case 'set_project_version_status': {
+          const updated = replayView(args.versionId);
+          updated.revision = 5;
+          updated.availableVersions = updated.availableVersions.map(version => (
+            version.versionId === args.versionId ? { ...version, status: args.status } : version
+          ));
+          return updated;
+        }
         case 'compare_project_versions': return {
           left_id: args.leftVersionId,
           right_id: args.rightVersionId,
@@ -307,6 +315,17 @@ check(lastCall('set_current_project_version').args.evidenceId === 'ev_test', 'cu
 check(lastCall('set_current_project_version').args.versionId === 'v1', 'current version switch must target selected version');
 check(el('set-current-version').disabled === true, 'switched current version must disable repeat switch');
 check(el('project-status').textContent.includes('Set v1 as the current version'), 'current version switch result must render');
+check(el('project-version-status').value === 'draft', 'version status control must reflect selected version');
+check(el('set-version-status').disabled === true, 'unchanged version status must disable submit');
+el('project-version-status').value = 'accepted';
+await el('project-version-status').trigger('change');
+check(el('set-version-status').disabled === false, 'changed version status must enable submit');
+await el('set-version-status').trigger('click');
+check(lastCall('set_project_version_status').args.evidenceId === 'ev_test', 'status update must target selected evidence');
+check(lastCall('set_project_version_status').args.versionId === 'v1', 'status update must target selected version');
+check(lastCall('set_project_version_status').args.status === 'accepted', 'status update must pass selected status');
+check(el('project-status').textContent.includes('Set v1 status to accepted'), 'status update result must render');
+check(el('set-version-status').disabled === true, 'persisted status update must disable repeat submit');
 
 el('compare-left').value = 'v1';
 el('compare-right').value = 'v2';
