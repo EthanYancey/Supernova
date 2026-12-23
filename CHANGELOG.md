@@ -11,7 +11,7 @@ All notable changes use semantic versions. This project is currently pre-1.0 and
 - Added a macOS Seatbelt audit for the capture test binaries. The script proves a writable path and loopback bind outside the sandbox, verifies both are denied inside it, then runs synthetic capture and boundary tests with OS-enforced `file-write*` and `network*` denial.
 - Added the minimal `supernova-shell` Tauri 2 desktop window and system tray. The window binds live status and controls; closing it hides to the tray so capture status stays visible. The tray icon changes color with capture state and exposes Pause, Resume, Clear, Show, and Quit actions.
 - Added an explicit opt-in Start Supernova at login setting. It is default-off and only changes the OS login registration after the user toggles it.
-- Added a Freeze control to the minimal shell. It freezes the current capture, builds the deterministic accessibility-first observed structure and PNG assets, keeps the latest snapshot in memory until the next freeze, Clear Buffer, or exit, and displays evidence, frame, object, unknown-region, and asset counts. Pixels are not persisted.
+- Added a Freeze control to the minimal shell. It freezes the current capture, builds the deterministic accessibility-first observed structure and PNG assets, keeps the latest snapshot in memory until the next freeze, Clear Buffer, or exit, and displays evidence, frame, object, unknown-region, and asset counts. Pixels stay in memory unless the user explicitly saves the project.
 - Added the `supernova-mask-refinement` core for derived grayscale mask/alpha cleanup. Edits preserve the base alpha, always carry `user_provided` provenance, validate bounds and PNG format, and reject tampered serialized masks.
 - Windows shell cross-check now compiles and passes strict Clippy with the repaired MinGW `windres` toolchain; real Windows-device behavior remains a separate validation task.
 - The shell now displays the latest frozen observed structure as a read-only object list with role, label, state, provenance, visibility, confidence, bbox, and unknown regions.
@@ -22,6 +22,7 @@ All notable changes use semantic versions. This project is currently pre-1.0 and
 - Added LIFO undo for the latest structural correction. Undo removes one correction record and replays the remaining layer without touching frozen evidence.
 - Added Merge and Split corrections in the shell. Derived groups/splits appear separately from frozen geometry nodes with `user_provided` provenance; invalid IDs, collisions and insufficient targets fail closed.
 - Added Redo for undone structural corrections. Undo preserves a LIFO redo stack; a new correction discards redo history, and Freeze/Clear release both stacks.
+- Added explicit local project saving in the shell. One click writes the frozen capture frames, observed structure, crop/mask assets, correction layer, and derived mask PNGs through `ProjectStore`, reloads the new revision for verification, and reports the revision, path, and counts. Empty directories, missing frozen state or assets, capture frame hash mismatches, and locked projects fail without replacing the latest revision.
 
 ### Verified
 

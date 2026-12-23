@@ -18,6 +18,10 @@
 - `crates/export-bundle`
 - `apps/desktop` 项目与导出 UI
 
+## 实现记录
+
+- 原生 `supernova-shell` 已提供显式 Save Project：把最新冻结捕获的全部原始帧、`ObservedStructure` 根版本、观察资产、用户修正层与派生 mask PNG 写入 `ProjectStore`，并立即 `load` 回读校验。回归测试覆盖 capture 风格帧哈希、crop/mask/原始帧/派生 mask 字节、修正层、revision 追加，以及锁冲突失败不覆盖旧 revision。项目打开/回放界面、任务合同编辑与导出仍待接入。
+
 ## 验收
 
 - 保存并重开后，证据、版本树、当前指针、修正层、任务合同状态与生成元数据可恢复。

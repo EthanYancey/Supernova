@@ -19,8 +19,9 @@
 - `undo_last_correction` 按 LIFO 弹出最后一条修正记录并重放剩余层；空修正返回显式错误。
 - `merge_structure_nodes` 与 `split_structure_node` 生成 `user_provided` 派生目标；页面将 `derivedNodes` 与保留几何的冻结节点分开显示。
 - `redo_last_correction` 重放最近撤销记录；新修正或新 Freeze/Clear 清空 Redo 历史。
+- `save_project` 仅在用户显式点击并填写本地目录后调用 `ProjectStore::save`，写入冻结帧、观察树、crop/mask、修正层与派生 mask PNG，随后调用 `ProjectStore::load` 回读校验并返回 revision、revision 路径与计数。
 - 页面持续显示状态、内存帧数和字节数，并提供 Pause、Resume、Clear 按钮。
-- Freeze 按钮调用 `supernova-observation::freeze_and_build`：先抓当前平台无障碍快照，再冻结 5 秒缓冲，生成确定性 `ObservedStructure` 与 crop/mask PNG 资产，显示 evidence ID、帧数、对象数、未知区数与资产数。最新 `ObservedFreeze` 留在 ShellState；下次冻结替换，Clear Buffer 或退出释放。像素只在内存，不写磁盘，不生成任务合同。
+- Freeze 按钮调用 `supernova-observation::freeze_and_build`：先抓当前平台无障碍快照，再冻结 5 秒缓冲，生成确定性 `ObservedStructure` 与 crop/mask PNG 资产，显示 evidence ID、帧数、对象数、未知区数与资产数。最新 `ObservedFreeze` 留在 ShellState；下次冻结替换，Clear Buffer 或退出释放。默认不自动写磁盘；只有显式 Save Project 才写入本地 revision，不生成任务合同。
 - 系统托盘图标按状态变色并显示 tooltip：`ready` 绿、`watching` 灰、`paused` 黄、阻止/错误红。
 - 托盘菜单提供 Pause Capture、Resume Capture、Clear Buffer、Show Supernova、Quit Supernova；状态变化时同步按钮可用性、图标和 tooltip。
 - 关闭主窗口只隐藏窗口，不停止采集或移除托盘；托盘 Show 恢复窗口，托盘 Quit 才正常退出并释放内存。
@@ -28,8 +29,8 @@
 
 ## 非目标
 
-- 完整结构工作台、项目打开/保存、版本树、任务合同编辑与导出。
-- 冻结证据磁盘持久化、资产导出、多快照列表或跨重启恢复。
+- 完整结构工作台、项目打开/回放、版本树、任务合同编辑与导出。
+- 自动保存、多快照列表或跨重启恢复。
 - 打包后登录自启动的完整登录/注销验证与悬浮层。
 - 安装包、代码签名、公证与自动更新。
 
@@ -42,6 +43,7 @@ CaptureController 轮询线程
   → HTML 状态、帧数、字节数
 窗口按钮/托盘菜单 → Tauri command 或原生菜单事件 → CaptureController → 状态事件与托盘
 Freeze 按钮 → freeze_capture → 平台无障碍快照 + CaptureController.freeze + ObservedStructureEngine → 最新 ObservedFreeze 留在内存 + 摘要元数据
+Save Project 按钮 → save_project → ProjectStore.save（帧、观察结构、crop/mask、修正层、派生 mask）→ ProjectStore.load 回读校验 → revision 与路径
 ```
 
 - 控制器或状态锁中毒时命令返回错误，不报告虚假成功。
@@ -53,13 +55,14 @@ Freeze 按钮 → freeze_capture → 平台无障碍快照 + CaptureController.f
 - `CloseRequested` 被阻止并改为隐藏窗口；只有显式退出才结束轮询和释放控制器。
 - 自启动查询/修改失败时界面恢复原勾选状态并显示错误；启动应用本身不修改登录项。
 - 空缓冲冻结返回显式错误并在页面显示，不替换已有快照；成功冻结共享帧 Arc 并保留最新快照，Clear 释放其引用。
+- 保存前校验冻结帧存在、资产引用完整、捕获帧哈希匹配、派生 mask 来源属于当前冻结资产且修正层可无冲突重放；缺状态、空目录、缺资产、错误哈希、项目锁冲突均显式失败，旧 revision 保持不变。
 - 冻结、任务合同和云端能力不在本票范围。
 
 ## 验收
 
 - `cargo check -p supernova-shell`、`cargo run -p supernova-shell` 与 macOS 全工作区测试、Clippy 通过。
 - 应用实际启动并产生前台原生窗口；期间真实 `xcap` 探针能采集 Supernova 自身窗口并冻结非空证据。
-- 页面包含 live region、Pause/Resume/Clear/Freeze 四个已命名按钮和初始状态读取；托盘提供四态颜色与操作菜单。
+- 页面包含 live region、Pause/Resume/Clear/Freeze 四个采集按钮、Save Project 按钮、目录输入和初始状态读取；托盘提供四态颜色与操作菜单。
 - 文档不得把最小状态页描述为完整桌面工作台或已打包产品。
 - 自启动设置默认未勾选；只读启动不创建 LaunchAgent。
 - Freeze 按钮有名称与结果区域；空缓冲错误不伪装成冻结成功。

@@ -15,6 +15,7 @@ supernova-inference = { path = "../../crates/inference" }
 supernova-mask-refinement = { path = "../../crates/mask-refinement" }
 supernova-model = { path = "../../crates/model" }
 supernova-observation = { path = "../../crates/observation" }
+supernova-project-store = { path = "../../crates/project-store" }
 supernova-structure = { path = "../../crates/structure" }
 supernova-versioning = { path = "../../crates/versioning" }
 tauri = { version = "2", features = ["tray-icon"] }
@@ -22,3 +23,5 @@ tauri-plugin-autostart = "2.7.0"
 
 [dev-dependencies]
 serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true

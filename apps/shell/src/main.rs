@@ -1,9 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use supernova_capture::{CaptureController, CapturePolicy, CaptureStatus, PrivacyPolicy};
@@ -15,8 +16,9 @@ use supernova_inference::ObservedStructureEngine;
 use supernova_mask_refinement::RefinedMask;
 use supernova_model::{Provenance, StructureTree, TargetView};
 use supernova_observation::{ObservedFreeze, freeze_and_build};
+use supernova_project_store::{ProjectAsset, ProjectDocument, ProjectId, ProjectStore};
 use supernova_structure::{ObservedStructure, UnknownReason, Visibility};
-use supernova_versioning::VersionId;
+use supernova_versioning::{GenerationMetadata, VersionId};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
@@ -364,6 +366,196 @@ fn freeze_capture(app: AppHandle, state: State<'_, ShellState>) -> Result<Freeze
     let (capture, frozen) = freeze_current(&state)?;
     state.publish(&app, capture)?;
     Ok(frozen)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SaveProjectView {
+    revision: u64,
+    path: String,
+    evidence_id: String,
+    assets: usize,
+    corrections: usize,
+    refined_masks: usize,
+}
+
+fn save_project_snapshot(
+    state: &ShellState,
+    project_dir: &Path,
+    now_ms: i64,
+) -> Result<SaveProjectView, String> {
+    let (capture, structure, frozen_assets) = {
+        let frozen = state
+            .frozen
+            .lock()
+            .map_err(|_| "frozen evidence lock poisoned".to_string())?;
+        let frozen = frozen
+            .as_ref()
+            .ok_or_else(|| "no frozen evidence; click Freeze first".to_string())?;
+        (
+            frozen.capture.clone(),
+            frozen.artifacts.structure.clone(),
+            frozen.artifacts.assets.clone(),
+        )
+    };
+    let corrections = state
+        .corrections
+        .lock()
+        .map_err(|_| "correction lock poisoned".to_string())?
+        .clone();
+    let refined_masks = state
+        .refined_masks
+        .lock()
+        .map_err(|_| "refined mask lock poisoned".to_string())?
+        .clone();
+
+    let evidence = capture.evidence.clone();
+    let evidence_id = evidence.evidence_id().clone();
+    let mut assets = Vec::new();
+    for evidence_frame in evidence.frames() {
+        let captured_at_ms = u64::try_from(evidence_frame.captured_at_ms).ok();
+        let frame = capture.frames.iter().find(|frame| {
+            Some(frame.captured_at_ms()) == captured_at_ms
+                && frame.width() == evidence_frame.width
+                && frame.height() == evidence_frame.height
+        });
+        let frame = frame.ok_or_else(|| {
+            format!(
+                "frozen capture frame is missing for evidence frame {}",
+                evidence_frame.frame_id
+            )
+        })?;
+        assets.push(ProjectAsset {
+            path: evidence_frame.asset_ref.clone(),
+            bytes: frame.rgba().to_vec(),
+        });
+    }
+    for (path, bytes) in &frozen_assets {
+        assets.push(ProjectAsset {
+            path: path.clone(),
+            bytes: bytes.clone(),
+        });
+    }
+    let mut derived_mask_refs = Vec::with_capacity(refined_masks.len());
+    for (source_ref, mask) in &refined_masks {
+        if mask.source_ref() != source_ref {
+            return Err(format!("refined mask source does not match {source_ref}"));
+        }
+        if !frozen_assets.contains_key(source_ref) {
+            return Err(format!(
+                "refined mask source is not in frozen evidence: {source_ref}"
+            ));
+        }
+        let suffix = source_ref
+            .strip_prefix("assets/masks/")
+            .ok_or_else(|| "only derived mask assets can be refined".to_string())?;
+        let derived_ref = format!("assets/masks/refined/{suffix}");
+        derived_mask_refs.push(derived_ref.clone());
+        assets.push(ProjectAsset {
+            path: derived_ref,
+            bytes: mask
+                .to_grayscale_png()
+                .map_err(|error| format!("derived mask PNG failed: {error}"))?,
+        });
+    }
+    if !corrections.is_empty() {
+        effective_tree(&structure, &corrections)?;
+    }
+
+    let version_id = VersionId::new("v1").map_err(|error| error.to_string())?;
+    let mut document = ProjectDocument::new(
+        ProjectId::new("supernova").map_err(|error| error.to_string())?,
+        now_ms,
+    );
+    document
+        .archive_mut()
+        .insert_snapshot(evidence)
+        .map_err(|error| error.to_string())?;
+    document
+        .archive_mut()
+        .create_root(
+            &evidence_id,
+            version_id.clone(),
+            now_ms,
+            GenerationMetadata {
+                model_version: "observed-structure".into(),
+                pipeline_version: structure.engine_version.clone(),
+                generated_at_ms: now_ms,
+            },
+            structure,
+        )
+        .map_err(|error| error.to_string())?;
+    let correction_count: usize = corrections.len();
+    if correction_count > 0 {
+        let layer = CorrectionLayer::new(
+            PatchId::new("shell-corrections").map_err(|error| error.to_string())?,
+            version_id.clone(),
+            corrections,
+            CorrectionSource::User,
+            now_ms,
+            Some("Saved from Supernova desktop shell".into()),
+        )
+        .map_err(|error| error.to_string())?;
+        document
+            .archive_mut()
+            .add_correction_layer(&evidence_id, layer)
+            .map_err(|error| error.to_string())?;
+    }
+
+    let receipt = ProjectStore::save(project_dir, &mut document, assets, now_ms)
+        .map_err(|error| format!("project save failed: {error}"))?;
+    let loaded = ProjectStore::load(project_dir)
+        .map_err(|error| format!("project reload failed: {error}"))?;
+    let archived = loaded
+        .document
+        .archive()
+        .get(&evidence_id)
+        .ok_or_else(|| "saved evidence is missing after reload".to_string())?;
+    let persisted_corrections: usize = archived
+        .corrections(&version_id)
+        .iter()
+        .map(|layer| layer.operations.len())
+        .sum();
+    let persisted_refined = derived_mask_refs
+        .iter()
+        .filter(|path| loaded.assets.contains_key(*path))
+        .count();
+    if persisted_corrections != correction_count || persisted_refined != refined_masks.len() {
+        return Err("saved project reload counts do not match the shell state".into());
+    }
+    Ok(SaveProjectView {
+        revision: loaded.revision,
+        path: receipt.revision_path.to_string_lossy().into_owned(),
+        evidence_id: evidence_id.to_string(),
+        assets: loaded.assets.len(),
+        corrections: persisted_corrections,
+        refined_masks: persisted_refined,
+    })
+}
+
+fn save_project_input(
+    state: &ShellState,
+    project_dir: &str,
+    now_ms: i64,
+) -> Result<SaveProjectView, String> {
+    let project_dir = project_dir.trim();
+    if project_dir.is_empty() {
+        return Err("project directory must not be empty".into());
+    }
+    save_project_snapshot(state, Path::new(project_dir), now_ms)
+}
+
+#[tauri::command]
+fn save_project(
+    state: State<'_, ShellState>,
+    project_dir: String,
+) -> Result<SaveProjectView, String> {
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| error.to_string())?
+        .as_millis();
+    let now_ms = i64::try_from(now_ms).map_err(|_| "system time is out of range".to_string())?;
+    save_project_input(&state, &project_dir, now_ms)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1110,6 +1302,7 @@ fn main() {
             list_refinable_masks,
             refine_mask_alpha,
             reset_mask_refinement,
+            save_project,
             get_autostart_enabled,
             set_autostart_enabled
         ])
@@ -1134,6 +1327,151 @@ mod tests {
             redo_corrections: Arc::new(Mutex::new(Vec::new())),
             started: Instant::now(),
         }
+    }
+
+    fn frozen_state() -> ShellState {
+        use supernova_capture::{CapturedFrame, FrozenCapture};
+        use supernova_evidence::{EvidenceFrame, EvidenceSnapshot, FrameId, WindowRef};
+        use supernova_inference::{
+            AccessibilityNode, AccessibilityTarget, CapturedAccessibilitySnapshot, PixelRect,
+        };
+
+        let frame = CapturedFrame::from_rgba(10, 4, 3, vec![200u8; 4 * 3 * 4], None).unwrap();
+        let frame_id = FrameId::new(format!(
+            "{}-{}",
+            frame.captured_at_ms(),
+            frame.content_hash()
+        ))
+        .unwrap();
+        let evidence = EvidenceSnapshot::freeze(
+            frame_id.clone(),
+            vec![EvidenceFrame {
+                frame_id: frame_id.clone(),
+                captured_at_ms: 10,
+                width: 4,
+                height: 3,
+                scale: 1.0,
+                display_id: "window-1".into(),
+                source_window: Some(WindowRef {
+                    application_id: "Example".into(),
+                    window_id: "window-1".into(),
+                    title: None,
+                }),
+                frame_hash: frame.content_hash().into(),
+                asset_ref: format!("frames/{frame_id}.rgba"),
+            }],
+            20,
+            "privacy/v1",
+        )
+        .unwrap();
+        let capture = FrozenCapture {
+            evidence,
+            frames: vec![frame],
+        };
+        let accessibility = CapturedAccessibilitySnapshot {
+            target: AccessibilityTarget {
+                window_id: "window-1".into(),
+                width: 4,
+                height: 3,
+            },
+            captured_at_ms: 20,
+            provider_version: "fixture/v1".into(),
+            nodes: vec![AccessibilityNode {
+                stable_id: "save".into(),
+                parent_id: None,
+                role: "button".into(),
+                label: Some("Save".into()),
+                state: Some("enabled".into()),
+                pixel_bbox: PixelRect {
+                    x: 1.0,
+                    y: 1.0,
+                    width: 2.0,
+                    height: 1.0,
+                },
+                z_index: 1,
+                visible: true,
+            }],
+            inaccessible_regions: Vec::new(),
+        };
+        let frozen = supernova_observation::build_frozen_observation(
+            capture,
+            accessibility,
+            &ObservedStructureEngine,
+        )
+        .unwrap();
+        let state = state();
+        *state.frozen.lock().unwrap() = Some(frozen);
+        state
+    }
+
+    fn wrong_hash_state() -> ShellState {
+        use supernova_capture::{CapturedFrame, FrozenCapture};
+        use supernova_evidence::{EvidenceFrame, EvidenceSnapshot, FrameId};
+        use supernova_inference::{AccessibilitySnapshot, StructureArtifacts};
+        use supernova_structure::{NormalizedRect, ObservedNode};
+
+        let frame = CapturedFrame::from_rgba(10, 2, 2, vec![255u8; 2 * 2 * 4], None).unwrap();
+        let frame_id = FrameId::new("frame-wrong-hash").unwrap();
+        let evidence = EvidenceSnapshot::freeze(
+            frame_id.clone(),
+            vec![EvidenceFrame {
+                frame_id: frame_id.clone(),
+                captured_at_ms: 10,
+                width: 2,
+                height: 2,
+                scale: 1.0,
+                display_id: "screen".into(),
+                source_window: None,
+                frame_hash: "0".repeat(64),
+                asset_ref: "frames/wrong.rgba".into(),
+            }],
+            20,
+            "privacy/v1",
+        )
+        .unwrap();
+        let evidence_id = evidence.evidence_id().clone();
+        let mut structure =
+            ObservedStructure::new(evidence_id.clone(), frame_id.clone(), "fixture");
+        structure
+            .insert_node(ObservedNode {
+                target_id: "node".into(),
+                frame_id: frame_id.clone(),
+                parent_id: None,
+                z_index: 0,
+                role: "button".into(),
+                label: Some("Save".into()),
+                state: None,
+                bbox: NormalizedRect::full(),
+                mask_ref: "assets/masks/wrong.png".into(),
+                crop_ref: "assets/crops/wrong.png".into(),
+                visibility: Visibility::Visible,
+                visible_ratio: 1.0,
+                occluded_by: Vec::new(),
+                provenance: Provenance::Observed,
+                confidence: 1.0,
+            })
+            .unwrap();
+        let frozen = ObservedFreeze {
+            capture: FrozenCapture {
+                evidence,
+                frames: vec![frame],
+            },
+            accessibility: AccessibilitySnapshot {
+                evidence_id: evidence_id.clone(),
+                frame_id: frame_id.clone(),
+                captured_at_ms: 20,
+                provider_version: "fixture/v1".into(),
+                nodes: Vec::new(),
+                inaccessible_regions: Vec::new(),
+            },
+            artifacts: StructureArtifacts {
+                structure,
+                assets: BTreeMap::new(),
+            },
+        };
+        let state = state();
+        *state.frozen.lock().unwrap() = Some(frozen);
+        state
     }
 
     #[test]
@@ -1172,6 +1510,176 @@ mod tests {
         assert!(freeze_current(&state).unwrap_err().contains("empty"));
         assert_eq!(state.status.lock().unwrap().buffered_frames, 0);
         assert!(state.frozen.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn save_project_round_trips_evidence_corrections_and_refined_masks() {
+        use sha2::{Digest, Sha256};
+
+        let state = frozen_state();
+        let (original_evidence, original_structure, frozen_assets, original_frame) = {
+            let frozen = state.frozen.lock().unwrap();
+            let frozen = frozen.as_ref().unwrap();
+            (
+                frozen.capture.evidence.clone(),
+                frozen.artifacts.structure.clone(),
+                frozen.artifacts.assets.clone(),
+                frozen.capture.frames[0].clone(),
+            )
+        };
+        let mask_ref = frozen_assets
+            .keys()
+            .find(|path| path.starts_with("assets/masks/"))
+            .unwrap()
+            .clone();
+        let mut refined =
+            RefinedMask::from_grayscale_png(&mask_ref, &frozen_assets[&mask_ref]).unwrap();
+        let original_alpha = refined.alpha()[0];
+        refined
+            .set_alpha(0, 0, if original_alpha == 255 { 0 } else { 255 })
+            .unwrap();
+        let expected_mask_png = refined.to_grayscale_png().unwrap();
+        state
+            .refined_masks
+            .lock()
+            .unwrap()
+            .insert(mask_ref.clone(), refined);
+
+        let view = apply_node_correction(&state, "ax:save", "rename", |target| {
+            CorrectionOperation::Rename {
+                target_id: "ax:save".into(),
+                before_label: target.label.clone(),
+                after_label: "Persist".into(),
+            }
+        })
+        .unwrap();
+        assert_eq!(view.nodes[0].label.as_deref(), Some("Persist"));
+        let expected_corrections = state.corrections.lock().unwrap().clone();
+
+        let temp = tempfile::tempdir().unwrap();
+        let project_dir = temp.path().join("supernova-project");
+        let saved = save_project_snapshot(&state, &project_dir, 1_700_000_000_000).unwrap();
+        assert_eq!(saved.revision, 1);
+        assert_eq!(
+            saved.evidence_id,
+            original_evidence.evidence_id().to_string()
+        );
+        assert_eq!(saved.corrections, 1);
+        assert_eq!(saved.refined_masks, 1);
+        assert_eq!(saved.assets, frozen_assets.len() + 2);
+        assert!(Path::new(&saved.path).exists());
+
+        let loaded = ProjectStore::load(&project_dir).unwrap();
+        assert_eq!(loaded.revision, 1);
+        let replay = loaded
+            .document
+            .replay_evidence(original_evidence.evidence_id())
+            .unwrap();
+        let archived = &replay.evidence;
+        assert_eq!(archived.snapshot(), &original_evidence);
+        let version_id = VersionId::new("v1").unwrap();
+        assert_eq!(archived.versions().current_version_id(), Some(&version_id));
+        let version = archived.versions().current().unwrap();
+        assert_eq!(version.tree_payload, original_structure);
+        assert_eq!(version.generation.model_version, "observed-structure");
+        assert_eq!(
+            version.generation.pipeline_version,
+            original_structure.engine_version
+        );
+        assert_eq!(archived.corrections(&version_id).len(), 1);
+        assert_eq!(
+            archived.corrections(&version_id)[0].operations,
+            expected_corrections
+        );
+
+        let evidence_frame = &original_evidence.frames()[0];
+        let raw_asset = loaded.assets.get(&evidence_frame.asset_ref).unwrap();
+        assert_eq!(raw_asset.as_slice(), original_frame.rgba());
+        let mut capture_hasher = Sha256::new();
+        capture_hasher.update(original_frame.width().to_le_bytes());
+        capture_hasher.update(original_frame.height().to_le_bytes());
+        capture_hasher.update(raw_asset);
+        let capture_hash = format!("{:x}", capture_hasher.finalize());
+        let bare_hash = format!("{:x}", Sha256::digest(raw_asset));
+        assert_eq!(evidence_frame.frame_hash, original_frame.content_hash());
+        assert_eq!(evidence_frame.frame_hash, capture_hash);
+        assert_ne!(evidence_frame.frame_hash, bare_hash);
+        for (path, bytes) in &frozen_assets {
+            assert_eq!(loaded.assets.get(path), Some(bytes));
+        }
+        let derived_ref = format!(
+            "assets/masks/refined/{}",
+            mask_ref.strip_prefix("assets/masks/").unwrap()
+        );
+        assert!(loaded.document.asset_manifest().contains_key(&derived_ref));
+        assert_eq!(loaded.assets.get(&derived_ref), Some(&expected_mask_png));
+    }
+
+    #[test]
+    fn repeated_saves_append_revisions_and_failed_save_keeps_latest() {
+        let state = frozen_state();
+        let temp = tempfile::tempdir().unwrap();
+        let project_dir = temp.path().join("supernova-project");
+        assert_eq!(
+            save_project_snapshot(&state, &project_dir, 1_700_000_000_000)
+                .unwrap()
+                .revision,
+            1
+        );
+        assert_eq!(
+            save_project_snapshot(&state, &project_dir, 1_700_000_000_001)
+                .unwrap()
+                .revision,
+            2
+        );
+        assert_eq!(ProjectStore::list_revisions(&project_dir).unwrap(), [1, 2]);
+        assert_eq!(ProjectStore::load(&project_dir).unwrap().revision, 2);
+
+        let lock_path = temp.path().join(".supernova-project.project.lock");
+        std::fs::write(&lock_path, b"locked").unwrap();
+        let error = save_project_snapshot(&state, &project_dir, 1_700_000_000_002).unwrap_err();
+        assert!(error.contains("locked"), "{error}");
+        assert_eq!(ProjectStore::list_revisions(&project_dir).unwrap(), [1, 2]);
+        assert_eq!(ProjectStore::load(&project_dir).unwrap().revision, 2);
+        std::fs::remove_file(lock_path).unwrap();
+    }
+
+    #[test]
+    fn save_project_rejects_missing_state_missing_assets_and_wrong_hash() {
+        let temp = tempfile::tempdir().unwrap();
+        let empty_state = state();
+        let error = save_project_input(&empty_state, " \t ", 1).unwrap_err();
+        assert!(error.contains("must not be empty"), "{error}");
+        let project_dir = temp.path().join("no-freeze");
+        let error = save_project_input(&empty_state, project_dir.to_str().unwrap(), 1).unwrap_err();
+        assert!(error.contains("no frozen evidence"), "{error}");
+        assert!(!project_dir.exists());
+
+        let broken_state = frozen_state();
+        let missing_mask = {
+            let mut frozen = broken_state.frozen.lock().unwrap();
+            let frozen = frozen.as_mut().unwrap();
+            let mask_ref = frozen
+                .artifacts
+                .assets
+                .keys()
+                .find(|path| path.starts_with("assets/masks/"))
+                .unwrap()
+                .clone();
+            frozen.artifacts.assets.remove(&mask_ref);
+            mask_ref
+        };
+        let project_dir = temp.path().join("missing-asset");
+        let error = save_project_snapshot(&broken_state, &project_dir, 1).unwrap_err();
+        assert!(error.contains("asset is missing"), "{error}");
+        assert!(error.contains(&missing_mask), "{error}");
+        assert!(!project_dir.exists());
+
+        let wrong_hash_state = wrong_hash_state();
+        let project_dir = temp.path().join("wrong-hash");
+        let error = save_project_snapshot(&wrong_hash_state, &project_dir, 1).unwrap_err();
+        assert!(error.contains("frame hash does not match"), "{error}");
+        assert!(!project_dir.exists());
     }
 
     #[test]
