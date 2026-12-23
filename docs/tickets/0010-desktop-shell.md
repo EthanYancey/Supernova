@@ -21,6 +21,7 @@
 - `redo_last_correction` 重放最近撤销记录；新修正或新 Freeze/Clear 清空 Redo 历史。
 - `save_project` 仅在用户显式点击并填写本地目录后调用 `ProjectStore::save`，写入冻结帧、观察树、crop/mask、修正层与派生 mask PNG，随后调用 `ProjectStore::load` 回读校验并返回 revision、revision 路径与计数。已有项目保存新证据时保留旧证据，新证据的观察/派生资产按 evidence ID 命名空间化；同一证据只追加新的修正层，已持久化修正不能删除或改写。
 - `open_project` 读取最新本地 revision，重放当前版本的观察结构与修正层，返回只读有效树、证据/版本/生成元数据与资产计数；命令不接收 `ShellState`，因此不会重新触发屏幕采集。
+- `restore_project_revision` 通过 `ProjectStore::load_revision` 读取指定旧 revision，并把该完整快照保存为新的最新 revision；历史文件不改写，当前/未知 revision 显式拒绝。
 - `load_project_into_editor` 显式把选中的 evidence/version 重建到内存编辑器：从项目资产恢复原始 RGBA 帧、版本结构、引用资产和已有修正层；后续 Save Project 把新增修正/派生 mask 追加到该精确版本，不改写历史层。
 - `replay_project_version` 按 evidence ID 与 version ID 只读重放指定版本；`compare_project_versions` 在同一 evidence 内调用版本树比较并返回同证据、同载荷、祖先关系以及新增/移除/变更的目标和未知区。合同预览/批准与便携导出同样接收当前 evidence ID。
 - `set_current_project_version` 把选定 evidence 的指定历史版本设为 current，并保存为新的项目 revision；它只移动版本树当前指针，不改写版本载荷、修正层或资产。

@@ -35,7 +35,7 @@
     #project-replay[hidden] { display: none; }
     #project-replay h2 { margin: 0 0 6px; font-size: 16px; }
     #project-replay p { margin: 0 0 6px; font-size: 13px; overflow-wrap: anywhere; }
-    #project-evidence, #project-version, #project-version-status, #compare-left, #compare-right { box-sizing: border-box; flex: 1; min-width: 0; padding: 6px; border: 1px solid #4a5b7a; border-radius: 6px; background: #10131a; color: inherit; }
+    #project-revision, #project-evidence, #project-version, #project-version-status, #compare-left, #compare-right { box-sizing: border-box; flex: 1; min-width: 0; padding: 6px; border: 1px solid #4a5b7a; border-radius: 6px; background: #10131a; color: inherit; }
     #project-evidence { width: 100%; }
     #project-compare-status { min-height: 1.2em; margin: 8px 0 0; color: #9eabc1; font-size: 12px; }
     #project-node-list { display: grid; gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; }
@@ -102,6 +102,10 @@
     </section>
     <section id="project-replay" aria-label="Opened project replay" hidden>
       <h2>Opened Project · Read Only</h2>
+      <div class="node-row">
+        <select id="project-revision" aria-label="Project revision to restore"></select>
+        <button id="restore-project-revision" type="button" disabled>Restore Revision</button>
+      </div>
       <p id="project-summary"></p>
       <p id="project-generation"></p>
       <div class="node-row">
@@ -275,6 +279,8 @@
     const openProject = document.querySelector('#open-project');
     const projectStatus = document.querySelector('#project-status');
     const projectReplay = document.querySelector('#project-replay');
+    const projectRevision = document.querySelector('#project-revision');
+    const restoreProjectRevision = document.querySelector('#restore-project-revision');
     const projectSummary = document.querySelector('#project-summary');
     const projectGeneration = document.querySelector('#project-generation');
     const projectEvidence = document.querySelector('#project-evidence');
@@ -397,6 +403,8 @@
 
     function resetProjectReplay() {
       projectReplay.hidden = true;
+      projectRevision.replaceChildren();
+      restoreProjectRevision.disabled = true;
       projectSummary.textContent = '';
       projectGeneration.textContent = '';
       projectEvidence.replaceChildren();
@@ -428,6 +436,14 @@
 
     function renderProjectReplay(view) {
       latestReplay = view;
+      projectRevision.replaceChildren(...view.availableRevisions.map(revision => {
+        const option = document.createElement('option');
+        option.value = String(revision);
+        option.textContent = `Revision ${revision}${revision === view.revision ? ' · current' : ''}`;
+        return option;
+      }));
+      projectRevision.value = String(view.revision);
+      restoreProjectRevision.disabled = true;
       projectSummary.textContent = `Revision ${view.revision} · ${view.projectId} · evidence ${view.evidenceId} · ${view.frames} frame(s) · ${view.assets} asset(s) · ${view.corrections} correction(s) · ${view.refinedMasks} refined mask(s)`;
       projectGeneration.textContent = `Viewing ${view.selectedVersionId} of ${view.versions} (stored current ${view.currentVersionId}) · ${view.generation.modelVersion} · ${view.generation.pipelineVersion} · generated at ${view.generation.generatedAtMs} ms`;
       projectEvidence.replaceChildren(...view.availableEvidences.map(evidence => {
@@ -871,6 +887,25 @@
         projectStatus.textContent = `Evidence replay rejected: ${error}`;
       } finally {
         projectEvidence.disabled = false;
+      }
+    });
+    projectRevision.addEventListener('change', () => {
+      restoreProjectRevision.disabled = !latestReplay || Number(projectRevision.value) === latestReplay.revision;
+    });
+    restoreProjectRevision.addEventListener('click', async () => {
+      if (!openedProjectDir || !latestReplay) return;
+      const revision = Number(projectRevision.value);
+      restoreProjectRevision.disabled = true;
+      try {
+        const result = await tauri.core.invoke('restore_project_revision', {
+          projectDir: openedProjectDir,
+          revision,
+        });
+        renderProjectReplay(result);
+        projectStatus.textContent = `Restored revision ${revision} as revision ${result.revision}.`;
+      } catch (error) {
+        projectStatus.textContent = `Revision restore rejected: ${error}`;
+        restoreProjectRevision.disabled = Number(projectRevision.value) === latestReplay.revision;
       }
     });
     compareVersions.addEventListener('click', async () => {

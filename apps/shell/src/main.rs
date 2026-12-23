@@ -456,6 +456,7 @@ struct ProjectContractView {
 #[serde(rename_all = "camelCase")]
 struct ProjectReplayView {
     revision: u64,
+    available_revisions: Vec<u64>,
     project_id: String,
     evidence_id: String,
     primary_frame_id: String,
@@ -948,6 +949,8 @@ fn replay_project_snapshot(
 ) -> Result<ProjectReplayView, String> {
     let loaded =
         ProjectStore::load(project_dir).map_err(|error| format!("project open failed: {error}"))?;
+    let available_revisions = ProjectStore::list_revisions(project_dir)
+        .map_err(|error| format!("project revision list failed: {error}"))?;
     let latest = latest_archived_evidence(&loaded)?;
     let latest_evidence_id = latest.snapshot().evidence_id().clone();
     let archived = selected_archived_evidence(&loaded, requested_evidence_id)?;
@@ -1025,6 +1028,7 @@ fn replay_project_snapshot(
     });
     Ok(ProjectReplayView {
         revision: loaded.revision,
+        available_revisions,
         project_id: loaded.document.project_id().as_str().to_owned(),
         evidence_id: archived.snapshot().evidence_id().to_string(),
         primary_frame_id: archived.snapshot().primary_frame_id().to_string(),
@@ -1100,6 +1104,32 @@ fn set_current_project_version_snapshot(
     ProjectStore::save(project_dir, &mut project.document, assets, now_ms)
         .map_err(|error| format!("version switch save failed: {error}"))?;
     replay_project_snapshot(project_dir, Some(evidence_id.as_str()), None)
+}
+
+fn restore_project_revision_snapshot(
+    project_dir: &Path,
+    revision: u64,
+    now_ms: i64,
+) -> Result<ProjectReplayView, String> {
+    let revisions = ProjectStore::list_revisions(project_dir)
+        .map_err(|error| format!("project revision list failed: {error}"))?;
+    let latest = revisions
+        .last()
+        .copied()
+        .ok_or_else(|| "project has no revisions".to_string())?;
+    if revision == latest {
+        return Err(format!("revision {revision} is already current"));
+    }
+    let mut loaded = ProjectStore::load_revision(project_dir, revision)
+        .map_err(|error| format!("project revision load failed: {error}"))?;
+    let assets = loaded
+        .assets
+        .into_iter()
+        .map(|(path, bytes)| ProjectAsset { path, bytes })
+        .collect();
+    ProjectStore::save(project_dir, &mut loaded.document, assets, now_ms)
+        .map_err(|error| format!("project revision restore failed: {error}"))?;
+    open_project_snapshot(project_dir)
 }
 
 fn parse_version_status(value: &str) -> Result<VersionStatus, String> {
@@ -1734,6 +1764,18 @@ fn set_current_project_version(
         project_dir_from_input(&project_dir)?,
         Some(evidence_id.as_str()),
         &version_id,
+        current_unix_ms()?,
+    )
+}
+
+#[tauri::command]
+fn restore_project_revision(
+    project_dir: String,
+    revision: u64,
+) -> Result<ProjectReplayView, String> {
+    restore_project_revision_snapshot(
+        project_dir_from_input(&project_dir)?,
+        revision,
         current_unix_ms()?,
     )
 }
@@ -2642,6 +2684,7 @@ fn main() {
             replay_project_version,
             compare_project_versions,
             set_current_project_version,
+            restore_project_revision,
             set_project_version_status,
             preview_project_contract,
             save_project_contract_draft,
@@ -3491,6 +3534,55 @@ mod tests {
         assert_eq!(ProjectStore::list_revisions(&project_dir).unwrap(), [1, 2]);
         assert_eq!(ProjectStore::load(&project_dir).unwrap().revision, 2);
         std::fs::remove_file(lock_path).unwrap();
+    }
+
+    #[test]
+    fn restores_historical_revision_as_new_revision_without_rewriting_history() {
+        let state = frozen_state();
+        let temp = tempfile::tempdir().unwrap();
+        let project_dir = temp.path().join("restore-project");
+        save_project_snapshot(&state, &project_dir, 1_700_000_003_000).unwrap();
+        apply_node_correction(&state, "ax:save", "rename", |target| {
+            CorrectionOperation::Rename {
+                target_id: "ax:save".into(),
+                before_label: target.label.clone(),
+                after_label: "Persist".into(),
+            }
+        })
+        .unwrap();
+        save_project_snapshot(&state, &project_dir, 1_700_000_003_100).unwrap();
+        assert_eq!(ProjectStore::list_revisions(&project_dir).unwrap(), [1, 2]);
+
+        let restored =
+            restore_project_revision_snapshot(&project_dir, 1, 1_700_000_003_200).unwrap();
+        assert_eq!(restored.revision, 3);
+        assert_eq!(restored.available_revisions, [1, 2, 3]);
+        assert_eq!(restored.corrections, 0);
+        assert_eq!(restored.structure.nodes[0].label.as_deref(), Some("Save"));
+        assert_eq!(restored.structure.nodes[0].provenance, "observed");
+
+        let historical = ProjectStore::load_revision(&project_dir, 2).unwrap();
+        let evidence_id = historical.document.archive().evidence_ids().next().unwrap();
+        assert_eq!(
+            historical
+                .document
+                .archive()
+                .get(evidence_id)
+                .unwrap()
+                .corrections(&VersionId::new("v1").unwrap())
+                .len(),
+            1
+        );
+        let error =
+            restore_project_revision_snapshot(&project_dir, 3, 1_700_000_003_300).unwrap_err();
+        assert!(error.contains("already current"), "{error}");
+        let error =
+            restore_project_revision_snapshot(&project_dir, 9, 1_700_000_003_400).unwrap_err();
+        assert!(error.contains("revision is unknown"), "{error}");
+        assert_eq!(
+            ProjectStore::list_revisions(&project_dir).unwrap(),
+            [1, 2, 3]
+        );
     }
 
     #[test]

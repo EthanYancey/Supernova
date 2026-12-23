@@ -116,6 +116,7 @@ const version = (id, current, depth) => ({
 
 const replayView = (selected = 'v2') => ({
   revision: 2,
+  availableRevisions: [1, 2],
   projectId: 'supernova',
   evidenceId: 'ev_test',
   primaryFrameId: 'frame-1',
@@ -204,6 +205,11 @@ const tauri = {
           }));
           return switched;
         }
+        case 'restore_project_revision': return {
+          ...replayView('v2'),
+          revision: 5,
+          availableRevisions: [1, 2, 5],
+        };
         case 'set_project_version_status': {
           const updated = replayView(args.versionId);
           updated.revision = 5;
@@ -309,11 +315,22 @@ check(el('project-status').textContent.includes('Saved revision 1'), 'save resul
 
 await el('open-project').trigger('click');
 check(el('project-replay').hidden === false, 'opened replay must become visible');
+check(el('project-revision').children.length === 2, 'revision selector must list stored revisions');
+check(el('restore-project-revision').disabled === true, 'current revision must not offer redundant restore');
 check(el('project-evidence').children.length === 2, 'evidence selector must list all stored evidence');
 check(el('project-version').children.length === 2, 'version selector must list stored versions');
 check(el('set-current-version').disabled === true, 'stored current version must not offer a redundant switch');
 check(el('project-contract-list').children.length === 0, 'contract list must initially be empty');
 check(el('export-bundle').disabled === true, 'export must be disabled without an approved contract');
+
+el('project-revision').value = '1';
+await el('project-revision').trigger('change');
+check(el('restore-project-revision').disabled === false, 'older revision must be restorable');
+await el('restore-project-revision').trigger('click');
+check(lastCall('restore_project_revision').args.revision === 1, 'restore must pass selected revision');
+check(el('project-revision').children.length === 3, 'restore must refresh revision list');
+check(el('project-revision').value === '5', 'restore must select new current revision');
+check(el('project-status').textContent.includes('Restored revision 1 as revision 5'), 'restore result must render');
 
 el('project-evidence').value = 'ev_old';
 await el('project-evidence').trigger('change');

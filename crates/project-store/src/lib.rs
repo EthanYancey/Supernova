@@ -397,36 +397,52 @@ impl ProjectStore {
     pub fn load(project_dir: &Path) -> Result<LoadedProject, ProjectError> {
         let revisions_dir = project_dir.join(REVISIONS_DIRECTORY);
         let (revision, path) = latest_revision(&revisions_dir)?;
-        let bytes = fs::read(&path)?;
-        let expected_hash = file_hash_from_revision_name(&path)?;
-        if sha256(&bytes) != expected_hash {
-            return Err(ProjectError::RevisionHashMismatch(path));
-        }
-        let document: ProjectDocument = serde_json::from_slice(&bytes)
-            .map_err(|error| ProjectError::InvalidDocument(error.to_string()))?;
-        document.validate_metadata()?;
+        load_revision_file(project_dir, revision, &path)
+    }
 
-        let mut assets = BTreeMap::new();
-        for (logical_path, record) in &document.asset_manifest {
-            let asset_path = project_dir.join(ASSETS_DIRECTORY).join(&record.sha256);
-            let bytes = fs::read(&asset_path)
-                .map_err(|_| ProjectError::MissingAsset(logical_path.clone()))?;
-            if bytes.len() as u64 != record.bytes || sha256(&bytes) != record.sha256 {
-                return Err(ProjectError::AssetHashMismatch(logical_path.clone()));
-            }
-            assets.insert(logical_path.clone(), bytes);
-        }
-        document.validate_for_save(&assets)?;
-        Ok(LoadedProject {
-            document,
-            assets,
-            revision,
-        })
+    pub fn load_revision(project_dir: &Path, revision: u64) -> Result<LoadedProject, ProjectError> {
+        let path = revision_entries(&project_dir.join(REVISIONS_DIRECTORY))?
+            .into_iter()
+            .find_map(|(candidate, path)| (candidate == revision).then_some(path))
+            .ok_or(ProjectError::UnknownRevision(revision))?;
+        load_revision_file(project_dir, revision, &path)
     }
 
     pub fn list_revisions(project_dir: &Path) -> Result<Vec<u64>, ProjectError> {
         revision_numbers(&project_dir.join(REVISIONS_DIRECTORY))
     }
+}
+
+fn load_revision_file(
+    project_dir: &Path,
+    revision: u64,
+    path: &Path,
+) -> Result<LoadedProject, ProjectError> {
+    let bytes = fs::read(path)?;
+    let expected_hash = file_hash_from_revision_name(path)?;
+    if sha256(&bytes) != expected_hash {
+        return Err(ProjectError::RevisionHashMismatch(path.to_path_buf()));
+    }
+    let document: ProjectDocument = serde_json::from_slice(&bytes)
+        .map_err(|error| ProjectError::InvalidDocument(error.to_string()))?;
+    document.validate_metadata()?;
+
+    let mut assets = BTreeMap::new();
+    for (logical_path, record) in &document.asset_manifest {
+        let asset_path = project_dir.join(ASSETS_DIRECTORY).join(&record.sha256);
+        let bytes =
+            fs::read(&asset_path).map_err(|_| ProjectError::MissingAsset(logical_path.clone()))?;
+        if bytes.len() as u64 != record.bytes || sha256(&bytes) != record.sha256 {
+            return Err(ProjectError::AssetHashMismatch(logical_path.clone()));
+        }
+        assets.insert(logical_path.clone(), bytes);
+    }
+    document.validate_for_save(&assets)?;
+    Ok(LoadedProject {
+        document,
+        assets,
+        revision,
+    })
 }
 
 fn collect_assets(assets: Vec<ProjectAsset>) -> Result<BTreeMap<String, Vec<u8>>, ProjectError> {
@@ -679,6 +695,8 @@ pub enum ProjectError {
     UnknownEvidence(EvidenceId),
     #[error("project has no revisions")]
     NoRevisions,
+    #[error("project revision is unknown: {0}")]
+    UnknownRevision(u64),
     #[error("project revision path is invalid: {0}")]
     InvalidRevisionPath(PathBuf),
     #[error("project revision hash does not match file name: {0}")]
@@ -939,6 +957,13 @@ mod tests {
             ProjectStore::list_revisions(&project_dir).unwrap(),
             vec![1, 2]
         );
+        let historical = ProjectStore::load_revision(&project_dir, 1).unwrap();
+        assert_eq!(historical.revision, 1);
+        assert_eq!(historical.assets["evidence.png"], vec![1, 2, 3, 4]);
+        assert!(matches!(
+            ProjectStore::load_revision(&project_dir, 9),
+            Err(ProjectError::UnknownRevision(9))
+        ));
 
         let loaded = ProjectStore::load(&project_dir).unwrap();
         assert_eq!(loaded.revision, 2);
