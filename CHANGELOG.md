@@ -19,6 +19,7 @@ All notable changes use semantic versions. This project is currently pre-1.0 and
 - The shell now supports renaming observed nodes through the existing correction layer. Effective labels and `user_provided` provenance update in the view while frozen observed structure stays unchanged.
 - The shell node editor now also sets role and state through the correction layer. Clearing state writes an explicit `null`; frozen role and state remain unchanged.
 - The shell node editor now supports reparenting, Z-order correction, append-only user notes, and exclusion toggling through the same correction layer.
+- Added LIFO undo for the latest structural correction. Undo removes one correction record and replays the remaining layer without touching frozen evidence.
 
 ### Verified
 

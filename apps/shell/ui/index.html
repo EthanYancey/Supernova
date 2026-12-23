@@ -95,6 +95,7 @@
         </div>
         <div class="node-row">
           <button id="exclude-toggle" type="button">Exclude Node</button>
+          <button id="correction-undo" type="button">Undo Last Correction</button>
         </div>
         <p id="rename-status" role="status"></p>
       </div>
@@ -158,6 +159,7 @@
     const nodeNote = document.querySelector('#node-note');
     const noteApply = document.querySelector('#note-apply');
     const excludeToggle = document.querySelector('#exclude-toggle');
+    const correctionUndo = document.querySelector('#correction-undo');
     const renameStatus = document.querySelector('#rename-status');
     let latestNodes = [];
 
@@ -367,6 +369,18 @@
         excludeToggle, 'set_structure_excluded', { excluded: !selected?.excluded },
         targetId => `Updated exclusion for ${targetId}.`,
       );
+    });
+    correctionUndo.addEventListener('click', async () => {
+      correctionUndo.disabled = true;
+      try {
+        await tauri.core.invoke('undo_last_correction');
+        await loadStructure();
+        renameStatus.textContent = 'Undid the last structural correction.';
+      } catch (error) {
+        renameStatus.textContent = `Undo unavailable: ${error}`;
+      } finally {
+        correctionUndo.disabled = false;
+      }
     });
     maskReset.addEventListener('click', async () => {
       if (!maskSelect.value) return;

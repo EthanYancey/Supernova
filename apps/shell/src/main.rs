@@ -706,6 +706,38 @@ fn set_structure_excluded(
     })
 }
 
+fn undo_last_correction_view(
+    structure: &ObservedStructure,
+    corrections: &mut Vec<CorrectionRecord>,
+) -> Result<ObservedStructureView, String> {
+    if corrections.pop().is_none() {
+        return Err("there is no correction to undo".into());
+    }
+    let effective = effective_tree(structure, corrections)?;
+    Ok(structure_view(structure, &effective))
+}
+
+#[tauri::command]
+fn undo_last_correction(state: State<'_, ShellState>) -> Result<ObservedStructureView, String> {
+    let structure = {
+        let frozen = state
+            .frozen
+            .lock()
+            .map_err(|_| "frozen evidence lock poisoned".to_string())?;
+        frozen
+            .as_ref()
+            .ok_or_else(|| "no frozen evidence; click Freeze first".to_string())?
+            .artifacts
+            .structure
+            .clone()
+    };
+    let mut corrections = state
+        .corrections
+        .lock()
+        .map_err(|_| "correction lock poisoned".to_string())?;
+    undo_last_correction_view(&structure, &mut corrections)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct MaskRefinementView {
@@ -904,6 +936,7 @@ fn main() {
             reorder_structure_z,
             add_structure_note,
             set_structure_excluded,
+            undo_last_correction,
             list_refinable_masks,
             refine_mask_alpha,
             reset_mask_refinement,
@@ -1109,8 +1142,8 @@ mod tests {
                 excluded: true,
             },
         };
-        let effective =
-            effective_tree(&structure, &[rename, role, state, z, note, exclude]).unwrap();
+        let mut records = vec![rename, role, state, z, note, exclude];
+        let effective = effective_tree(&structure, &records).unwrap();
         let view = structure_view(&structure, &effective);
         assert_eq!(view.nodes[0].label.as_deref(), Some("Submit order"));
         assert_eq!(view.nodes[0].role, "primary_action");
@@ -1129,6 +1162,12 @@ mod tests {
         assert!(base_target.notes.is_empty());
         assert!(!base_target.excluded);
         assert_eq!(base.provenance, Provenance::Observed);
+
+        let undone = undo_last_correction_view(&structure, &mut records).unwrap();
+        assert_eq!(records.len(), 5);
+        assert!(!undone.nodes[0].excluded);
+        assert_eq!(undone.nodes[0].notes, ["High-risk primary action"]);
+        assert_eq!(undone.nodes[0].label.as_deref(), Some("Submit order"));
     }
 
     #[test]
