@@ -509,6 +509,13 @@ struct ProjectExportVerificationView {
     files: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectHistoryVerificationView {
+    revisions: Vec<u64>,
+    latest_revision: u64,
+}
+
 struct ContractDraftParams<'a> {
     task_id: &'a str,
     evidence_id: &'a str,
@@ -2087,6 +2094,11 @@ fn verify_project_export(output_dir: String) -> Result<ProjectExportVerification
     verify_project_export_snapshot(output_dir_from_input(&output_dir)?)
 }
 
+#[tauri::command]
+fn verify_project_history(project_dir: String) -> Result<ProjectHistoryVerificationView, String> {
+    verify_project_history_snapshot(project_dir_from_input(&project_dir)?)
+}
+
 fn verify_project_export_snapshot(
     output_dir: &Path,
 ) -> Result<ProjectExportVerificationView, String> {
@@ -2104,6 +2116,21 @@ fn verify_project_export_snapshot(
         evidence_id: manifest.evidence_id.to_string(),
         generated_at_ms: manifest.generated_at_ms,
         files: manifest.files.len(),
+    })
+}
+
+fn verify_project_history_snapshot(
+    project_dir: &Path,
+) -> Result<ProjectHistoryVerificationView, String> {
+    let revisions = ProjectStore::verify_all_revisions(project_dir)
+        .map_err(|error| format!("project history verification failed: {error}"))?;
+    let latest_revision = revisions
+        .last()
+        .copied()
+        .ok_or_else(|| "project has no revisions".to_string())?;
+    Ok(ProjectHistoryVerificationView {
+        revisions,
+        latest_revision,
     })
 }
 
@@ -2886,6 +2913,7 @@ fn main() {
             approve_project_contract,
             export_project_bundle,
             verify_project_export,
+            verify_project_history,
             copy_export_markdown,
             get_autostart_enabled,
             set_autostart_enabled
@@ -3765,11 +3793,23 @@ mod tests {
         .unwrap();
         save_project_snapshot(&state, &project_dir, 1_700_000_003_100).unwrap();
         assert_eq!(ProjectStore::list_revisions(&project_dir).unwrap(), [1, 2]);
+        assert_eq!(
+            verify_project_history_snapshot(&project_dir)
+                .unwrap()
+                .revisions,
+            [1, 2]
+        );
 
         let restored =
             restore_project_revision_snapshot(&project_dir, 1, 1_700_000_003_200).unwrap();
         assert_eq!(restored.revision, 3);
         assert_eq!(restored.available_revisions, [1, 2, 3]);
+        assert_eq!(
+            verify_project_history_snapshot(&project_dir)
+                .unwrap()
+                .revisions,
+            [1, 2, 3]
+        );
         assert_eq!(restored.corrections, 0);
         assert_eq!(restored.structure.nodes[0].label.as_deref(), Some("Save"));
         assert_eq!(restored.structure.nodes[0].provenance, "observed");

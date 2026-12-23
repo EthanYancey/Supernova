@@ -210,6 +210,10 @@ const tauri = {
           revision: 5,
           availableRevisions: [1, 2, 5],
         };
+        case 'verify_project_history': return {
+          revisions: [1, 2, 5],
+          latestRevision: 5,
+        };
         case 'set_project_version_status': {
           const updated = replayView(args.versionId);
           updated.revision = 5;
@@ -351,6 +355,11 @@ check(lastCall('restore_project_revision').args.revision === 1, 'restore must pa
 check(el('project-revision').children.length === 3, 'restore must refresh revision list');
 check(el('project-revision').value === '5', 'restore must select new current revision');
 check(el('project-status').textContent.includes('Restored revision 1 as revision 5'), 'restore result must render');
+check(el('verify-project-history').disabled === false, 'opened project must enable history verification');
+await el('verify-project-history').trigger('click');
+check(lastCall('verify_project_history').args.projectDir === '/tmp/project', 'history verification must target opened project');
+check(el('project-history-status').textContent.includes('Verified 3 revision(s) through latest 5'), 'history verification result must render');
+check(el('verify-project-history').disabled === false, 'history verification button must remain usable');
 
 el('project-evidence').value = 'ev_old';
 await el('project-evidence').trigger('change');

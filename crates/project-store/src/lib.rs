@@ -411,6 +411,14 @@ impl ProjectStore {
     pub fn list_revisions(project_dir: &Path) -> Result<Vec<u64>, ProjectError> {
         revision_numbers(&project_dir.join(REVISIONS_DIRECTORY))
     }
+
+    pub fn verify_all_revisions(project_dir: &Path) -> Result<Vec<u64>, ProjectError> {
+        let revisions = Self::list_revisions(project_dir)?;
+        for revision in &revisions {
+            Self::load_revision(project_dir, *revision)?;
+        }
+        Ok(revisions)
+    }
 }
 
 fn load_revision_file(
@@ -1082,6 +1090,28 @@ mod tests {
         assert_eq!(ProjectStore::list_revisions(&project_dir).unwrap(), vec![1]);
         let loaded = ProjectStore::load(&project_dir).unwrap();
         assert!(loaded.document.replay_evidence(&evidence_id).is_ok());
+    }
+
+    #[test]
+    fn verifies_all_historical_revisions_and_detects_old_revision_corruption() {
+        let root = tempfile::tempdir().unwrap();
+        let project_dir = root.path().join("history.supernova");
+        let (mut document, assets, _, _) = fixture();
+        let first = ProjectStore::save(&project_dir, &mut document, assets.clone(), 10).unwrap();
+        ProjectStore::save(&project_dir, &mut document, assets, 11).unwrap();
+        assert_eq!(
+            ProjectStore::verify_all_revisions(&project_dir).unwrap(),
+            [1, 2]
+        );
+
+        let mut bytes = fs::read(&first.revision_path).unwrap();
+        bytes.push(b' ');
+        fs::write(&first.revision_path, bytes).unwrap();
+        assert!(matches!(
+            ProjectStore::verify_all_revisions(&project_dir),
+            Err(ProjectError::RevisionHashMismatch(path)) if path == first.revision_path
+        ));
+        assert_eq!(ProjectStore::load(&project_dir).unwrap().revision, 2);
     }
 
     #[test]

@@ -38,6 +38,7 @@
     #project-revision, #project-evidence, #project-version, #project-version-status, #compare-left, #compare-right { box-sizing: border-box; flex: 1; min-width: 0; padding: 6px; border: 1px solid #4a5b7a; border-radius: 6px; background: #10131a; color: inherit; }
     #project-evidence { width: 100%; }
     #project-compare-status { min-height: 1.2em; margin: 8px 0 0; color: #9eabc1; font-size: 12px; }
+    #project-history-status { min-height: 1.2em; margin: 6px 0 0; color: #9eabc1; font-size: 12px; overflow-wrap: anywhere; }
     #project-node-list { display: grid; gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; }
     #feedback-panel { margin-top: 12px; padding: 12px; border: 1px solid #34405a; border-radius: 10px; background: #10131a; }
     #feedback-panel h3 { margin: 0 0 8px; font-size: 14px; }
@@ -111,6 +112,10 @@
         <select id="project-revision" aria-label="Project revision to restore"></select>
         <button id="restore-project-revision" type="button" disabled>Restore Revision</button>
       </div>
+      <div class="node-row">
+        <button id="verify-project-history" type="button" disabled>Verify Project</button>
+      </div>
+      <p id="project-history-status" role="status"></p>
       <p id="project-summary"></p>
       <p id="project-generation"></p>
       <div class="node-row">
@@ -301,6 +306,8 @@
     const projectReplay = document.querySelector('#project-replay');
     const projectRevision = document.querySelector('#project-revision');
     const restoreProjectRevision = document.querySelector('#restore-project-revision');
+    const verifyProjectHistory = document.querySelector('#verify-project-history');
+    const projectHistoryStatus = document.querySelector('#project-history-status');
     const projectSummary = document.querySelector('#project-summary');
     const projectGeneration = document.querySelector('#project-generation');
     const projectEvidence = document.querySelector('#project-evidence');
@@ -436,6 +443,8 @@
       projectReplay.hidden = true;
       projectRevision.replaceChildren();
       restoreProjectRevision.disabled = true;
+      verifyProjectHistory.disabled = true;
+      projectHistoryStatus.textContent = '';
       projectSummary.textContent = '';
       projectGeneration.textContent = '';
       projectEvidence.replaceChildren();
@@ -483,6 +492,8 @@
       }));
       projectRevision.value = String(view.revision);
       restoreProjectRevision.disabled = true;
+      verifyProjectHistory.disabled = false;
+      projectHistoryStatus.textContent = '';
       projectSummary.textContent = `Revision ${view.revision} · ${view.projectId} · evidence ${view.evidenceId} · ${view.frames} frame(s) · ${view.assets} asset(s) · ${view.corrections} correction(s) · ${view.refinedMasks} refined mask(s)`;
       projectGeneration.textContent = `Viewing ${view.selectedVersionId} of ${view.versions} (stored current ${view.currentVersionId}) · ${view.generation.modelVersion} · ${view.generation.pipelineVersion} · generated at ${view.generation.generatedAtMs} ms`;
       projectEvidence.replaceChildren(...view.availableEvidences.map(evidence => {
@@ -960,6 +971,20 @@
       } catch (error) {
         projectStatus.textContent = `Revision restore rejected: ${error}`;
         restoreProjectRevision.disabled = Number(projectRevision.value) === latestReplay.revision;
+      }
+    });
+    verifyProjectHistory.addEventListener('click', async () => {
+      if (!openedProjectDir) return;
+      verifyProjectHistory.disabled = true;
+      try {
+        const result = await tauri.core.invoke('verify_project_history', {
+          projectDir: openedProjectDir,
+        });
+        projectHistoryStatus.textContent = `Verified ${result.revisions.length} revision(s) through latest ${result.latestRevision}: ${result.revisions.join(', ')}.`;
+      } catch (error) {
+        projectHistoryStatus.textContent = `Project verification rejected: ${error}`;
+      } finally {
+        verifyProjectHistory.disabled = false;
       }
     });
     compareVersions.addEventListener('click', async () => {
