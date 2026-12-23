@@ -75,6 +75,15 @@ cargo run -q -p supernova-inference --example structure_bench -- \
 
 See [the lower-bound report](docs/bench/0004-structure-engine-lower-bound.md). Synthetic warm results are not a release performance claim.
 
+Local development packages can be produced without claiming release readiness:
+
+```bash
+scripts/package_macos_adhoc.sh
+scripts/package_windows_cross_zip.sh
+```
+
+Artifacts and `SHA256SUMS.txt` are written under `target/package/`. The macOS bundle uses an ad-hoc signature and is not notarized; the Windows executable is cross-built under `x86_64-pc-windows-gnu` and has no Authenticode signature. Developer ID/Authenticode signing, notarization, installer metadata, and updater key/rollback validation remain required for release.
+
 ## Privacy and Trust Boundaries
 
 - `observed`, `user_provided`, `inferred`, `generated`, and `unknown` are distinct provenance classes.

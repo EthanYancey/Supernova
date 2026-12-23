@@ -40,6 +40,7 @@
 - 托盘菜单提供 Pause Capture、Resume Capture、Clear Buffer、Show Supernova、Quit Supernova；状态变化时同步按钮可用性、图标和 tooltip。
 - 关闭主窗口只隐藏窗口，不停止采集或移除托盘；托盘 Show 恢复窗口，托盘 Quit 才正常退出并释放内存。
 - 设置区提供 `Start Supernova at login` 复选框，默认关闭；只有用户切换才调用本机登录启动注册，写入后回读确认。
+- 本地开发打包脚本：`scripts/package_macos_adhoc.sh` 生成并验证 ad-hoc `Supernova.app`/ZIP/DMG；`scripts/package_windows_cross_zip.sh` 生成 Windows 交叉目标 ZIP；产物写入被忽略的 `target/package/`，不代表正式签名或公证。
 
 ## 非目标
 
