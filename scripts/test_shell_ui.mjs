@@ -120,6 +120,10 @@ const replayView = (selected = 'v2') => ({
   primaryFrameId: 'frame-1',
   frames: 1,
   versions: 2,
+  availableEvidences: [
+    { evidenceId: 'ev_old', primaryFrameId: 'frame-0', frames: 1, versions: 1, latestVersionAtMs: 1, isLatest: false },
+    { evidenceId: 'ev_test', primaryFrameId: 'frame-1', frames: 1, versions: 2, latestVersionAtMs: 2, isLatest: true },
+  ],
   currentVersionId: 'v2',
   selectedVersionId: selected,
   availableVersions: [version('v1', false, 1), version('v2', true, 2)],
@@ -177,7 +181,11 @@ const tauri = {
         case 'open_project':
           if (nextOpenError) throw new Error('revision hash mismatch');
           return replayView('v2');
-        case 'replay_project_version': return replayView(args.versionId);
+        case 'replay_project_version': return {
+          ...replayView(args.versionId || 'v2'),
+          evidenceId: args.evidenceId || 'ev_test',
+          selectedVersionId: args.versionId || 'v2',
+        };
         case 'compare_project_versions': return {
           left_id: args.leftVersionId,
           right_id: args.rightVersionId,
@@ -263,18 +271,29 @@ check(el('project-status').textContent.includes('Saved revision 1'), 'save resul
 
 await el('open-project').trigger('click');
 check(el('project-replay').hidden === false, 'opened replay must become visible');
+check(el('project-evidence').children.length === 2, 'evidence selector must list all stored evidence');
 check(el('project-version').children.length === 2, 'version selector must list stored versions');
 check(el('project-contract-list').children.length === 0, 'contract list must initially be empty');
 check(el('export-bundle').disabled === true, 'export must be disabled without an approved contract');
 
+el('project-evidence').value = 'ev_old';
+await el('project-evidence').trigger('change');
+check(lastCall('replay_project_version').args.evidenceId === 'ev_old', 'evidence change must replay selected evidence');
+check(lastCall('replay_project_version').args.versionId === '', 'evidence change must use stored current version');
+check(el('project-summary').textContent.includes('evidence ev_old'), 'selected evidence must render');
+el('project-evidence').value = 'ev_test';
+await el('project-evidence').trigger('change');
+
 el('project-version').value = 'v1';
 await el('project-version').trigger('change');
+check(lastCall('replay_project_version').args.evidenceId === 'ev_test', 'version change must keep selected evidence');
 check(lastCall('replay_project_version').args.versionId === 'v1', 'version change must replay selected version');
 check(el('project-node-list').children[0].children[0].textContent === 'Persist', 'version replay must render corrected label');
 
 el('compare-left').value = 'v1';
 el('compare-right').value = 'v2';
 await el('compare-versions').trigger('click');
+check(lastCall('compare_project_versions').args.evidenceId === 'ev_test', 'comparison must use selected evidence');
 check(el('project-compare-status').textContent.includes('changed targets ax:save'), 'version comparison must render');
 
 el('contract-id').value = 'task_save';
@@ -289,6 +308,7 @@ await el('contract-preview').trigger('click');
 check(el('contract-status').textContent.includes('ready for approval'), 'complete draft must be ready');
 await el('contract-approve').trigger('click');
 check(lastCall('approve_project_contract').args.approvedBy === 'local_user', 'approval identity must pass through');
+check(lastCall('approve_project_contract').args.evidenceId === 'ev_test', 'approval must target selected evidence');
 check(el('project-contract-list').children.length === 1, 'approved contract must appear in replay');
 check(el('export-bundle').disabled === false, 'approved contract must enable export');
 
@@ -296,6 +316,7 @@ await el('export-bundle').trigger('click');
 check(commandCount('export_project_bundle') === 0, 'blank export directory must not invoke backend');
 el('export-output').value = '/tmp/export';
 await el('export-bundle').trigger('click');
+check(lastCall('export_project_bundle').args.evidenceId === 'ev_test', 'export must target selected evidence');
 check(lastCall('export_project_bundle').args.taskId === 'task_save', 'approved task id must pass to export');
 check(el('export-clipboard').hidden === false, 'exported Markdown must be visible');
 check(el('copy-export-markdown').hidden === false, 'copy button must appear after export');

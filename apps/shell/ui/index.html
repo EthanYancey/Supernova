@@ -35,8 +35,8 @@
     #project-replay[hidden] { display: none; }
     #project-replay h2 { margin: 0 0 6px; font-size: 16px; }
     #project-replay p { margin: 0 0 6px; font-size: 13px; overflow-wrap: anywhere; }
-    #project-version, #compare-left, #compare-right { box-sizing: border-box; flex: 1; min-width: 0; padding: 6px; border: 1px solid #4a5b7a; border-radius: 6px; background: #10131a; color: inherit; }
-    #project-version { width: 100%; }
+    #project-evidence, #project-version, #compare-left, #compare-right { box-sizing: border-box; flex: 1; min-width: 0; padding: 6px; border: 1px solid #4a5b7a; border-radius: 6px; background: #10131a; color: inherit; }
+    #project-evidence, #project-version { width: 100%; }
     #project-compare-status { min-height: 1.2em; margin: 8px 0 0; color: #9eabc1; font-size: 12px; }
     #project-node-list { display: grid; gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; }
     #contract-panel, #export-panel { margin-top: 14px; padding: 12px; border: 1px solid #34405a; border-radius: 10px; background: #10131a; }
@@ -104,6 +104,9 @@
       <h2>Opened Project · Read Only</h2>
       <p id="project-summary"></p>
       <p id="project-generation"></p>
+      <div class="node-row">
+        <select id="project-evidence" aria-label="Project evidence to replay"></select>
+      </div>
       <div class="node-row">
         <select id="project-version" aria-label="Project version to replay"></select>
       </div>
@@ -261,6 +264,7 @@
     const projectReplay = document.querySelector('#project-replay');
     const projectSummary = document.querySelector('#project-summary');
     const projectGeneration = document.querySelector('#project-generation');
+    const projectEvidence = document.querySelector('#project-evidence');
     const projectVersion = document.querySelector('#project-version');
     const compareLeft = document.querySelector('#compare-left');
     const compareRight = document.querySelector('#compare-right');
@@ -377,6 +381,7 @@
       projectReplay.hidden = true;
       projectSummary.textContent = '';
       projectGeneration.textContent = '';
+      projectEvidence.replaceChildren();
       projectVersion.replaceChildren();
       compareLeft.replaceChildren();
       compareRight.replaceChildren();
@@ -402,6 +407,13 @@
       latestReplay = view;
       projectSummary.textContent = `Revision ${view.revision} · ${view.projectId} · evidence ${view.evidenceId} · ${view.frames} frame(s) · ${view.assets} asset(s) · ${view.corrections} correction(s) · ${view.refinedMasks} refined mask(s)`;
       projectGeneration.textContent = `Viewing ${view.selectedVersionId} of ${view.versions} (stored current ${view.currentVersionId}) · ${view.generation.modelVersion} · ${view.generation.pipelineVersion} · generated at ${view.generation.generatedAtMs} ms`;
+      projectEvidence.replaceChildren(...view.availableEvidences.map(evidence => {
+        const option = document.createElement('option');
+        option.value = evidence.evidenceId;
+        option.textContent = `${evidence.evidenceId} · ${evidence.frames} frame(s) · ${evidence.versions} version(s)${evidence.isLatest ? ' · latest' : ''}`;
+        return option;
+      }));
+      projectEvidence.value = view.evidenceId;
       projectVersion.replaceChildren(...view.availableVersions.map(version => {
         const option = document.createElement('option');
         option.value = version.versionId;
@@ -756,6 +768,7 @@
       try {
         const result = await tauri.core.invoke('replay_project_version', {
           projectDir: openedProjectDir,
+          evidenceId: latestReplay?.evidenceId || projectEvidence.value,
           versionId: projectVersion.value,
         });
         renderProjectReplay(result);
@@ -767,12 +780,31 @@
         projectVersion.disabled = false;
       }
     });
+    projectEvidence.addEventListener('change', async () => {
+      if (!openedProjectDir) return;
+      projectEvidence.disabled = true;
+      try {
+        const result = await tauri.core.invoke('replay_project_version', {
+          projectDir: openedProjectDir,
+          evidenceId: projectEvidence.value,
+          versionId: '',
+        });
+        renderProjectReplay(result);
+        projectStatus.textContent = `Viewing evidence ${result.evidenceId} read-only.`;
+      } catch (error) {
+        if (latestReplay) projectEvidence.value = latestReplay.evidenceId;
+        projectStatus.textContent = `Evidence replay rejected: ${error}`;
+      } finally {
+        projectEvidence.disabled = false;
+      }
+    });
     compareVersions.addEventListener('click', async () => {
       if (!openedProjectDir || !compareLeft.value || !compareRight.value) return;
       compareVersions.disabled = true;
       try {
         const result = await tauri.core.invoke('compare_project_versions', {
           projectDir: openedProjectDir,
+          evidenceId: latestReplay?.evidenceId || projectEvidence.value,
           leftVersionId: compareLeft.value,
           rightVersionId: compareRight.value,
         });
@@ -788,6 +820,7 @@
       return {
         projectDir: openedProjectDir,
         taskId: contractId.value.trim(),
+        evidenceId: latestReplay?.evidenceId || '',
         versionId: latestReplay?.selectedVersionId || '',
         goal: contractGoal.value,
         targetIds: parseIds(contractTargets.value),
@@ -842,6 +875,7 @@
         const result = await tauri.core.invoke('export_project_bundle', {
           projectDir: openedProjectDir,
           outputDir,
+          evidenceId: latestReplay?.evidenceId || '',
           taskId: exportContract.value,
           annotatedAssetRef: '',
         });

@@ -411,6 +411,17 @@ struct ProjectVersionView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct ProjectEvidenceView {
+    evidence_id: String,
+    primary_frame_id: String,
+    frames: usize,
+    versions: usize,
+    latest_version_at_ms: i64,
+    is_latest: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ProjectContractView {
     task_id: String,
     status: &'static str,
@@ -429,6 +440,7 @@ struct ProjectReplayView {
     primary_frame_id: String,
     frames: usize,
     versions: usize,
+    available_evidences: Vec<ProjectEvidenceView>,
     current_version_id: String,
     selected_version_id: String,
     available_versions: Vec<ProjectVersionView>,
@@ -465,6 +477,7 @@ struct ProjectExportView {
 
 struct ContractDraftParams<'a> {
     task_id: &'a str,
+    evidence_id: &'a str,
     version_id: &'a str,
     goal: &'a str,
     target_ids: &'a [String],
@@ -522,6 +535,25 @@ fn latest_archived_evidence(project: &LoadedProject) -> Result<&ArchivedEvidence
                 .unwrap_or(i64::MIN)
         })
         .ok_or_else(|| "opened project contains no evidence snapshot".to_string())
+}
+
+fn selected_archived_evidence<'a>(
+    project: &'a LoadedProject,
+    requested_evidence_id: Option<&str>,
+) -> Result<&'a ArchivedEvidence, String> {
+    let Some(requested_evidence_id) = requested_evidence_id
+        .map(str::trim)
+        .filter(|evidence_id| !evidence_id.is_empty())
+    else {
+        return latest_archived_evidence(project);
+    };
+    project
+        .document
+        .archive()
+        .evidence_ids()
+        .filter_map(|evidence_id| project.document.archive().get(evidence_id))
+        .find(|record| record.snapshot().evidence_id().as_str() == requested_evidence_id)
+        .ok_or_else(|| format!("opened project evidence is unknown: {requested_evidence_id}"))
 }
 
 fn save_project_snapshot(
@@ -841,11 +873,14 @@ fn project_contract_view(contract: &TaskContract) -> ProjectContractView {
 
 fn replay_project_snapshot(
     project_dir: &Path,
+    requested_evidence_id: Option<&str>,
     requested_version: Option<&str>,
 ) -> Result<ProjectReplayView, String> {
     let loaded =
         ProjectStore::load(project_dir).map_err(|error| format!("project open failed: {error}"))?;
-    let archived = latest_archived_evidence(&loaded)?;
+    let latest = latest_archived_evidence(&loaded)?;
+    let latest_evidence_id = latest.snapshot().evidence_id().clone();
+    let archived = selected_archived_evidence(&loaded, requested_evidence_id)?;
     let current_version_id = archived
         .versions()
         .current_version_id()
@@ -893,6 +928,31 @@ fn replay_project_snapshot(
             created_at_ms: version.created_at_ms,
         })
         .collect::<Vec<_>>();
+    let mut available_evidences = loaded
+        .document
+        .archive()
+        .evidence_ids()
+        .filter_map(|evidence_id| loaded.document.archive().get(evidence_id))
+        .map(|record| ProjectEvidenceView {
+            evidence_id: record.snapshot().evidence_id().to_string(),
+            primary_frame_id: record.snapshot().primary_frame_id().to_string(),
+            frames: record.snapshot().frames().len(),
+            versions: record.versions().len(),
+            latest_version_at_ms: record
+                .versions()
+                .versions()
+                .map(|version| version.created_at_ms)
+                .max()
+                .unwrap_or(i64::MIN),
+            is_latest: record.snapshot().evidence_id() == &latest_evidence_id,
+        })
+        .collect::<Vec<_>>();
+    available_evidences.sort_by(|left, right| {
+        right
+            .latest_version_at_ms
+            .cmp(&left.latest_version_at_ms)
+            .then_with(|| left.evidence_id.cmp(&right.evidence_id))
+    });
     Ok(ProjectReplayView {
         revision: loaded.revision,
         project_id: loaded.document.project_id().as_str().to_owned(),
@@ -900,6 +960,7 @@ fn replay_project_snapshot(
         primary_frame_id: archived.snapshot().primary_frame_id().to_string(),
         frames: archived.snapshot().frames().len(),
         versions: archived.versions().len(),
+        available_evidences,
         current_version_id: current_version_id.to_string(),
         selected_version_id: selected.version_id.to_string(),
         available_versions,
@@ -922,17 +983,18 @@ fn replay_project_snapshot(
 }
 
 fn open_project_snapshot(project_dir: &Path) -> Result<ProjectReplayView, String> {
-    replay_project_snapshot(project_dir, None)
+    replay_project_snapshot(project_dir, None, None)
 }
 
 fn compare_project_versions_snapshot(
     project_dir: &Path,
+    requested_evidence_id: Option<&str>,
     left_version_id: &str,
     right_version_id: &str,
 ) -> Result<VersionComparison, String> {
     let loaded =
         ProjectStore::load(project_dir).map_err(|error| format!("project open failed: {error}"))?;
-    let archived = latest_archived_evidence(&loaded)?;
+    let archived = selected_archived_evidence(&loaded, requested_evidence_id)?;
     let left = VersionId::new(left_version_id)
         .map_err(|error| format!("version comparison failed: {error}"))?;
     let right = VersionId::new(right_version_id)
@@ -988,7 +1050,10 @@ fn build_project_contract(
     params: &ContractDraftParams<'_>,
     now_ms: i64,
 ) -> Result<TaskContract, String> {
-    let archived = latest_archived_evidence(project)?;
+    let archived = selected_archived_evidence(
+        project,
+        (!params.evidence_id.trim().is_empty()).then_some(params.evidence_id),
+    )?;
     let version_id = if params.version_id.trim().is_empty() {
         archived
             .versions()
@@ -1194,12 +1259,13 @@ fn approve_project_contract_snapshot(
 fn export_project_bundle_snapshot(
     project_dir: &Path,
     output_dir: &Path,
+    requested_evidence_id: Option<&str>,
     requested_task_id: Option<&str>,
     annotated_asset_ref: Option<&str>,
     generated_at_ms: i64,
 ) -> Result<ProjectExportView, String> {
     let project = load_project_for_edit(project_dir)?;
-    let archived = latest_archived_evidence(&project)?;
+    let archived = selected_archived_evidence(&project, requested_evidence_id)?;
     let evidence_id = archived.snapshot().evidence_id().clone();
     let task_id = match requested_task_id.map(str::trim).filter(|id| !id.is_empty()) {
         Some(task_id) => TaskId::new(task_id).map_err(|error| error.to_string())?,
@@ -1307,10 +1373,15 @@ fn open_project_input(project_dir: &str) -> Result<ProjectReplayView, String> {
     open_project_snapshot(project_dir_from_input(project_dir)?)
 }
 
-fn replay_project_input(project_dir: &str, version_id: &str) -> Result<ProjectReplayView, String> {
+fn replay_project_input(
+    project_dir: &str,
+    evidence_id: &str,
+    version_id: &str,
+) -> Result<ProjectReplayView, String> {
     replay_project_snapshot(
         project_dir_from_input(project_dir)?,
-        Some(version_id.trim()),
+        Some(evidence_id.trim()),
+        (!version_id.trim().is_empty()).then_some(version_id.trim()),
     )
 }
 
@@ -1330,19 +1401,22 @@ fn open_project(project_dir: String) -> Result<ProjectReplayView, String> {
 #[tauri::command]
 fn replay_project_version(
     project_dir: String,
+    evidence_id: String,
     version_id: String,
 ) -> Result<ProjectReplayView, String> {
-    replay_project_input(&project_dir, &version_id)
+    replay_project_input(&project_dir, &evidence_id, &version_id)
 }
 
 #[tauri::command]
 fn compare_project_versions(
     project_dir: String,
+    evidence_id: String,
     left_version_id: String,
     right_version_id: String,
 ) -> Result<VersionComparison, String> {
     compare_project_versions_snapshot(
         project_dir_from_input(&project_dir)?,
+        Some(evidence_id.as_str()),
         left_version_id.trim(),
         right_version_id.trim(),
     )
@@ -1353,6 +1427,7 @@ fn compare_project_versions(
 fn preview_project_contract(
     project_dir: String,
     task_id: String,
+    evidence_id: String,
     version_id: String,
     goal: String,
     target_ids: Vec<String>,
@@ -1365,6 +1440,7 @@ fn preview_project_contract(
         project_dir_from_input(&project_dir)?,
         &ContractDraftParams {
             task_id: &task_id,
+            evidence_id: &evidence_id,
             version_id: &version_id,
             goal: &goal,
             target_ids: &target_ids,
@@ -1382,6 +1458,7 @@ fn preview_project_contract(
 fn approve_project_contract(
     project_dir: String,
     task_id: String,
+    evidence_id: String,
     version_id: String,
     goal: String,
     target_ids: Vec<String>,
@@ -1395,6 +1472,7 @@ fn approve_project_contract(
         project_dir_from_input(&project_dir)?,
         &ContractDraftParams {
             task_id: &task_id,
+            evidence_id: &evidence_id,
             version_id: &version_id,
             goal: &goal,
             target_ids: &target_ids,
@@ -1416,12 +1494,14 @@ fn approve_project_contract(
 fn export_project_bundle(
     project_dir: String,
     output_dir: String,
+    evidence_id: String,
     task_id: String,
     annotated_asset_ref: String,
 ) -> Result<ProjectExportView, String> {
     export_project_bundle_snapshot(
         project_dir_from_input(&project_dir)?,
         output_dir_from_input(&output_dir)?,
+        Some(evidence_id.as_str()),
         Some(task_id.as_str()),
         Some(annotated_asset_ref.as_str()),
         current_unix_ms()?,
@@ -2685,7 +2765,7 @@ mod tests {
             .unwrap();
         assert_eq!(latest_node.label.as_deref(), Some("Regenerated"));
 
-        let root = replay_project_input(project_dir.to_str().unwrap(), "v1").unwrap();
+        let root = replay_project_input(project_dir.to_str().unwrap(), "", "v1").unwrap();
         assert_eq!(root.current_version_id, "v2");
         assert_eq!(root.selected_version_id, "v1");
         assert_eq!(root.generation.model_version, "observed-structure");
@@ -2699,9 +2779,9 @@ mod tests {
         assert_eq!(root_node.label.as_deref(), Some("Persist"));
         assert_eq!(root_node.provenance, "user_provided");
 
-        let error = replay_project_input(project_dir.to_str().unwrap(), "v9").unwrap_err();
+        let error = replay_project_input(project_dir.to_str().unwrap(), "", "v9").unwrap_err();
         assert!(error.contains("unknown version"), "{error}");
-        let comparison = compare_project_versions_snapshot(&project_dir, "v1", "v2").unwrap();
+        let comparison = compare_project_versions_snapshot(&project_dir, None, "v1", "v2").unwrap();
         assert!(comparison.same_evidence);
         assert!(!comparison.same_payload);
         assert!(comparison.left_is_ancestor_of_right);
@@ -2709,7 +2789,7 @@ mod tests {
         assert_eq!(comparison.changed_targets, ["ax:save"]);
         assert!(comparison.added_targets.is_empty());
         assert!(comparison.removed_targets.is_empty());
-        let error = compare_project_versions_snapshot(&project_dir, "v1", "v9").unwrap_err();
+        let error = compare_project_versions_snapshot(&project_dir, None, "v1", "v9").unwrap_err();
         assert!(error.contains("unknown version"), "{error}");
         assert_eq!(ProjectStore::list_revisions(&project_dir).unwrap(), [1, 2]);
     }
@@ -2754,6 +2834,7 @@ mod tests {
         let empty_targets: Vec<String> = Vec::new();
         let incomplete = ContractDraftParams {
             task_id: "task_incomplete",
+            evidence_id: "",
             version_id: "v1",
             goal: "",
             target_ids: &empty_targets,
@@ -2771,6 +2852,7 @@ mod tests {
         let targets = vec!["ax:save".to_string()];
         let complete = ContractDraftParams {
             task_id: "task_save",
+            evidence_id: "",
             version_id: "v1",
             goal: "Activate Save",
             target_ids: &targets,
@@ -2805,7 +2887,7 @@ mod tests {
 
         let output_dir = temp.path().join("portable-bundle");
         let exported =
-            export_project_bundle_snapshot(&project_dir, &output_dir, None, None, 5).unwrap();
+            export_project_bundle_snapshot(&project_dir, &output_dir, None, None, None, 5).unwrap();
         assert_eq!(exported.revision, 2);
         assert_eq!(exported.task_id, "task_save");
         assert!(exported.clipboard_text.contains("Activate Save"));
@@ -2868,13 +2950,14 @@ mod tests {
         );
         assert!(manifest.files.iter().any(|file| file.path == derived_ref));
 
-        let error =
-            export_project_bundle_snapshot(&project_dir, &output_dir, None, None, 6).unwrap_err();
+        let error = export_project_bundle_snapshot(&project_dir, &output_dir, None, None, None, 6)
+            .unwrap_err();
         assert!(error.contains("already exists"), "{error}");
         let missing_output = temp.path().join("missing-task-bundle");
         let error = export_project_bundle_snapshot(
             &project_dir,
             &missing_output,
+            None,
             Some("task_missing"),
             None,
             7,
@@ -3010,6 +3093,50 @@ mod tests {
         let replay = open_project_snapshot(&project_dir).unwrap();
         assert_eq!(replay.evidence_id, second_evidence_id.to_string());
         assert_eq!(replay.refined_masks, 1);
+        assert_eq!(replay.available_evidences.len(), 2);
+        assert!(
+            replay
+                .available_evidences
+                .iter()
+                .find(|evidence| evidence.evidence_id == second_evidence_id.to_string())
+                .unwrap()
+                .is_latest
+        );
+        let first_replay =
+            replay_project_snapshot(&project_dir, Some(first_evidence_id.as_str()), None).unwrap();
+        assert_eq!(first_replay.evidence_id, first_evidence_id.to_string());
+        assert_eq!(first_replay.refined_masks, 0);
+        let error = replay_project_snapshot(&project_dir, Some("ev_missing"), None).unwrap_err();
+        assert!(error.contains("evidence is unknown"), "{error}");
+        let first_targets = vec!["ax:save".to_string()];
+        let first_contract = ContractDraftParams {
+            task_id: "task_first",
+            evidence_id: first_evidence_id.as_str(),
+            version_id: "v1",
+            goal: "Inspect first evidence",
+            target_ids: &first_targets,
+            operation_kind: "inspect",
+            forbidden: "Do not modify",
+            completion_kind: "manual_confirmation",
+            completion_expected: "Reviewed",
+        };
+        let preview =
+            preview_project_contract_snapshot(&project_dir, &first_contract, 150).unwrap();
+        assert_eq!(preview.status, "draft");
+        assert_eq!(
+            preview.evidence_id.as_deref(),
+            Some(first_evidence_id.as_str())
+        );
+        let export_error = export_project_bundle_snapshot(
+            &project_dir,
+            &temp.path().join("first-evidence-export"),
+            Some(first_evidence_id.as_str()),
+            None,
+            None,
+            151,
+        )
+        .unwrap_err();
+        assert!(export_error.contains(&format!("no approved task contract: {first_evidence_id}")));
 
         apply_node_correction(&second, "ax:save", "rename", |target| {
             CorrectionOperation::Rename {
