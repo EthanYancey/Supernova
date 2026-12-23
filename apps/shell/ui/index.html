@@ -38,10 +38,10 @@
     #mask-editor[hidden] { display: none; }
     #mask-editor h3 { margin: 0 0 8px; font-size: 14px; }
     #rename-editor { margin: 0 0 8px; padding: 12px; border: 1px solid #34405a; border-radius: 10px; background: #171d29; }
-    #rename-target, #rename-label { box-sizing: border-box; padding: 6px; border: 1px solid #4a5b7a; border-radius: 6px; background: #10131a; color: inherit; }
+    #rename-target, #rename-label, #node-role, #node-state { box-sizing: border-box; padding: 6px; border: 1px solid #4a5b7a; border-radius: 6px; background: #10131a; color: inherit; }
     #rename-target { width: 100%; margin-bottom: 6px; }
-    #rename-row { display: flex; gap: 6px; }
-    #rename-label { flex: 1; min-width: 0; }
+    .node-row { display: flex; gap: 6px; margin-top: 6px; }
+    #rename-label, #node-role, #node-state { flex: 1; min-width: 0; }
     #rename-status { margin: 8px 0 0; font-size: 12px; color: #9eabc1; }
     #mask-select { width: 100%; margin-bottom: 8px; }
     .mask-fields { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
@@ -69,9 +69,17 @@
       <p id="structure-summary"></p>
       <div id="rename-editor">
         <select id="rename-target" aria-label="Observed target to rename"></select>
-        <div id="rename-row">
+        <div class="node-row">
           <input id="rename-label" type="text" placeholder="New user-provided label" aria-label="New label">
           <button id="rename-apply" type="button">Rename</button>
+        </div>
+        <div class="node-row">
+          <input id="node-role" type="text" placeholder="Role" aria-label="Node role">
+          <button id="role-apply" type="button">Set Role</button>
+        </div>
+        <div class="node-row">
+          <input id="node-state" type="text" placeholder="State (empty clears)" aria-label="Node state">
+          <button id="state-apply" type="button">Set State</button>
         </div>
         <p id="rename-status" role="status"></p>
       </div>
@@ -124,6 +132,10 @@
     const renameTarget = document.querySelector('#rename-target');
     const renameLabel = document.querySelector('#rename-label');
     const renameApply = document.querySelector('#rename-apply');
+    const nodeRole = document.querySelector('#node-role');
+    const roleApply = document.querySelector('#role-apply');
+    const nodeState = document.querySelector('#node-state');
+    const stateApply = document.querySelector('#state-apply');
     const renameStatus = document.querySelector('#rename-status');
     let latestNodes = [];
 
@@ -183,6 +195,8 @@
       renameTarget.replaceChildren();
       latestNodes = [];
       renameLabel.value = '';
+      nodeRole.value = '';
+      nodeState.value = '';
       renameStatus.textContent = '';
     }
 
@@ -216,6 +230,8 @@
         }));
         const selected = structure.nodes.find(node => node.targetId === renameTarget.value);
         renameLabel.value = selected?.label || '';
+        nodeRole.value = selected?.role || '';
+        nodeState.value = selected?.state || '';
         unknownList.replaceChildren(...structure.unknowns.map(region => {
           const bbox = region.bbox.map(value => `${Math.round(value * 100)}%`).join(', ');
           return treeItem(`Unknown: ${region.reason}`, `${region.provenance} · bbox ${bbox}`);
@@ -256,6 +272,8 @@
     renameTarget.addEventListener('change', () => {
       const selected = latestNodes.find(node => node.targetId === renameTarget.value);
       renameLabel.value = selected?.label || '';
+      nodeRole.value = selected?.role || '';
+      nodeState.value = selected?.state || '';
     });
     renameApply.addEventListener('click', async () => {
       if (!renameTarget.value) return;
@@ -275,6 +293,29 @@
         renameApply.disabled = false;
       }
     });
+    async function applyNodeEdit(button, command, payload, message) {
+      if (!renameTarget.value) return;
+      button.disabled = true;
+      try {
+        await tauri.core.invoke(command, { targetId: renameTarget.value, ...payload });
+        const targetId = renameTarget.value;
+        await loadStructure();
+        renameTarget.value = targetId;
+        renameStatus.textContent = message(targetId);
+      } catch (error) {
+        renameStatus.textContent = `Edit rejected: ${error}`;
+      } finally {
+        button.disabled = false;
+      }
+    }
+    roleApply.addEventListener('click', () => applyNodeEdit(
+      roleApply, 'set_structure_role', { afterRole: nodeRole.value },
+      targetId => `Updated role for ${targetId} as user_provided.`,
+    ));
+    stateApply.addEventListener('click', () => applyNodeEdit(
+      stateApply, 'set_structure_state', { afterState: nodeState.value.trim() || null },
+      targetId => `Updated state for ${targetId} as user_provided.`,
+    ));
     maskReset.addEventListener('click', async () => {
       if (!maskSelect.value) return;
       maskReset.disabled = true;

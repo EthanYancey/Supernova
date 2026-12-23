@@ -13,7 +13,7 @@ use supernova_corrections::{
 };
 use supernova_inference::ObservedStructureEngine;
 use supernova_mask_refinement::RefinedMask;
-use supernova_model::{Provenance, StructureTree};
+use supernova_model::{Provenance, StructureTree, TargetView};
 use supernova_observation::{ObservedFreeze, freeze_and_build};
 use supernova_structure::{ObservedStructure, UnknownReason, Visibility};
 use supernova_versioning::VersionId;
@@ -544,14 +544,12 @@ fn structure_view(
     view
 }
 
-fn rename_observed_node(
+fn apply_node_correction(
     state: &ShellState,
     target_id: &str,
-    after_label: &str,
+    operation_prefix: &str,
+    build: impl FnOnce(&TargetView) -> CorrectionOperation,
 ) -> Result<ObservedStructureView, String> {
-    if after_label.trim().is_empty() {
-        return Err("renamed label must not be empty".into());
-    }
     let structure = {
         let frozen = state
             .frozen
@@ -569,20 +567,14 @@ fn rename_observed_node(
         .lock()
         .map_err(|_| "correction lock poisoned".to_string())?;
     let current = effective_tree(&structure, &corrections)?;
-    let before_label = current
+    let target = current
         .targets
         .get(target_id)
-        .ok_or_else(|| "target is not in the latest frozen structure".to_string())?
-        .label
-        .clone();
+        .ok_or_else(|| "target is not in the latest frozen structure".to_string())?;
     let mut candidate = corrections.clone();
     candidate.push(CorrectionRecord {
-        operation_id: format!("rename-{}", candidate.len() + 1),
-        operation: CorrectionOperation::Rename {
-            target_id: target_id.to_owned(),
-            before_label,
-            after_label: after_label.to_owned(),
-        },
+        operation_id: format!("{}-{}", operation_prefix, candidate.len() + 1),
+        operation: build(target),
     });
     let effective = effective_tree(&structure, &candidate)?;
     *corrections = candidate;
@@ -595,7 +587,49 @@ fn rename_structure_node(
     target_id: String,
     after_label: String,
 ) -> Result<ObservedStructureView, String> {
-    rename_observed_node(&state, &target_id, &after_label)
+    if after_label.trim().is_empty() {
+        return Err("renamed label must not be empty".into());
+    }
+    apply_node_correction(&state, &target_id, "rename", |target| {
+        CorrectionOperation::Rename {
+            target_id: target_id.clone(),
+            before_label: target.label.clone(),
+            after_label,
+        }
+    })
+}
+
+#[tauri::command]
+fn set_structure_role(
+    state: State<'_, ShellState>,
+    target_id: String,
+    after_role: String,
+) -> Result<ObservedStructureView, String> {
+    if after_role.trim().is_empty() {
+        return Err("role must not be empty".into());
+    }
+    apply_node_correction(&state, &target_id, "role", |target| {
+        CorrectionOperation::SetRole {
+            target_id: target_id.clone(),
+            before_role: target.role.clone(),
+            after_role,
+        }
+    })
+}
+
+#[tauri::command]
+fn set_structure_state(
+    state: State<'_, ShellState>,
+    target_id: String,
+    after_state: Option<String>,
+) -> Result<ObservedStructureView, String> {
+    apply_node_correction(&state, &target_id, "state", |target| {
+        CorrectionOperation::SetState {
+            target_id: target_id.clone(),
+            before_state: target.state.clone(),
+            after_state,
+        }
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -790,6 +824,8 @@ fn main() {
             freeze_capture,
             get_latest_structure,
             rename_structure_node,
+            set_structure_role,
+            set_structure_state,
             list_refinable_masks,
             refine_mask_alpha,
             reset_mask_refinement,
@@ -916,7 +952,7 @@ mod tests {
     }
 
     #[test]
-    fn rename_correction_changes_effective_view_only_and_marks_user_provided() {
+    fn node_corrections_change_effective_view_only_and_mark_user_provided() {
         use std::collections::BTreeMap;
 
         use supernova_structure::{NormalizedRect, ObservedNode};
@@ -949,7 +985,7 @@ mod tests {
             analyzed_frame_ids: vec![frame_id],
             temporal: Default::default(),
         };
-        let record = CorrectionRecord {
+        let rename = CorrectionRecord {
             operation_id: "rename-1".into(),
             operation: CorrectionOperation::Rename {
                 target_id: "ax:submit".into(),
@@ -957,12 +993,32 @@ mod tests {
                 after_label: "Submit order".into(),
             },
         };
-        let effective = effective_tree(&structure, &[record]).unwrap();
+        let role = CorrectionRecord {
+            operation_id: "role-2".into(),
+            operation: CorrectionOperation::SetRole {
+                target_id: "ax:submit".into(),
+                before_role: Some("button".into()),
+                after_role: "primary_action".into(),
+            },
+        };
+        let state = CorrectionRecord {
+            operation_id: "state-3".into(),
+            operation: CorrectionOperation::SetState {
+                target_id: "ax:submit".into(),
+                before_state: Some("enabled".into()),
+                after_state: None,
+            },
+        };
+        let effective = effective_tree(&structure, &[rename, role, state]).unwrap();
         let view = structure_view(&structure, &effective);
         assert_eq!(view.nodes[0].label.as_deref(), Some("Submit order"));
+        assert_eq!(view.nodes[0].role, "primary_action");
+        assert_eq!(view.nodes[0].state, None);
         assert_eq!(view.nodes[0].provenance, "user_provided");
         let base = structure.nodes.get("ax:submit").unwrap();
         assert_eq!(base.label.as_deref(), Some("Save"));
+        assert_eq!(base.role, "button");
+        assert_eq!(base.state.as_deref(), Some("enabled"));
         assert_eq!(base.provenance, Provenance::Observed);
     }
 
