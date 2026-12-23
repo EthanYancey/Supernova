@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use base64::Engine as Base64Engine;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use supernova_archive::{ArchivedEvidence, RegenerationRequest};
@@ -19,7 +21,7 @@ use supernova_corrections::{
 use supernova_evidence::EvidenceId;
 use supernova_export_bundle::{ExportRequest, publish as publish_export_bundle, verify_bundle};
 use supernova_inference::{AccessibilitySnapshot, ObservedStructureEngine, StructureArtifacts};
-use supernova_mask_refinement::RefinedMask;
+use supernova_mask_refinement::{MaskRect, RefinedMask};
 use supernova_model::{Provenance, StructureTree, TargetView};
 use supernova_observation::{ObservedFreeze, freeze_and_build};
 use supernova_project_store::{
@@ -2714,6 +2716,16 @@ impl From<&RefinedMask> for MaskRefinementView {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MaskPreviewView {
+    source_ref: String,
+    width: u32,
+    height: u32,
+    changed_pixels: usize,
+    png_base64: String,
+}
+
 fn original_mask(state: &ShellState, mask_ref: &str) -> Result<RefinedMask, String> {
     if !is_mask_asset_ref(mask_ref) {
         return Err("only derived mask assets can be refined".into());
@@ -2731,6 +2743,102 @@ fn original_mask(state: &ShellState, mask_ref: &str) -> Result<RefinedMask, Stri
         .get(mask_ref)
         .ok_or_else(|| "mask asset is not in the latest frozen evidence".to_string())?;
     RefinedMask::from_grayscale_png(mask_ref, bytes).map_err(|error| error.to_string())
+}
+
+fn current_mask(state: &ShellState, mask_ref: &str) -> Result<RefinedMask, String> {
+    if let Some(mask) = state
+        .refined_masks
+        .lock()
+        .map_err(|_| "refined mask lock poisoned".to_string())?
+        .get(mask_ref)
+        .cloned()
+    {
+        return Ok(mask);
+    }
+    original_mask(state, mask_ref)
+}
+
+fn paint_refined_mask(
+    mask: &mut RefinedMask,
+    x: u32,
+    y: u32,
+    radius: u32,
+    alpha: u8,
+) -> Result<(), String> {
+    let (width, height) = mask.dimensions();
+    if x >= width || y >= height {
+        return Err("mask coordinates or rectangle are outside the mask".into());
+    }
+    if radius == 0 {
+        return mask
+            .set_alpha(x, y, alpha)
+            .map_err(|error| error.to_string());
+    }
+    let x0 = x.saturating_sub(radius);
+    let y0 = y.saturating_sub(radius);
+    let x1 = x.saturating_add(radius).min(width - 1);
+    let y1 = y.saturating_add(radius).min(height - 1);
+    mask.fill_rect(
+        MaskRect {
+            x: x0,
+            y: y0,
+            width: x1 - x0 + 1,
+            height: y1 - y0 + 1,
+        },
+        alpha,
+    )
+    .map_err(|error| error.to_string())
+}
+
+fn mask_preview_view(mask: &RefinedMask) -> Result<MaskPreviewView, String> {
+    let (width, height) = mask.dimensions();
+    Ok(MaskPreviewView {
+        source_ref: mask.source_ref().to_owned(),
+        width,
+        height,
+        changed_pixels: mask.changed_pixels(),
+        png_base64: BASE64_STANDARD
+            .encode(mask.to_grayscale_png().map_err(|error| error.to_string())?),
+    })
+}
+
+#[tauri::command]
+fn get_mask_preview(
+    state: State<'_, ShellState>,
+    mask_ref: String,
+) -> Result<MaskPreviewView, String> {
+    let mask = current_mask(&state, &mask_ref)?;
+    mask_preview_view(&mask)
+}
+
+#[tauri::command]
+fn paint_mask_alpha(
+    state: State<'_, ShellState>,
+    mask_ref: String,
+    x: u32,
+    y: u32,
+    radius: u32,
+    alpha: u8,
+) -> Result<MaskRefinementView, String> {
+    {
+        let mut refined = state
+            .refined_masks
+            .lock()
+            .map_err(|_| "refined mask lock poisoned".to_string())?;
+        if let Some(mask) = refined.get_mut(&mask_ref) {
+            paint_refined_mask(mask, x, y, radius, alpha)?;
+            return Ok((&*mask).into());
+        }
+    }
+    let mut mask = original_mask(&state, &mask_ref)?;
+    paint_refined_mask(&mut mask, x, y, radius, alpha)?;
+    let view = (&mask).into();
+    let mut refined = state
+        .refined_masks
+        .lock()
+        .map_err(|_| "refined mask lock poisoned".to_string())?;
+    refined.insert(mask_ref, mask);
+    Ok(view)
 }
 
 #[tauri::command]
@@ -2897,6 +3005,8 @@ fn main() {
             merge_structure_nodes,
             split_structure_node,
             list_refinable_masks,
+            get_mask_preview,
+            paint_mask_alpha,
             refine_mask_alpha,
             reset_mask_refinement,
             save_project,
@@ -3139,6 +3249,64 @@ mod tests {
         );
         let markdown = "# Task\n\n- Activate **Save**\n";
         assert_eq!(clipboard_text_payload(markdown), Ok(markdown));
+    }
+
+    #[test]
+    fn mask_preview_and_brush_paint_only_derived_alpha() {
+        let state = frozen_state();
+        let mask_ref = {
+            let frozen = state.frozen.lock().unwrap();
+            frozen
+                .as_ref()
+                .unwrap()
+                .artifacts
+                .assets
+                .keys()
+                .find(|path| path.starts_with("assets/masks/"))
+                .unwrap()
+                .clone()
+        };
+        let original = current_mask(&state, &mask_ref).unwrap();
+        let original_preview = mask_preview_view(&original).unwrap();
+        assert_eq!(
+            BASE64_STANDARD
+                .decode(&original_preview.png_base64)
+                .unwrap(),
+            original.to_grayscale_png().unwrap()
+        );
+        let (width, height) = original.dimensions();
+        assert_eq!(
+            (original_preview.width, original_preview.height),
+            (width, height)
+        );
+        assert_eq!(original_preview.changed_pixels, 0);
+
+        let mut painted = original.clone();
+        let target = if painted.alpha()[0] == 255 { 0 } else { 255 };
+        paint_refined_mask(&mut painted, 0, 0, 1, target).unwrap();
+        assert_eq!(painted.base_alpha(), original.alpha());
+        for y in 0..height.min(2) {
+            for x in 0..width.min(2) {
+                assert_eq!(painted.alpha()[(y * width + x) as usize], target);
+            }
+        }
+        assert!(painted.changed_pixels() > 0);
+        assert!(paint_refined_mask(&mut painted, width, 0, 0, 0).is_err());
+
+        let painted_preview = mask_preview_view(&painted).unwrap();
+        assert_eq!(painted_preview.changed_pixels, painted.changed_pixels());
+        assert!(
+            BASE64_STANDARD
+                .decode(&painted_preview.png_base64)
+                .unwrap()
+                .starts_with(&[0x89, b'P', b'N', b'G'])
+        );
+        state
+            .refined_masks
+            .lock()
+            .unwrap()
+            .insert(mask_ref.clone(), painted.clone());
+        assert_eq!(current_mask(&state, &mask_ref).unwrap(), painted);
     }
 
     #[test]

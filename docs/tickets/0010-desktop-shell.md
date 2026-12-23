@@ -13,6 +13,7 @@
 - `get_capture_status`、`pause_capture`、`resume_capture`、`clear_capture`、`freeze_capture` 五个采集 Tauri 命令。
 - `get_latest_structure` 只读命令返回最新冻结结构；页面显示对象角色、名称、状态、来源、可见性、置信度、bbox 与未知区，不返回像素。
 - `list_refinable_masks`、`refine_mask_alpha`、`reset_mask_refinement` 操作最新冻结构建出的派生 mask；新冻结或 Clear 释放派生编辑。
+- `get_mask_preview` 只返回派生灰度 mask 的 PNG base64，`paint_mask_alpha` 支持单像素或有界半径画刷填充；原始冻结 alpha/资产不变。
 - `rename_structure_node` 通过独立修正层重命名观察节点；有效视图显示 `user_provided`，冻结证据不变，新 Freeze 或 Clear 清空修正。
 - `set_structure_role`、`set_structure_state` 使用同一修正层更新有效角色/状态，冻结结构保持不变。
 - `reparent_structure_node`、`reorder_structure_z`、`add_structure_note`、`set_structure_excluded` 扩展父级/Z/备注/排除编辑，全部写入独立修正层。

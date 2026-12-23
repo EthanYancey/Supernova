@@ -20,6 +20,7 @@
 - 已增加 Load Into Editor：回放区把当前证据/版本显式载入内存编辑器，恢复 raw RGBA 帧、观察结构、引用资产和已持久化修正；命名空间化 mask 也可继续精修。保存追加新修正层并生成 revision，重开后有效视图保持；Clear/新 Freeze 丢弃编辑目标。回归覆盖命名空间版本载入、继续 Rename/Note/派生 mask、保存后重开、再次载入与继续追加。
 - 已增加 revision 历史选择与恢复：回放区列出全部 revision，旧 revision 可恢复为新的最新 revision；历史文件保留且校验不变。当前/未知 revision 显式拒绝。回归验证恢复旧快照不包含后来修正、历史 revision 文件仍保留原修正、revision 列表追加且失败不写盘。
 - 已增加反馈驱动子版本创建：只有匹配版本已载入编辑器后按钮才可用，反馈摘要必填；子版本保持相同 evidence/observed 基础载荷，复制当前修正为独立层并记录反馈，成功后释放编辑器。回归验证父子版本、反馈、修正层复制、基础 provenance 保持 observed，以及纯 Note 修正也可随层传递。
+- 已增加派生 mask 画布：加载选中 mask 的 PNG 预览，按画布缩放把 pointer 坐标映射到 mask 像素，支持 alpha 与有界半径画刷；保留数值坐标 Apply/Reset。回归验证预览 PNG、单像素/半径填充、越界拒绝与前端 canvas 映射。
 - 已增加导出后 Verify Export：按钮仅在成功导出后出现，调用后端重新核对 manifest 哈希、大小与资产类型并显示校验结果。回归覆盖按钮显示、导出目录参数、校验结果与失败路径由核心哈希回归覆盖。
 - 已增加 Verify Project：打开项目后显式逐 revision 校验历史，显示 revision 数量、最新 revision 和列表。回归覆盖按钮状态、打开目录参数与结果渲染；核心测试验证历史损坏报错且最新 revision 仍可读。
 - 已增加只读项目打开/回放：Open Project 读取最新 revision 并显示证据、版本生成元数据、计数、冻结节点/未知区以及应用修正层后的有效树；`open_project` 不依赖 `ShellState`，不会重新触发采集。回归验证保存后重开能恢复 `user_provided` 有效标签，空目录、缺失项目和损坏 revision 显式失败并清空旧回放。
@@ -30,7 +31,7 @@
 - 已增加合同草稿持久化：Save Draft 将不完整或完整但未批准的合同写入新 revision，接着可以同一 task ID 继续更新或批准；批准后合同不可再被草稿覆盖。回归验证 `requires_clarification` 落盘、批准原地替换同一 ID、已批准合同拒绝替换、未知草稿拒绝及 revision 序列。
 - 已增加显式剪贴板写入：导出成功后显示 Copy Task Markdown 按钮；命令拒绝空白文本并经官方 Tauri clipboard manager 写入系统剪贴板，返回复制字符数。回归验证空内容拒绝且 Markdown 原样保留；真实按钮点击与系统剪贴板端到端交互仍归桌面 UI 自动化任务。
 - 已通过视图映射与 camelCase 序列化单测；页面使用 `textContent` 构建节点，避免注入。
-- 已增加 `scripts/test_shell_ui.mjs` 前端交互回归：在 Node `vm` 中执行真实内联脚本并注入最小 DOM/Tauri IPC 桩，83 项断言覆盖初始状态、Freeze、Save/Open、revision 恢复/项目历史校验、证据选择、版本重放/比较/设为当前/状态更新/载入编辑器/反馈子版本、合同预览/草稿持久化/批准、便携导出/校验、Markdown 复制和失败打开清空旧回放。
+- 已增加 `scripts/test_shell_ui.mjs` 前端交互回归：在 Node `vm` 中执行真实内联脚本并注入最小 DOM/Tauri IPC 桩，90 项断言覆盖初始状态、Freeze、派生 mask 预览/画刷、Save/Open、revision 恢复/项目历史校验、证据选择、版本重放/比较/设为当前/状态更新/载入编辑器/反馈子版本、合同预览/草稿持久化/批准、便携导出/校验、Markdown 复制和失败打开清空旧回放。
 - 未完成：交互式几何选择/穿透、派生节点几何编辑、重新生成/反馈界面与 OS 级导出/剪贴板交互自动化。
 
 ## 风险

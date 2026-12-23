@@ -39,9 +39,33 @@ class MockElement {
 
   async trigger(type, payload = {}) {
     if (this.disabled && type === 'click') return;
+    const event = { ...payload, payload };
     for (const listener of this.listeners.get(type) || []) {
-      await listener({ payload });
+      await listener(event);
     }
+  }
+}
+
+class MockCanvas extends MockElement {
+  constructor(tagName, id = '') {
+    super(tagName, id);
+    this.width = 1;
+    this.height = 1;
+  }
+
+  getContext() {
+    return { clearRect() {}, drawImage() {} };
+  }
+
+  getBoundingClientRect() {
+    return { left: 0, top: 0, width: 10, height: 10 };
+  }
+}
+
+class MockImage {
+  set src(value) {
+    this._src = value;
+    queueMicrotask(() => this.onload?.());
   }
 }
 
@@ -50,7 +74,10 @@ for (const match of html.matchAll(/\bid="([^"]+)"/g)) {
   const id = match[1];
   const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const tag = html.match(new RegExp(`<([a-z0-9-]+)[^>]*\\bid="${escaped}"[^>]*>`, 'i'));
-  const element = new MockElement(tag?.[1] || 'div', id);
+  const tagName = tag?.[1] || 'div';
+  const element = tagName.toLowerCase() === 'canvas'
+    ? new MockCanvas(tagName, id)
+    : new MockElement(tagName, id);
   element.hidden = /\bhidden\b/.test(tag?.[0] || '');
   element.disabled = /\bdisabled\b/.test(tag?.[0] || '');
   elements.set(id, element);
@@ -64,7 +91,7 @@ const document = {
     return element;
   },
   createElement(tagName) {
-    return new MockElement(tagName);
+    return tagName.toLowerCase() === 'canvas' ? new MockCanvas(tagName) : new MockElement(tagName);
   },
 };
 
@@ -178,7 +205,27 @@ const tauri = {
           };
           return editorStructure;
         }
-        case 'list_refinable_masks': return [];
+        case 'list_refinable_masks': return [{
+          sourceRef: 'assets/masks/test.png',
+          width: 2,
+          height: 2,
+          changedPixels: 0,
+          provenance: 'user_provided',
+        }];
+        case 'get_mask_preview': return {
+          sourceRef: args.maskRef,
+          width: 2,
+          height: 2,
+          changedPixels: 0,
+          pngBase64: 'AA==',
+        };
+        case 'paint_mask_alpha': return {
+          sourceRef: args.maskRef,
+          width: 2,
+          height: 2,
+          changedPixels: 1,
+          provenance: 'user_provided',
+        };
         case 'save_project': return {
           revision: 1,
           path: '/tmp/project/revisions/1.json',
@@ -308,6 +355,7 @@ const context = vm.createContext({
   document,
   window: { __TAURI__: tauri },
   console,
+  Image: MockImage,
   Promise,
   setTimeout,
 });
@@ -329,6 +377,19 @@ check(el('pause').disabled === false && el('resume').disabled === true, 'watchin
 await el('freeze').trigger('click');
 check(el('freeze-result').textContent.includes('Frozen ev_test'), 'freeze result must render');
 check(el('node-list').children.length === 1, 'observed node list must render');
+await new Promise(resolve => setTimeout(resolve, 0));
+check(el('mask-editor').hidden === false, 'freeze must reveal derived mask editor');
+check(el('mask-select').value === 'assets/masks/test.png', 'mask selector must select available derived mask');
+check(el('mask-canvas').width === 2 && el('mask-canvas').height === 2, 'mask preview must size canvas to mask');
+check(lastCall('get_mask_preview').args.maskRef === 'assets/masks/test.png', 'mask preview must request selected mask');
+el('mask-alpha').value = '255';
+el('mask-radius').value = '1';
+await el('mask-canvas').trigger('pointerdown', { clientX: 5, clientY: 5, pointerId: 1 });
+el('mask-canvas').trigger('pointerup').catch(() => {});
+await new Promise(resolve => setTimeout(resolve, 0));
+check(lastCall('paint_mask_alpha').args.x === 1 && lastCall('paint_mask_alpha').args.y === 1, 'canvas pointer must map to mask pixel');
+check(lastCall('paint_mask_alpha').args.radius === 1 && lastCall('paint_mask_alpha').args.alpha === 255, 'canvas paint must pass brush radius and alpha');
+check(el('mask-status').textContent.includes('painted alpha 255 at (1, 1)'), 'canvas paint result must render');
 
 await el('save-project').trigger('click');
 check(commandCount('save_project') === 0, 'blank save directory must not invoke backend');

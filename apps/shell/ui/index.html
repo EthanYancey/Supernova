@@ -74,8 +74,9 @@
     #rename-label, #node-role, #node-state, #node-parent, #node-z, #node-note, #merge-targets, #merge-result, #merge-label, #split-ids { flex: 1; min-width: 0; }
     #rename-status { margin: 8px 0 0; font-size: 12px; color: #9eabc1; }
     #mask-select { width: 100%; margin-bottom: 8px; }
-    .mask-fields { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+    .mask-fields { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
     .mask-fields input, #mask-select { box-sizing: border-box; padding: 6px; border: 1px solid #4a5b7a; border-radius: 6px; background: #10131a; color: inherit; }
+    #mask-canvas { display: block; width: 100%; margin-top: 8px; border: 1px solid #4a5b7a; border-radius: 6px; background: #0b0d12; image-rendering: pixelated; cursor: crosshair; touch-action: none; }
     #mask-status { margin: 8px 0 0; font-size: 12px; color: #9eabc1; overflow-wrap: anywhere; }
   </style>
 </head>
@@ -276,7 +277,9 @@
           <input id="mask-x" type="number" min="0" step="1" placeholder="X" aria-label="Mask X">
           <input id="mask-y" type="number" min="0" step="1" placeholder="Y" aria-label="Mask Y">
           <input id="mask-alpha" type="number" min="0" max="255" step="1" value="0" aria-label="Alpha 0 to 255">
+          <input id="mask-radius" type="number" min="0" max="64" step="1" value="0" aria-label="Brush radius">
         </div>
+        <canvas id="mask-canvas" width="1" height="1" aria-label="Derived mask preview; click or drag to paint"></canvas>
         <div class="actions" style="margin-top: 8px">
           <button id="mask-apply" type="button">Apply Alpha</button>
           <button id="mask-reset" type="button">Reset Mask</button>
@@ -357,6 +360,8 @@
     const maskX = document.querySelector('#mask-x');
     const maskY = document.querySelector('#mask-y');
     const maskAlpha = document.querySelector('#mask-alpha');
+    const maskRadius = document.querySelector('#mask-radius');
+    const maskCanvas = document.querySelector('#mask-canvas');
     const maskApply = document.querySelector('#mask-apply');
     const maskReset = document.querySelector('#mask-reset');
     const maskStatus = document.querySelector('#mask-status');
@@ -389,6 +394,10 @@
     let openedProjectDir = '';
     let editorLoaded = false;
     let lastExportOutputDir = '';
+    let maskPreviewToken = 0;
+    let paintingMask = false;
+    let pendingMaskPaint = null;
+    let maskPaintBusy = false;
 
     function syncChildVersionAction() {
       createChildVersion.disabled = !editorLoaded || !openedProjectDir;
@@ -597,7 +606,35 @@
       renameStatus.textContent = '';
     }
 
+    async function loadMaskPreview() {
+      const sourceRef = maskSelect.value;
+      if (!sourceRef) {
+        maskCanvas.width = 1;
+        maskCanvas.height = 1;
+        return;
+      }
+      const token = ++maskPreviewToken;
+      try {
+        const preview = await tauri.core.invoke('get_mask_preview', { maskRef: sourceRef });
+        if (token !== maskPreviewToken || sourceRef !== maskSelect.value) return;
+        const image = new Image();
+        image.onload = () => {
+          if (token !== maskPreviewToken || sourceRef !== maskSelect.value) return;
+          maskCanvas.width = preview.width;
+          maskCanvas.height = preview.height;
+          const context = maskCanvas.getContext('2d');
+          context.clearRect(0, 0, preview.width, preview.height);
+          context.drawImage(image, 0, 0, preview.width, preview.height);
+          maskStatus.textContent = `${preview.sourceRef}: ${preview.width}×${preview.height}, ${preview.changedPixels} changed pixel(s). Click or drag the canvas to paint alpha ${Number(maskAlpha.value)} with radius ${Math.max(0, Number(maskRadius.value) || 0)}.`;
+        };
+        image.src = `data:image/png;base64,${preview.pngBase64}`;
+      } catch (error) {
+        if (token === maskPreviewToken) maskStatus.textContent = `Mask preview unavailable: ${error}`;
+      }
+    }
+
     async function loadMasks() {
+      const previousSelection = maskSelect.value;
       const masks = await tauri.core.invoke('list_refinable_masks');
       maskSelect.replaceChildren(...masks.map(mask => {
         const option = document.createElement('option');
@@ -605,8 +642,65 @@
         option.textContent = `${mask.sourceRef} (${mask.width}×${mask.height}, ${mask.changedPixels} changed)`;
         return option;
       }));
+      if (masks.some(mask => mask.sourceRef === previousSelection)) {
+        maskSelect.value = previousSelection;
+      } else if (masks.length > 0) {
+        maskSelect.value = masks[0].sourceRef;
+      }
       maskEditor.hidden = masks.length === 0;
-      maskStatus.textContent = masks.length ? 'Alpha edits affect only derived masks; the frozen mask stays unchanged.' : '';
+      if (masks.length === 0) {
+        maskStatus.textContent = '';
+        maskCanvas.width = 1;
+        maskCanvas.height = 1;
+      } else {
+        await loadMaskPreview();
+      }
+    }
+
+    function maskPixelFromEvent(event) {
+      const rect = maskCanvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      const x = Math.floor((event.clientX - rect.left) * maskCanvas.width / rect.width);
+      const y = Math.floor((event.clientY - rect.top) * maskCanvas.height / rect.height);
+      if (x < 0 || y < 0 || x >= maskCanvas.width || y >= maskCanvas.height) return null;
+      return { x, y };
+    }
+
+    async function flushMaskPaint() {
+      if (maskPaintBusy) return;
+      maskPaintBusy = true;
+      try {
+        let lastMessage = '';
+        while (pendingMaskPaint) {
+          const paint = pendingMaskPaint;
+          pendingMaskPaint = null;
+          const result = await tauri.core.invoke('paint_mask_alpha', paint);
+          lastMessage = `${result.sourceRef}: painted alpha ${paint.alpha} at (${paint.x}, ${paint.y}) radius ${paint.radius}; ${result.changedPixels} changed pixel(s).`;
+          maskStatus.textContent = lastMessage;
+        }
+        await loadMasks();
+        if (lastMessage) maskStatus.textContent = lastMessage;
+      } catch (error) {
+        pendingMaskPaint = null;
+        maskStatus.textContent = `Mask paint rejected: ${error}`;
+      } finally {
+        maskPaintBusy = false;
+        if (pendingMaskPaint) void flushMaskPaint();
+      }
+    }
+
+    function queueMaskPaint(event) {
+      if (!maskSelect.value) return;
+      const pixel = maskPixelFromEvent(event);
+      if (!pixel) return;
+      pendingMaskPaint = {
+        maskRef: maskSelect.value,
+        x: pixel.x,
+        y: pixel.y,
+        radius: Math.max(0, Number(maskRadius.value) || 0),
+        alpha: Number(maskAlpha.value),
+      };
+      void flushMaskPaint();
     }
 
     async function loadStructure() {
@@ -659,6 +753,16 @@
       editorLoaded = false;
       syncChildVersionAction();
     });
+    maskSelect.addEventListener('change', () => { void loadMaskPreview(); });
+    maskCanvas.addEventListener('pointerdown', event => {
+      paintingMask = true;
+      queueMaskPaint(event);
+    });
+    maskCanvas.addEventListener('pointermove', event => {
+      if (paintingMask) queueMaskPaint(event);
+    });
+    maskCanvas.addEventListener('pointerup', () => { paintingMask = false; });
+    maskCanvas.addEventListener('pointercancel', () => { paintingMask = false; });
     maskApply.addEventListener('click', async () => {
       if (!maskSelect.value) return;
       maskApply.disabled = true;
