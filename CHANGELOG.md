@@ -21,6 +21,7 @@ All notable changes use semantic versions. This project is currently pre-1.0 and
 - The shell node editor now supports reparenting, Z-order correction, append-only user notes, and exclusion toggling through the same correction layer.
 - Added LIFO undo for the latest structural correction. Undo removes one correction record and replays the remaining layer without touching frozen evidence.
 - Added Merge and Split corrections in the shell. Derived groups/splits appear separately from frozen geometry nodes with `user_provided` provenance; invalid IDs, collisions and insufficient targets fail closed.
+- Added Redo for undone structural corrections. Undo preserves a LIFO redo stack; a new correction discards redo history, and Freeze/Clear release both stacks.
 
 ### Verified
 

@@ -54,6 +54,7 @@ struct ShellState {
     frozen: Arc<Mutex<Option<ObservedFreeze>>>,
     refined_masks: Arc<Mutex<BTreeMap<String, RefinedMask>>>,
     corrections: Arc<Mutex<Vec<CorrectionRecord>>>,
+    redo_corrections: Arc<Mutex<Vec<CorrectionRecord>>>,
     started: Instant,
 }
 
@@ -142,6 +143,11 @@ fn apply_action(
             .corrections
             .lock()
             .map_err(|_| "correction lock poisoned".to_string())?
+            .clear();
+        state
+            .redo_corrections
+            .lock()
+            .map_err(|_| "redo lock poisoned".to_string())?
             .clear();
     }
     let view = match action {
@@ -320,6 +326,11 @@ fn freeze_current(state: &ShellState) -> Result<(CaptureView, FreezeView), Strin
         .corrections
         .lock()
         .map_err(|_| "correction lock poisoned".to_string())?
+        .clear();
+    state
+        .redo_corrections
+        .lock()
+        .map_err(|_| "redo lock poisoned".to_string())?
         .clear();
     Ok((CaptureView::from(controller.status()), view))
 }
@@ -625,6 +636,11 @@ fn apply_node_correction(
     });
     let effective = effective_tree(&structure, &candidate)?;
     *corrections = candidate;
+    state
+        .redo_corrections
+        .lock()
+        .map_err(|_| "redo lock poisoned".to_string())?
+        .clear();
     Ok(structure_view(&structure, &effective))
 }
 
@@ -656,6 +672,11 @@ fn apply_direct_correction(
     });
     let effective = effective_tree(&structure, &candidate)?;
     *corrections = candidate;
+    state
+        .redo_corrections
+        .lock()
+        .map_err(|_| "redo lock poisoned".to_string())?
+        .clear();
     Ok(structure_view(&structure, &effective))
 }
 
@@ -808,11 +829,28 @@ fn set_structure_excluded(
 fn undo_last_correction_view(
     structure: &ObservedStructure,
     corrections: &mut Vec<CorrectionRecord>,
+    redo: &mut Vec<CorrectionRecord>,
 ) -> Result<ObservedStructureView, String> {
-    if corrections.pop().is_none() {
+    let Some(record) = corrections.pop() else {
         return Err("there is no correction to undo".into());
-    }
+    };
+    redo.push(record);
     let effective = effective_tree(structure, corrections)?;
+    Ok(structure_view(structure, &effective))
+}
+
+fn redo_last_correction_view(
+    structure: &ObservedStructure,
+    corrections: &mut Vec<CorrectionRecord>,
+    redo: &mut Vec<CorrectionRecord>,
+) -> Result<ObservedStructureView, String> {
+    let Some(record) = redo.pop() else {
+        return Err("there is no correction to redo".into());
+    };
+    let mut candidate = corrections.clone();
+    candidate.push(record);
+    let effective = effective_tree(structure, &candidate)?;
+    *corrections = candidate;
     Ok(structure_view(structure, &effective))
 }
 
@@ -834,7 +872,36 @@ fn undo_last_correction(state: State<'_, ShellState>) -> Result<ObservedStructur
         .corrections
         .lock()
         .map_err(|_| "correction lock poisoned".to_string())?;
-    undo_last_correction_view(&structure, &mut corrections)
+    let mut redo = state
+        .redo_corrections
+        .lock()
+        .map_err(|_| "redo lock poisoned".to_string())?;
+    undo_last_correction_view(&structure, &mut corrections, &mut redo)
+}
+
+#[tauri::command]
+fn redo_last_correction(state: State<'_, ShellState>) -> Result<ObservedStructureView, String> {
+    let structure = {
+        let frozen = state
+            .frozen
+            .lock()
+            .map_err(|_| "frozen evidence lock poisoned".to_string())?;
+        frozen
+            .as_ref()
+            .ok_or_else(|| "no frozen evidence; click Freeze first".to_string())?
+            .artifacts
+            .structure
+            .clone()
+    };
+    let mut corrections = state
+        .corrections
+        .lock()
+        .map_err(|_| "correction lock poisoned".to_string())?;
+    let mut redo = state
+        .redo_corrections
+        .lock()
+        .map_err(|_| "redo lock poisoned".to_string())?;
+    redo_last_correction_view(&structure, &mut corrections, &mut redo)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -996,6 +1063,7 @@ fn main() {
                 frozen: Arc::new(Mutex::new(None)),
                 refined_masks: Arc::new(Mutex::new(BTreeMap::new())),
                 corrections: Arc::new(Mutex::new(Vec::new())),
+                redo_corrections: Arc::new(Mutex::new(Vec::new())),
                 started: Instant::now(),
             };
             app.manage(state.clone());
@@ -1036,6 +1104,7 @@ fn main() {
             add_structure_note,
             set_structure_excluded,
             undo_last_correction,
+            redo_last_correction,
             merge_structure_nodes,
             split_structure_node,
             list_refinable_masks,
@@ -1062,6 +1131,7 @@ mod tests {
             frozen: Arc::new(Mutex::new(None)),
             refined_masks: Arc::new(Mutex::new(BTreeMap::new())),
             corrections: Arc::new(Mutex::new(Vec::new())),
+            redo_corrections: Arc::new(Mutex::new(Vec::new())),
             started: Instant::now(),
         }
     }
@@ -1264,11 +1334,16 @@ mod tests {
         assert!(!base_target.excluded);
         assert_eq!(base.provenance, Provenance::Observed);
 
-        let undone = undo_last_correction_view(&structure, &mut records).unwrap();
+        let mut redo = Vec::new();
+        let undone = undo_last_correction_view(&structure, &mut records, &mut redo).unwrap();
         assert_eq!(records.len(), 5);
         assert!(!undone.nodes[0].excluded);
         assert_eq!(undone.nodes[0].notes, ["High-risk primary action"]);
         assert_eq!(undone.nodes[0].label.as_deref(), Some("Submit order"));
+        let redone = redo_last_correction_view(&structure, &mut records, &mut redo).unwrap();
+        assert_eq!(records.len(), 6);
+        assert!(redo.is_empty());
+        assert!(redone.nodes[0].excluded);
     }
 
     #[test]

@@ -96,6 +96,7 @@
         <div class="node-row">
           <button id="exclude-toggle" type="button">Exclude Node</button>
           <button id="correction-undo" type="button">Undo Last Correction</button>
+          <button id="correction-redo" type="button">Redo Correction</button>
         </div>
         <div class="node-row">
           <input id="merge-targets" type="text" placeholder="Merge target IDs, comma-separated" aria-label="Merge target IDs">
@@ -172,6 +173,7 @@
     const noteApply = document.querySelector('#note-apply');
     const excludeToggle = document.querySelector('#exclude-toggle');
     const correctionUndo = document.querySelector('#correction-undo');
+    const correctionRedo = document.querySelector('#correction-redo');
     const mergeTargets = document.querySelector('#merge-targets');
     const mergeResult = document.querySelector('#merge-result');
     const mergeLabel = document.querySelector('#merge-label');
@@ -405,6 +407,18 @@
         renameStatus.textContent = `Undo unavailable: ${error}`;
       } finally {
         correctionUndo.disabled = false;
+      }
+    });
+    correctionRedo.addEventListener('click', async () => {
+      correctionRedo.disabled = true;
+      try {
+        await tauri.core.invoke('redo_last_correction');
+        await loadStructure();
+        renameStatus.textContent = 'Redid the last undone structural correction.';
+      } catch (error) {
+        renameStatus.textContent = `Redo unavailable: ${error}`;
+      } finally {
+        correctionRedo.disabled = false;
       }
     });
     const parseIds = value => value.split(',').map(item => item.trim()).filter(Boolean);

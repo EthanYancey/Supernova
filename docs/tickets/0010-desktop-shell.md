@@ -18,6 +18,7 @@
 - `reparent_structure_node`、`reorder_structure_z`、`add_structure_note`、`set_structure_excluded` 扩展父级/Z/备注/排除编辑，全部写入独立修正层。
 - `undo_last_correction` 按 LIFO 弹出最后一条修正记录并重放剩余层；空修正返回显式错误。
 - `merge_structure_nodes` 与 `split_structure_node` 生成 `user_provided` 派生目标；页面将 `derivedNodes` 与保留几何的冻结节点分开显示。
+- `redo_last_correction` 重放最近撤销记录；新修正或新 Freeze/Clear 清空 Redo 历史。
 - 页面持续显示状态、内存帧数和字节数，并提供 Pause、Resume、Clear 按钮。
 - Freeze 按钮调用 `supernova-observation::freeze_and_build`：先抓当前平台无障碍快照，再冻结 5 秒缓冲，生成确定性 `ObservedStructure` 与 crop/mask PNG 资产，显示 evidence ID、帧数、对象数、未知区数与资产数。最新 `ObservedFreeze` 留在 ShellState；下次冻结替换，Clear Buffer 或退出释放。像素只在内存，不写磁盘，不生成任务合同。
 - 系统托盘图标按状态变色并显示 tooltip：`ready` 绿、`watching` 灰、`paused` 黄、阻止/错误红。

@@ -14,8 +14,9 @@
 - 已增加 LIFO 撤销：`undo_last_correction` 弹出一条修正记录并重放剩余层。回归确认撤销 Exclude 后节点恢复可见，之前的 Note/Rename 仍保留。
 - 已增加 Merge 与 Split：`merge_structure_nodes`、`split_structure_node` 写入现有修正层；视图过滤被替换的冻结节点，并把新的合成目标显示为 `derivedNodes`，明确无原始几何且来源 `user_provided`。
 - 回归验证合并两个原始节点后 `nodes=0/derivedNodes=1`、拆分后保留未改原始节点并生成两个派生目标，冻结原结构仍含两个原始节点。
+- 已增加 Redo：Undo 将记录压入 LIFO Redo 栈，Redo 重放并恢复后续修正；任一新修正清空 Redo，新 Freeze/Clear 清空两栈。回归验证撤销 Exclude 后 Redo 恢复排除状态且 Redo 栈清空。
 - 已通过视图映射与 camelCase 序列化单测；页面使用 `textContent` 构建节点，避免注入。
-- 未完成：交互式几何选择/穿透、派生节点几何编辑、版本/项目操作、界面导出。
+- 未完成：交互式几何选择/穿透、派生节点几何编辑、版本/项目磁盘操作、界面导出。
 
 ## 风险
 
