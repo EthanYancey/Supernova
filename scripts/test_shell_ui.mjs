@@ -1,0 +1,311 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+
+const html = fs.readFileSync(new URL('../apps/shell/ui/index.html', import.meta.url), 'utf8');
+const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+assert.ok(scriptMatch, 'shell UI script must exist');
+
+class MockElement {
+  constructor(tagName, id = '') {
+    this.tagName = tagName.toUpperCase();
+    this.id = id;
+    this.className = '';
+    this.textContent = '';
+    this.value = '';
+    this.checked = false;
+    this.disabled = false;
+    this.hidden = false;
+    this.children = [];
+    this.listeners = new Map();
+  }
+
+  addEventListener(type, listener) {
+    const listeners = this.listeners.get(type) || [];
+    listeners.push(listener);
+    this.listeners.set(type, listeners);
+  }
+
+  replaceChildren(...children) {
+    this.children = children;
+    if (this.tagName === 'SELECT' && children.length > 0 && !children.some(child => child.value === this.value)) {
+      this.value = children[0].value;
+    }
+  }
+
+  append(...children) {
+    this.children.push(...children);
+  }
+
+  async trigger(type, payload = {}) {
+    if (this.disabled && type === 'click') return;
+    for (const listener of this.listeners.get(type) || []) {
+      await listener({ payload });
+    }
+  }
+}
+
+const elements = new Map();
+for (const match of html.matchAll(/\bid="([^"]+)"/g)) {
+  const id = match[1];
+  const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const tag = html.match(new RegExp(`<([a-z0-9-]+)[^>]*\\bid="${escaped}"[^>]*>`, 'i'));
+  const element = new MockElement(tag?.[1] || 'div', id);
+  element.hidden = /\bhidden\b/.test(tag?.[0] || '');
+  element.disabled = /\bdisabled\b/.test(tag?.[0] || '');
+  elements.set(id, element);
+}
+
+const document = {
+  querySelector(selector) {
+    assert.ok(selector.startsWith('#'), `unsupported selector: ${selector}`);
+    const element = elements.get(selector.slice(1));
+    assert.ok(element, `missing UI element: ${selector}`);
+    return element;
+  },
+  createElement(tagName) {
+    return new MockElement(tagName);
+  },
+};
+
+const node = (label, provenance = 'generated') => ({
+  targetId: 'ax:save',
+  parentId: null,
+  role: 'button',
+  label,
+  state: 'enabled',
+  bbox: [0.1, 0.2, 0.3, 0.4],
+  zIndex: 1,
+  notes: [],
+  excluded: false,
+  visibility: 'visible',
+  visibleRatio: 1,
+  occludedBy: [],
+  provenance,
+  confidence: 0.9,
+  cropRef: 'assets/crops/save.png',
+  maskRef: 'assets/masks/save.png',
+});
+
+const captureView = {
+  state: 'watching',
+  bufferedFrames: 1,
+  bufferedBytes: 48,
+  oldestFrameMs: 10,
+  newestFrameMs: 10,
+};
+
+const structureView = {
+  evidenceId: 'ev_test',
+  primaryFrameId: 'frame-1',
+  engineVersion: 'test-engine',
+  nodes: [node('Save')],
+  derivedNodes: [],
+  unknowns: [],
+};
+
+const version = (id, current, depth) => ({
+  versionId: id,
+  parentVersionId: depth > 1 ? 'v1' : null,
+  depth,
+  status: 'draft',
+  isCurrent: current,
+  createdAtMs: depth,
+});
+
+const replayView = (selected = 'v2') => ({
+  revision: 2,
+  projectId: 'supernova',
+  evidenceId: 'ev_test',
+  primaryFrameId: 'frame-1',
+  frames: 1,
+  versions: 2,
+  currentVersionId: 'v2',
+  selectedVersionId: selected,
+  availableVersions: [version('v1', false, 1), version('v2', true, 2)],
+  generation: {
+    modelVersion: selected === 'v1' ? 'observed-structure' : 'regenerated',
+    pipelineVersion: 'test-engine',
+    generatedAtMs: 10,
+  },
+  corrections: selected === 'v1' ? 1 : 0,
+  refinedMasks: 1,
+  assets: 5,
+  contracts: [],
+  structure: {
+    ...structureView,
+    evidenceId: 'ev_test',
+    nodes: [node(selected === 'v1' ? 'Persist' : 'Regenerated', selected === 'v1' ? 'user_provided' : 'generated')],
+  },
+});
+
+const approvedReplay = {
+  ...replayView('v2'),
+  revision: 3,
+  contracts: [{
+    taskId: 'task_save',
+    status: 'approved',
+    goal: 'Activate Save',
+    targetIds: ['ax:save'],
+    operation: 'activate',
+    approvedBy: 'local_user',
+  }],
+};
+
+const calls = [];
+let nextOpenError = false;
+const tauri = {
+  core: {
+    async invoke(command, args = {}) {
+      calls.push({ command, args });
+      switch (command) {
+        case 'get_capture_status': return captureView;
+        case 'get_autostart_enabled': return false;
+        case 'freeze_capture': return {
+          evidenceId: 'ev_test', frames: 1, nodes: 1, unknowns: 0, assets: 2,
+        };
+        case 'get_latest_structure': return structureView;
+        case 'list_refinable_masks': return [];
+        case 'save_project': return {
+          revision: 1,
+          path: '/tmp/project/revisions/1.json',
+          evidenceId: 'ev_test',
+          assets: 4,
+          corrections: 1,
+          refinedMasks: 1,
+        };
+        case 'open_project':
+          if (nextOpenError) throw new Error('revision hash mismatch');
+          return replayView('v2');
+        case 'replay_project_version': return replayView(args.versionId);
+        case 'compare_project_versions': return {
+          left_id: args.leftVersionId,
+          right_id: args.rightVersionId,
+          same_evidence: true,
+          same_payload: false,
+          left_is_ancestor_of_right: true,
+          right_is_ancestor_of_left: false,
+          changed_targets: ['ax:save'],
+          added_targets: [],
+          removed_targets: [],
+          changed_unknowns: [],
+        };
+        case 'preview_project_contract':
+          if (!args.goal) {
+            return {
+              taskId: args.taskId,
+              status: 'requires_clarification',
+              issues: ['MissingGoal'],
+              goal: null,
+              targetIds: [],
+              operation: null,
+              evidenceId: 'ev_test',
+            };
+          }
+          return {
+            taskId: args.taskId,
+            status: 'draft',
+            issues: [],
+            goal: args.goal,
+            targetIds: args.targetIds,
+            operation: args.operationKind,
+            evidenceId: 'ev_test',
+          };
+        case 'approve_project_contract': return approvedReplay;
+        case 'export_project_bundle': return {
+          revision: 3,
+          taskId: args.taskId,
+          evidenceId: 'ev_test',
+          outputDir: args.outputDir,
+          manifestPath: `${args.outputDir}/manifest.json`,
+          clipboardText: '# Task task_save\n\nActivate Save\n',
+        };
+        case 'copy_export_markdown': return `Copied ${args.text.length} character(s) to the system clipboard.`;
+        default: throw new Error(`unexpected command: ${command}`);
+      }
+    },
+  },
+  event: { listen() {} },
+};
+
+const context = vm.createContext({
+  document,
+  window: { __TAURI__: tauri },
+  console,
+  Promise,
+  setTimeout,
+});
+vm.runInContext(scriptMatch[1], context, { filename: 'apps/shell/ui/index.html' });
+await new Promise(resolve => setTimeout(resolve, 0));
+
+const el = id => elements.get(id);
+const lastCall = command => [...calls].reverse().find(call => call.command === command);
+const commandCount = command => calls.filter(call => call.command === command).length;
+let assertions = 0;
+const check = (condition, message) => {
+  assertions += 1;
+  assert.ok(condition, message);
+};
+
+check(el('state').textContent === 'watching', 'initial capture status must render');
+check(el('pause').disabled === false && el('resume').disabled === true, 'watching controls must match state');
+
+await el('freeze').trigger('click');
+check(el('freeze-result').textContent.includes('Frozen ev_test'), 'freeze result must render');
+check(el('node-list').children.length === 1, 'observed node list must render');
+
+await el('save-project').trigger('click');
+check(commandCount('save_project') === 0, 'blank save directory must not invoke backend');
+el('project-dir').value = '/tmp/project';
+await el('save-project').trigger('click');
+check(lastCall('save_project').args.projectDir === '/tmp/project', 'save project directory must pass through');
+check(el('project-status').textContent.includes('Saved revision 1'), 'save result must render');
+
+await el('open-project').trigger('click');
+check(el('project-replay').hidden === false, 'opened replay must become visible');
+check(el('project-version').children.length === 2, 'version selector must list stored versions');
+check(el('project-contract-list').children.length === 0, 'contract list must initially be empty');
+check(el('export-bundle').disabled === true, 'export must be disabled without an approved contract');
+
+el('project-version').value = 'v1';
+await el('project-version').trigger('change');
+check(lastCall('replay_project_version').args.versionId === 'v1', 'version change must replay selected version');
+check(el('project-node-list').children[0].children[0].textContent === 'Persist', 'version replay must render corrected label');
+
+el('compare-left').value = 'v1';
+el('compare-right').value = 'v2';
+await el('compare-versions').trigger('click');
+check(el('project-compare-status').textContent.includes('changed targets ax:save'), 'version comparison must render');
+
+el('contract-id').value = 'task_save';
+el('contract-goal').value = '';
+await el('contract-preview').trigger('click');
+check(el('contract-status').textContent.includes('requires clarification: MissingGoal'), 'incomplete draft must show clarification');
+el('contract-goal').value = 'Activate Save';
+el('contract-operation').value = 'activate';
+el('contract-forbidden').value = 'Do not submit payment';
+el('contract-expected').value = 'enabled';
+await el('contract-preview').trigger('click');
+check(el('contract-status').textContent.includes('ready for approval'), 'complete draft must be ready');
+await el('contract-approve').trigger('click');
+check(lastCall('approve_project_contract').args.approvedBy === 'local_user', 'approval identity must pass through');
+check(el('project-contract-list').children.length === 1, 'approved contract must appear in replay');
+check(el('export-bundle').disabled === false, 'approved contract must enable export');
+
+await el('export-bundle').trigger('click');
+check(commandCount('export_project_bundle') === 0, 'blank export directory must not invoke backend');
+el('export-output').value = '/tmp/export';
+await el('export-bundle').trigger('click');
+check(lastCall('export_project_bundle').args.taskId === 'task_save', 'approved task id must pass to export');
+check(el('export-clipboard').hidden === false, 'exported Markdown must be visible');
+check(el('copy-export-markdown').hidden === false, 'copy button must appear after export');
+await el('copy-export-markdown').trigger('click');
+check(lastCall('copy_export_markdown').args.text === el('export-clipboard').textContent, 'copy must use exported Markdown');
+check(el('export-status').textContent.includes('Copied'), 'clipboard result must render');
+
+nextOpenError = true;
+await el('open-project').trigger('click');
+check(el('project-replay').hidden === true, 'failed open must clear replay');
+check(el('project-status').textContent.includes('Open rejected'), 'failed open must render explicit error');
+
+console.log(`shell UI interaction tests passed: ${assertions} assertions`);

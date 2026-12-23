@@ -30,6 +30,7 @@ All notable changes use semantic versions. This project is currently pre-1.0 and
 
 ### Verified
 
+- `scripts/test_shell_ui.mjs` runs the shell HTML script against a mock DOM/Tauri IPC and verifies 27 interactions: capture status/controls, Freeze, save/open/replay/version compare, contract draft/approval, portable export, clipboard copy, and failed-open cleanup.
 - A controlled `cn-shanghai` PAI retry created the official `AliyunServiceRoleForPAIWorkspace` service-linked role, updated a synthetic model version in a new `supernova_dev_1716` workspace, read back `Approved`, and deleted the version, model, and workspace. The synthetic gate values exercise API metadata only and are not model-quality evidence.
 - No KMS plan was purchased and no DLC/EAS paid compute or job was created. The account's single legacy KMS key remains `PendingDeletion`; Shanghai dedicated KMS pricing and the prerequisites for a useful DLC/EAS run are recorded in the 0008B ticket.
 

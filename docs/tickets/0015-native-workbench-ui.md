@@ -21,6 +21,7 @@
 - 已增加任务合同与便携导出界面：表单收集 task ID、目标、已观察目标、动作、禁止项和完成条件；Preview Draft 显示完整或澄清问题，Approve & Save 仅在合同完整且用户点击后批准并写入新 revision。导出选择已批准合同与新目录，生成 manifest、结构/版本/修正 JSON、task JSON/Markdown、annotated PNG、原始 RGBA 帧、观察资产和派生 mask，并展示返回的 Markdown。回归覆盖不完整草稿零写入、完整草稿预览、批准持久化、重复合同拒绝、真实 RGBA/派生 mask 导出、manifest 校验与重复输出拒绝。
 - 已增加显式剪贴板写入：导出成功后显示 Copy Task Markdown 按钮；命令拒绝空白文本并经官方 Tauri clipboard manager 写入系统剪贴板，返回复制字符数。回归验证空内容拒绝且 Markdown 原样保留；真实按钮点击与系统剪贴板端到端交互仍归桌面 UI 自动化任务。
 - 已通过视图映射与 camelCase 序列化单测；页面使用 `textContent` 构建节点，避免注入。
+- 已增加 `scripts/test_shell_ui.mjs` 前端交互回归：在 Node `vm` 中执行真实内联脚本并注入最小 DOM/Tauri IPC 桩，27 项断言覆盖初始状态、Freeze、Save/Open、版本重放/比较、合同草稿/批准、便携导出、Markdown 复制和失败打开清空旧回放。
 - 未完成：交互式几何选择/穿透、派生节点几何编辑、重新生成/反馈界面与 OS 级导出/剪贴板交互自动化。
 
 ## 风险

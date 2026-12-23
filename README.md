@@ -48,6 +48,7 @@ Offline operation still uses deterministic adapters by default. Runtime environm
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
+node scripts/test_shell_ui.mjs
 ```
 
 On macOS, audit the capture core with OS-enforced file-write and network denial:
