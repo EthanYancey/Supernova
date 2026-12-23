@@ -21,6 +21,7 @@
 ## 实现记录
 
 - 原生 `supernova-shell` 已提供显式 Save Project 与只读 Open Project：保存把最新冻结捕获的全部原始帧、`ObservedStructure` 根版本、观察资产、用户修正层与派生 mask PNG 写入 `ProjectStore` 并回读；对已有项目保存新冻结证据时保留旧证据，并把新证据的 crop/mask/派生 mask 命名空间化为 `assets/evidence/<id>/...`。同一证据重复保存只追加新的修正记录层，拒绝删除或改写已持久化修正。打开读取最新 revision、列出全部 revision 并可把旧快照恢复为新 revision；默认重放最近创建的证据与选定版本，显示证据/生成元数据/资产计数和有效结构，不触发采集。回放区可切换全部已存证据，再切换该证据的版本并比较两版本的目标/未知区差异与祖先关系；版本比较、合同批准与便携导出均按当前选中的证据执行。用户可显式把旧版本设为当前版本，并设置 `draft/accepted/rejected` 状态，系统保留全版本树并在新 revision 持久化指针/状态。Load Into Editor 从项目资产重建原始 RGBA 帧、版本结构、资产与修正层，允许继续编辑并把新增修正/派生 mask 追加到该 exact evidence/version；Clear 或新 Freeze 释放编辑目标。合同草稿可保存到新 revision，后续同一 task ID 可继续更新或批准；已批准合同不可覆盖。便携导出生成 manifest、structure/task JSON、task.md、annotated.png、原始 `.rgba` 帧、观察资产与派生 mask；真实 capture 帧以 RGBA 字节校验，合同主资产仍为裸 SHA-256，捕获帧哈希保持独立。导出后用户显式点击 Copy Task Markdown，经官方 Tauri clipboard manager 写入系统剪贴板。回归覆盖 capture 风格帧哈希、crop/mask/原始帧/派生 mask、修正层恢复/追加/拒绝回滚、多证据资产命名空间、证据选择、按证据合同草稿/批准/导出路由、revision 查看/恢复/追加、锁冲突失败不覆盖旧 revision、双版本切换/比较/设为当前/状态持久化、载入编辑器继续修正/重开、真实 RGBA 导出、manifest 校验、重复输出拒绝、剪贴板空文本拒绝与缺失/损坏项目显式失败。
+- 反馈驱动的子版本继续保持同一 evidence 与 observed 基础载荷，复制当前编辑器修正为独立修正层，记录父版本/feedback/generation，并保存为新 revision；该路径诚实标为 `local-correction-branch`，不冒充真实生成模型。
 
 ## 验收
 

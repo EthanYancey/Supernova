@@ -264,6 +264,19 @@ const tauri = {
           }],
         };
         case 'approve_project_contract': return approvedReplay;
+        case 'create_project_child_version': return {
+          ...replayView('v3'),
+          revision: 6,
+          versions: 3,
+          currentVersionId: 'v3',
+          selectedVersionId: 'v3',
+          availableVersions: [
+            { versionId: 'v1', parentVersionId: null, depth: 1, status: 'draft', isCurrent: false, createdAtMs: 1 },
+            { versionId: 'v2', parentVersionId: 'v1', depth: 2, status: 'approved', isCurrent: false, createdAtMs: 2 },
+            { versionId: 'v3', parentVersionId: 'v2', depth: 3, status: 'draft', isCurrent: true, createdAtMs: 3 },
+          ],
+          contracts: approvedReplay.contracts,
+        };
         case 'export_project_bundle': return {
           revision: 3,
           taskId: args.taskId,
@@ -409,6 +422,21 @@ check(el('copy-export-markdown').hidden === false, 'copy button must appear afte
 await el('copy-export-markdown').trigger('click');
 check(lastCall('copy_export_markdown').args.text === el('export-clipboard').textContent, 'copy must use exported Markdown');
 check(el('export-status').textContent.includes('Copied'), 'clipboard result must render');
+
+await el('load-project-editor').trigger('click');
+check(el('create-child-version').disabled === false, 'loaded editor must enable child version creation');
+await el('create-child-version').trigger('click');
+check(commandCount('create_project_child_version') === 0, 'blank feedback must not create a child version');
+check(el('feedback-status').textContent.includes('Enter what was insufficient'), 'blank feedback must show validation');
+el('feedback-summary').value = 'Role was not clear';
+el('feedback-details').value = 'Consolidate loaded corrections';
+await el('create-child-version').trigger('click');
+check(lastCall('create_project_child_version').args.evidenceId === 'ev_test', 'child version must target selected evidence');
+check(lastCall('create_project_child_version').args.versionId === 'v2', 'child version must target selected parent version');
+check(lastCall('create_project_child_version').args.feedbackSummary === 'Role was not clear', 'child version must pass feedback summary');
+check(el('project-status').textContent.includes('Created child version v3 in revision 6'), 'child version result must render');
+check(el('structure').hidden === true, 'child version creation must release editor panel');
+check(el('create-child-version').disabled === true, 'released editor must disable child version button');
 
 nextOpenError = true;
 await el('open-project').trigger('click');

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use supernova_archive::ArchivedEvidence;
+use supernova_archive::{ArchivedEvidence, RegenerationRequest};
 use supernova_capture::{
     CaptureController, CapturePolicy, CaptureStatus, CapturedFrame, FrozenCapture, PrivacyPolicy,
 };
@@ -31,7 +31,9 @@ use supernova_task_contract::{
     Operation, OperationKind, Scope, Size, TargetCitation, TaskContract, TaskEvidence, TaskId,
     TextValue,
 };
-use supernova_versioning::{GenerationMetadata, VersionComparison, VersionId, VersionStatus};
+use supernova_versioning::{
+    GenerationMetadata, UserFeedback, VersionComparison, VersionId, VersionStatus,
+};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
@@ -1289,6 +1291,143 @@ fn load_project_into_editor_snapshot(
     Ok(structure_view(&structure, &effective))
 }
 
+fn create_project_child_version_snapshot(
+    state: &ShellState,
+    project_dir: &Path,
+    requested_evidence_id: Option<&str>,
+    requested_version_id: Option<&str>,
+    feedback_summary: &str,
+    feedback_details: &str,
+    now_ms: i64,
+) -> Result<ProjectReplayView, String> {
+    let feedback_summary = feedback_summary.trim();
+    if feedback_summary.is_empty() {
+        return Err("feedback summary must not be empty".into());
+    }
+    let mut project = load_project_for_edit(project_dir)?;
+    let archived = selected_archived_evidence(&project, requested_evidence_id)?;
+    let evidence_id = archived.snapshot().evidence_id().clone();
+    let parent_version_id = match requested_version_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        Some(version_id) => VersionId::new(version_id).map_err(|error| error.to_string())?,
+        None => archived
+            .versions()
+            .current_version_id()
+            .cloned()
+            .ok_or_else(|| "opened project evidence has no current version".to_string())?,
+    };
+    let edit_target = state
+        .edit_target
+        .lock()
+        .map_err(|_| "edit target lock poisoned".to_string())?
+        .clone()
+        .ok_or_else(|| {
+            "load the selected evidence and version into the editor first".to_string()
+        })?;
+    if edit_target.evidence_id != evidence_id || edit_target.version_id != parent_version_id {
+        return Err(
+            "editor target does not match the selected evidence and version; load it into the editor again"
+                .into(),
+        );
+    }
+    let corrections = state
+        .corrections
+        .lock()
+        .map_err(|_| "correction lock poisoned".to_string())?
+        .clone();
+    let parent = archived
+        .versions()
+        .get(&parent_version_id)
+        .cloned()
+        .ok_or_else(|| format!("project replay failed: unknown version: {parent_version_id}"))?;
+    effective_tree(&parent.tree_payload, &corrections)?;
+    let child_payload = parent.tree_payload.clone();
+    let mut ordinal = archived.versions().len() + 1;
+    let new_version_id = loop {
+        let candidate = VersionId::new(format!("v{ordinal}")).map_err(|error| error.to_string())?;
+        if archived.versions().get(&candidate).is_none() {
+            break candidate;
+        }
+        ordinal += 1;
+    };
+    let details = (!feedback_details.trim().is_empty()).then(|| feedback_details.trim().to_owned());
+    project
+        .document
+        .archive_mut()
+        .regenerate(RegenerationRequest {
+            evidence_id: evidence_id.clone(),
+            parent_version_id,
+            new_version_id: new_version_id.clone(),
+            created_at_ms: now_ms,
+            feedback: UserFeedback::new(feedback_summary, details)
+                .map_err(|error| error.to_string())?,
+            generation: GenerationMetadata {
+                model_version: "local-correction-branch".into(),
+                pipeline_version: parent.generation.pipeline_version.clone(),
+                generated_at_ms: now_ms,
+            },
+            tree_payload: child_payload,
+        })
+        .map_err(|error| format!("child version creation failed: {error}"))?;
+    if !corrections.is_empty() {
+        let layer = CorrectionLayer::new(
+            PatchId::new(format!("{new_version_id}-corrections"))
+                .map_err(|error| error.to_string())?,
+            new_version_id.clone(),
+            corrections,
+            CorrectionSource::User,
+            now_ms,
+            Some("Carried from editor when creating child version".into()),
+        )
+        .map_err(|error| error.to_string())?;
+        project
+            .document
+            .archive_mut()
+            .add_correction_layer(&evidence_id, layer)
+            .map_err(|error| error.to_string())?;
+    }
+    let assets = project
+        .assets
+        .into_iter()
+        .map(|(path, bytes)| ProjectAsset { path, bytes })
+        .collect();
+    ProjectStore::save(project_dir, &mut project.document, assets, now_ms)
+        .map_err(|error| format!("child version save failed: {error}"))?;
+
+    state
+        .frozen
+        .lock()
+        .map_err(|_| "frozen evidence lock poisoned".to_string())?
+        .take();
+    state
+        .corrections
+        .lock()
+        .map_err(|_| "correction lock poisoned".to_string())?
+        .clear();
+    state
+        .redo_corrections
+        .lock()
+        .map_err(|_| "redo lock poisoned".to_string())?
+        .clear();
+    state
+        .refined_masks
+        .lock()
+        .map_err(|_| "refined mask lock poisoned".to_string())?
+        .clear();
+    state
+        .edit_target
+        .lock()
+        .map_err(|_| "edit target lock poisoned".to_string())?
+        .take();
+    replay_project_snapshot(
+        project_dir,
+        Some(evidence_id.as_str()),
+        Some(new_version_id.as_str()),
+    )
+}
+
 fn task_evidence_from_project(
     project: &LoadedProject,
     snapshot: &supernova_evidence::EvidenceSnapshot,
@@ -1727,6 +1866,26 @@ fn load_project_into_editor(
         project_dir_from_input(&project_dir)?,
         (!evidence_id.trim().is_empty()).then_some(evidence_id.as_str()),
         (!version_id.trim().is_empty()).then_some(version_id.as_str()),
+    )
+}
+
+#[tauri::command]
+fn create_project_child_version(
+    state: State<'_, ShellState>,
+    project_dir: String,
+    evidence_id: String,
+    version_id: String,
+    feedback_summary: String,
+    feedback_details: String,
+) -> Result<ProjectReplayView, String> {
+    create_project_child_version_snapshot(
+        &state,
+        project_dir_from_input(&project_dir)?,
+        (!evidence_id.trim().is_empty()).then_some(evidence_id.as_str()),
+        (!version_id.trim().is_empty()).then_some(version_id.as_str()),
+        &feedback_summary,
+        &feedback_details,
+        current_unix_ms()?,
     )
 }
 
@@ -2681,6 +2840,7 @@ fn main() {
             save_project,
             open_project,
             load_project_into_editor,
+            create_project_child_version,
             replay_project_version,
             compare_project_versions,
             set_current_project_version,
@@ -3909,6 +4069,141 @@ mod tests {
                 .map(|layer| layer.operations.len())
                 .sum::<usize>(),
             2
+        );
+    }
+
+    #[test]
+    fn creates_child_version_from_editor_corrections_and_feedback() {
+        let initial = frozen_state();
+        let evidence_id = {
+            let frozen = initial.frozen.lock().unwrap();
+            frozen
+                .as_ref()
+                .unwrap()
+                .capture
+                .evidence
+                .evidence_id()
+                .clone()
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let project_dir = temp.path().join("child-version-project");
+        save_project_snapshot(&initial, &project_dir, 1_700_000_004_000).unwrap();
+
+        let editor = state();
+        load_project_into_editor_snapshot(
+            &editor,
+            &project_dir,
+            Some(evidence_id.as_str()),
+            Some("v1"),
+        )
+        .unwrap();
+        apply_node_correction(&editor, "ax:save", "rename", |target| {
+            CorrectionOperation::Rename {
+                target_id: "ax:save".into(),
+                before_label: target.label.clone(),
+                after_label: "Persist".into(),
+            }
+        })
+        .unwrap();
+        apply_node_correction(&editor, "ax:save", "role", |target| {
+            CorrectionOperation::SetRole {
+                target_id: "ax:save".into(),
+                before_role: target.role.clone(),
+                after_role: "primary_action".into(),
+            }
+        })
+        .unwrap();
+        let child = create_project_child_version_snapshot(
+            &editor,
+            &project_dir,
+            Some(evidence_id.as_str()),
+            Some("v1"),
+            "Saved too neutrally",
+            "Clarify the primary action",
+            1_700_000_004_100,
+        )
+        .unwrap();
+        assert_eq!(child.revision, 2);
+        assert_eq!(child.selected_version_id, "v2");
+        assert_eq!(child.current_version_id, "v2");
+        assert_eq!(child.versions, 2);
+        assert_eq!(child.corrections, 2);
+        assert_eq!(child.structure.nodes[0].label.as_deref(), Some("Persist"));
+        assert_eq!(child.structure.nodes[0].role, "primary_action");
+        assert_eq!(child.structure.nodes[0].provenance, "user_provided");
+        assert!(editor.frozen.lock().unwrap().is_none());
+        assert!(editor.edit_target.lock().unwrap().is_none());
+
+        let loaded = ProjectStore::load(&project_dir).unwrap();
+        let archived = loaded.document.archive().get(&evidence_id).unwrap();
+        let parent = archived
+            .versions()
+            .get(&VersionId::new("v1").unwrap())
+            .unwrap();
+        let child = archived
+            .versions()
+            .get(&VersionId::new("v2").unwrap())
+            .unwrap();
+        assert_eq!(
+            parent.tree_payload.nodes["ax:save"].label.as_deref(),
+            Some("Save")
+        );
+        assert_eq!(parent.tree_payload.nodes["ax:save"].role, "button");
+        assert_eq!(child.parent_version_id.as_ref().unwrap().as_str(), "v1");
+        assert_eq!(
+            child.tree_payload.nodes["ax:save"].label.as_deref(),
+            Some("Save")
+        );
+        assert_eq!(child.tree_payload.nodes["ax:save"].role, "button");
+        assert_eq!(
+            child.tree_payload.nodes["ax:save"].provenance,
+            Provenance::Observed
+        );
+        let child_versions = archived.corrections(&VersionId::new("v2").unwrap());
+        assert_eq!(child_versions.len(), 1);
+        assert_eq!(child_versions[0].operations.len(), 2);
+        assert_eq!(child.generation.model_version, "local-correction-branch");
+        assert_eq!(
+            child.feedback.as_ref().unwrap().summary,
+            "Saved too neutrally"
+        );
+        assert_eq!(
+            child.feedback.as_ref().unwrap().details.as_deref(),
+            Some("Clarify the primary action")
+        );
+
+        let unsupported = state();
+        load_project_into_editor_snapshot(
+            &unsupported,
+            &project_dir,
+            Some(evidence_id.as_str()),
+            Some("v1"),
+        )
+        .unwrap();
+        apply_node_correction(&unsupported, "ax:save", "note", |_| {
+            CorrectionOperation::AddNote {
+                target_id: "ax:save".into(),
+                note: "correction-only note".into(),
+            }
+        })
+        .unwrap();
+        let child = create_project_child_version_snapshot(
+            &unsupported,
+            &project_dir,
+            Some(evidence_id.as_str()),
+            Some("v1"),
+            "Need a child",
+            "",
+            1_700_000_004_200,
+        )
+        .unwrap();
+        assert_eq!(child.revision, 3);
+        assert_eq!(child.selected_version_id, "v3");
+        assert_eq!(child.corrections, 1);
+        assert_eq!(child.structure.nodes[0].notes, ["correction-only note"]);
+        assert_eq!(
+            ProjectStore::list_revisions(&project_dir).unwrap(),
+            [1, 2, 3]
         );
     }
 
