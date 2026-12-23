@@ -21,6 +21,7 @@
 - `redo_last_correction` 重放最近撤销记录；新修正或新 Freeze/Clear 清空 Redo 历史。
 - `save_project` 仅在用户显式点击并填写本地目录后调用 `ProjectStore::save`，写入冻结帧、观察树、crop/mask、修正层与派生 mask PNG，随后调用 `ProjectStore::load` 回读校验并返回 revision、revision 路径与计数。已有项目保存新证据时保留旧证据，新证据的观察/派生资产按 evidence ID 命名空间化；同一证据只追加新的修正层，已持久化修正不能删除或改写。
 - `open_project` 读取最新本地 revision，重放当前版本的观察结构与修正层，返回只读有效树、证据/版本/生成元数据与资产计数；命令不接收 `ShellState`，因此不会重新触发屏幕采集。
+- `load_project_into_editor` 显式把选中的 evidence/version 重建到内存编辑器：从项目资产恢复原始 RGBA 帧、版本结构、引用资产和已有修正层；后续 Save Project 把新增修正/派生 mask 追加到该精确版本，不改写历史层。
 - `replay_project_version` 按 evidence ID 与 version ID 只读重放指定版本；`compare_project_versions` 在同一 evidence 内调用版本树比较并返回同证据、同载荷、祖先关系以及新增/移除/变更的目标和未知区。合同预览/批准与便携导出同样接收当前 evidence ID。
 - `set_current_project_version` 把选定 evidence 的指定历史版本设为 current，并保存为新的项目 revision；它只移动版本树当前指针，不改写版本载荷、修正层或资产。
 - `set_project_version_status` 将当前 evidence 的指定版本状态设为 `draft`、`accepted` 或 `rejected` 并保存新 revision；未知状态显式拒绝，载荷/修正/资产保持不变。
@@ -70,6 +71,7 @@ Copy Task Markdown 按钮 → copy_export_markdown → 非空校验 → Tauri cl
 - 空缓冲冻结返回显式错误并在页面显示，不替换已有快照；成功冻结共享帧 Arc 并保留最新快照，Clear 释放其引用。
 - 保存前校验冻结帧存在、资产引用完整、捕获帧哈希匹配、派生 mask 来源属于当前冻结资产且修正层可无冲突重放；缺状态、空目录、缺资产、错误哈希、项目锁冲突均显式失败，旧 revision 保持不变。
 - 打开项目时空目录、缺失 revision 或文件哈希损坏返回显式错误；页面清空旧回放视图，不把损坏项目显示成成功。
+- 载入编辑器时任何帧/结构资产缺失、帧哈希不匹配或版本未知均失败且不替换当前内存冻结快照；成功载入只改内存，不写盘，Clear/新 Freeze 清空编辑目标。
 - 重放未知 version ID 或比较不存在的版本返回显式错误；选择版本只改变只读视图，不修改持久化的 current 指针或项目 revision。
 - 合同缺失目标、动作、禁止项或完成条件时预览保持 `requires_clarification`，显式 Save Draft 才写盘；重复 task ID、覆盖已批准合同、派生目标无原始几何、未批准合同或未知合同导出均显式拒绝。
 - 导出只写全新的输出目录；真实 `.rgba` 帧按非空 4 字节对齐 RGBA 校验，annotated 与 crop/mask 仍需有效图片签名；输出目录已存在时失败且不改项目或目标目录。

@@ -103,6 +103,7 @@ const structureView = {
   derivedNodes: [],
   unknowns: [],
 };
+let editorStructure = structureView;
 
 const version = (id, current, depth) => ({
   versionId: id,
@@ -168,7 +169,14 @@ const tauri = {
         case 'freeze_capture': return {
           evidenceId: 'ev_test', frames: 1, nodes: 1, unknowns: 0, assets: 2,
         };
-        case 'get_latest_structure': return structureView;
+        case 'get_latest_structure': return editorStructure;
+        case 'load_project_into_editor': {
+          editorStructure = {
+            ...structureView,
+            nodes: [node('Persist', 'user_provided')],
+          };
+          return editorStructure;
+        }
         case 'list_refinable_masks': return [];
         case 'save_project': return {
           revision: 1,
@@ -338,6 +346,12 @@ check(lastCall('set_project_version_status').args.versionId === 'v1', 'status up
 check(lastCall('set_project_version_status').args.status === 'accepted', 'status update must pass selected status');
 check(el('project-status').textContent.includes('Set v1 status to accepted'), 'status update result must render');
 check(el('set-version-status').disabled === true, 'persisted status update must disable repeat submit');
+await el('load-project-editor').trigger('click');
+check(lastCall('load_project_into_editor').args.evidenceId === 'ev_test', 'editor load must target selected evidence');
+check(lastCall('load_project_into_editor').args.versionId === 'v1', 'editor load must target selected version');
+check(el('freeze-result').textContent.includes('Editing saved ev_test version v1'), 'editor load must report in-memory target');
+check(el('project-status').textContent.includes('Loaded v1 into the in-memory editor'), 'editor load result must render');
+check(el('node-list').children[0].children[0].textContent === 'Persist', 'editor load must refresh corrected structure view');
 
 el('compare-left').value = 'v1';
 el('compare-right').value = 'v2';

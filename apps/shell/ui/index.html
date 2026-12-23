@@ -125,6 +125,9 @@
         <button id="compare-versions" type="button">Compare</button>
       </div>
       <p id="project-compare-status" role="status"></p>
+      <div class="actions" id="project-edit-actions">
+        <button id="load-project-editor" type="button">Load Into Editor</button>
+      </div>
       <ul id="project-contract-list" aria-label="Approved or saved task contracts"></ul>
       <div id="contract-panel" hidden>
         <h3>Task Contract</h3>
@@ -283,6 +286,7 @@
     const compareRight = document.querySelector('#compare-right');
     const compareVersions = document.querySelector('#compare-versions');
     const compareStatus = document.querySelector('#project-compare-status');
+    const loadProjectEditor = document.querySelector('#load-project-editor');
     const projectNodeList = document.querySelector('#project-node-list');
     const projectContractList = document.querySelector('#project-contract-list');
     const contractPanel = document.querySelector('#contract-panel');
@@ -405,6 +409,7 @@
       compareRight.replaceChildren();
       compareVersions.disabled = true;
       compareStatus.textContent = '';
+      loadProjectEditor.disabled = true;
       projectNodeList.replaceChildren();
       projectContractList.replaceChildren();
       contractPanel.hidden = true;
@@ -457,6 +462,7 @@
       }
       compareVersions.disabled = view.availableVersions.length < 2;
       compareStatus.textContent = view.availableVersions.length < 2 ? 'Save another version to compare.' : '';
+      loadProjectEditor.disabled = false;
       projectContractList.replaceChildren(...view.contracts.map(contract => treeItem(
         `${contract.taskId} · ${contract.status}`,
         `${contract.operation || 'no operation'} · target(s) ${contract.targetIds.join(', ') || 'none'}${contract.approvedBy ? ` · approved by ${contract.approvedBy}` : ''}`,
@@ -883,6 +889,26 @@
         compareStatus.textContent = `Comparison rejected: ${error}`;
       } finally {
         compareVersions.disabled = (latestReplay?.availableVersions.length || 0) < 2;
+      }
+    });
+    loadProjectEditor.addEventListener('click', async () => {
+      if (!openedProjectDir || !latestReplay) return;
+      loadProjectEditor.disabled = true;
+      try {
+        const evidenceId = latestReplay.evidenceId;
+        const versionId = latestReplay.selectedVersionId;
+        const structure = await tauri.core.invoke('load_project_into_editor', {
+          projectDir: openedProjectDir,
+          evidenceId,
+          versionId,
+        });
+        await loadStructure();
+        freezeResult.textContent = `Editing saved ${evidenceId} version ${versionId} in memory (${structure.nodes.length} node(s)). Changes persist only when Save Project is clicked.`;
+        projectStatus.textContent = `Loaded ${versionId} into the in-memory editor.`;
+      } catch (error) {
+        projectStatus.textContent = `Editor load rejected: ${error}`;
+      } finally {
+        loadProjectEditor.disabled = false;
       }
     });
     function contractFormPayload() {

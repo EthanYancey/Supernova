@@ -17,6 +17,7 @@
 - 已增加 Redo：Undo 将记录压入 LIFO Redo 栈，Redo 重放并恢复后续修正；任一新修正清空 Redo，新 Freeze/Clear 清空两栈。回归验证撤销 Exclude 后 Redo 恢复排除状态且 Redo 栈清空。
 - 已增加显式本地项目保存：页面提供目录输入与 Save Project 按钮；后端把冻结原始帧、观察结构、crop/mask、当前修正层与派生 mask PNG 写入 `ProjectStore`，随后 `ProjectStore::load` 回读。回归覆盖证据、版本根、修正层、原始帧及资产字节、派生 mask、capture 帧哈希与裸 asset SHA-256 的区分、连续保存追加 revision、锁冲突失败不替换旧 revision、无冻结/空目录/缺资产/错误哈希显式拒绝。
 - 已支持向已有项目追加不同冻结证据：旧证据、资产和合同保留；新证据冲突的 crop/mask/派生 mask 使用 `assets/evidence/<id>/...` 命名空间，打开默认选择最近创建的证据。回放区新增证据选择器，切换后按该证据重放版本；版本比较、合同批准和导出均携带当前 evidence ID。同一证据重复保存只追加新的修正层，Undo 后试图删除已持久化修正会显式拒绝且旧 revision 保持。回归覆盖双证据保存、旧/新资产共存、命名空间化派生 mask、证据切换、按证据合同/导出路由、跨版本打开与修正层逐次追加。
+- 已增加 Load Into Editor：回放区把当前证据/版本显式载入内存编辑器，恢复 raw RGBA 帧、观察结构、引用资产和已持久化修正；命名空间化 mask 也可继续精修。保存追加新修正层并生成 revision，重开后有效视图保持；Clear/新 Freeze 丢弃编辑目标。回归覆盖命名空间版本载入、继续 Rename/Note/派生 mask、保存后重开、再次载入与继续追加。
 - 已增加只读项目打开/回放：Open Project 读取最新 revision 并显示证据、版本生成元数据、计数、冻结节点/未知区以及应用修正层后的有效树；`open_project` 不依赖 `ShellState`，不会重新触发采集。回归验证保存后重开能恢复 `user_provided` 有效标签，空目录、缺失项目和损坏 revision 显式失败并清空旧回放。
 - 已增加版本切换与比较：回放区列出全部版本 ID、深度、状态与存储的 current 标记；切换版本只读重放该版本的生成元数据、修正层与有效树，并保留显示存储 current 指针。Compare 展示两版本的证据/载荷一致性、祖先关系以及目标/未知区差异。回归用双版本项目验证 v1 修正层重放、v2 新载荷、unknown version 拒绝与 revision 不变。
 - 已增加显式 Make Current：查看旧版本时按钮可用，点击后调用 `set_current_project_version` 生成新 revision 并移动 current 指针；历史树、修正与资产保持，当前版本按钮禁用重复切换。回归验证 current 持久化、revision 追加与未知版本失败不写盘。
@@ -25,7 +26,7 @@
 - 已增加合同草稿持久化：Save Draft 将不完整或完整但未批准的合同写入新 revision，接着可以同一 task ID 继续更新或批准；批准后合同不可再被草稿覆盖。回归验证 `requires_clarification` 落盘、批准原地替换同一 ID、已批准合同拒绝替换、未知草稿拒绝及 revision 序列。
 - 已增加显式剪贴板写入：导出成功后显示 Copy Task Markdown 按钮；命令拒绝空白文本并经官方 Tauri clipboard manager 写入系统剪贴板，返回复制字符数。回归验证空内容拒绝且 Markdown 原样保留；真实按钮点击与系统剪贴板端到端交互仍归桌面 UI 自动化任务。
 - 已通过视图映射与 camelCase 序列化单测；页面使用 `textContent` 构建节点，避免注入。
-- 已增加 `scripts/test_shell_ui.mjs` 前端交互回归：在 Node `vm` 中执行真实内联脚本并注入最小 DOM/Tauri IPC 桩，54 项断言覆盖初始状态、Freeze、Save/Open、证据选择、版本重放/比较/设为当前/状态更新、合同预览/草稿持久化/批准、便携导出、Markdown 复制和失败打开清空旧回放。
+- 已增加 `scripts/test_shell_ui.mjs` 前端交互回归：在 Node `vm` 中执行真实内联脚本并注入最小 DOM/Tauri IPC 桩，59 项断言覆盖初始状态、Freeze、Save/Open、证据选择、版本重放/比较/设为当前/状态更新/载入编辑器、合同预览/草稿持久化/批准、便携导出、Markdown 复制和失败打开清空旧回放。
 - 未完成：交互式几何选择/穿透、派生节点几何编辑、重新生成/反馈界面与 OS 级导出/剪贴板交互自动化。
 
 ## 风险
