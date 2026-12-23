@@ -23,6 +23,7 @@ supernova-versioning = { path = "../../crates/versioning" }
 sha2.workspace = true
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-autostart = "2.7.0"
+tauri-plugin-clipboard-manager = "2.5.0"
 
 [dev-dependencies]
 serde_json.workspace = true

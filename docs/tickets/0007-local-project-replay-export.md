@@ -20,7 +20,7 @@
 
 ## 实现记录
 
-- 原生 `supernova-shell` 已提供显式 Save Project 与只读 Open Project：保存把最新冻结捕获的全部原始帧、`ObservedStructure` 根版本、观察资产、用户修正层与派生 mask PNG 写入 `ProjectStore` 并回读；打开读取最新 revision、重放选定版本与修正层，显示证据/生成元数据/资产计数和有效结构，不触发采集。回放区可切换已存版本并比较两版本的目标/未知区差异与祖先关系，并可从选定版本预览、批准任务合同后写入新 revision。便携导出生成 manifest、structure/task JSON、task.md、annotated.png、原始 `.rgba` 帧、观察资产与派生 mask；真实 capture 帧以 RGBA 字节校验，合同主资产仍为裸 SHA-256，捕获帧哈希保持独立。回归覆盖 capture 风格帧哈希、crop/mask/原始帧/派生 mask、修正层恢复、revision 追加、锁冲突失败不覆盖旧 revision、双版本切换/比较、合同草稿/批准、真实 RGBA 导出、manifest 校验、重复输出拒绝与缺失/损坏项目显式失败。系统剪贴板写入仍待接入。
+- 原生 `supernova-shell` 已提供显式 Save Project 与只读 Open Project：保存把最新冻结捕获的全部原始帧、`ObservedStructure` 根版本、观察资产、用户修正层与派生 mask PNG 写入 `ProjectStore` 并回读；打开读取最新 revision、重放选定版本与修正层，显示证据/生成元数据/资产计数和有效结构，不触发采集。回放区可切换已存版本并比较两版本的目标/未知区差异与祖先关系，并可从选定版本预览、批准任务合同后写入新 revision。便携导出生成 manifest、structure/task JSON、task.md、annotated.png、原始 `.rgba` 帧、观察资产与派生 mask；真实 capture 帧以 RGBA 字节校验，合同主资产仍为裸 SHA-256，捕获帧哈希保持独立。导出后用户显式点击 Copy Task Markdown，经官方 Tauri clipboard manager 写入系统剪贴板。回归覆盖 capture 风格帧哈希、crop/mask/原始帧/派生 mask、修正层恢复、revision 追加、锁冲突失败不覆盖旧 revision、双版本切换/比较、合同草稿/批准、真实 RGBA 导出、manifest 校验、重复输出拒绝、剪贴板空文本拒绝与缺失/损坏项目显式失败。
 
 ## 验收
 

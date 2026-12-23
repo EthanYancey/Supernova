@@ -35,7 +35,7 @@
 
 ## 实现记录
 
-- 原生 `supernova-shell` 已接入声明式合同表单：从已保存项目的指定版本与观察几何生成目标引用和 `TaskEvidence`，表单字段固定记录为 `user_provided`，证据来源保持 `observed`。`preview_project_contract` 返回 `draft/requires_clarification` 与缺失项；`approve_project_contract` 仅在合同完整且用户点击后批准，并把合同写入新的项目 revision。便携导出同时生成 `task.json` 和由其派生的 `task.md`，UI 展示可复制的 Markdown；系统剪贴板写入仍待接入。
+- 原生 `supernova-shell` 已接入声明式合同表单：从已保存项目的指定版本与观察几何生成目标引用和 `TaskEvidence`，表单字段固定记录为 `user_provided`，证据来源保持 `observed`。`preview_project_contract` 返回 `draft/requires_clarification` 与缺失项；`approve_project_contract` 仅在合同完整且用户点击后批准，并把合同写入新的项目 revision。便携导出同时生成 `task.json` 和由其派生的 `task.md`；导出成功后用户点击 Copy Task Markdown，`copy_export_markdown` 通过官方 Tauri clipboard manager 写入系统剪贴板并返回字符数，空文本显式拒绝。
 
 ## 风险
 

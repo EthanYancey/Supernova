@@ -34,6 +34,7 @@ use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{App, AppHandle, Emitter, Manager, State, WindowEvent, Wry};
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_autostart::ManagerExt as AutostartExt;
+use tauri_plugin_clipboard_manager::ClipboardExt as ClipboardManagerExt;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1284,6 +1285,25 @@ fn export_project_bundle(
     )
 }
 
+fn clipboard_text_payload(text: &str) -> Result<&str, String> {
+    if text.trim().is_empty() {
+        return Err("clipboard text must not be empty".into());
+    }
+    Ok(text)
+}
+
+#[tauri::command]
+fn copy_export_markdown(app: AppHandle, text: String) -> Result<String, String> {
+    let text = clipboard_text_payload(&text)?;
+    app.clipboard()
+        .write_text(text.to_owned())
+        .map_err(|error| format!("clipboard write failed: {error}"))?;
+    Ok(format!(
+        "Copied {} character(s) to the system clipboard.",
+        text.chars().count()
+    ))
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ObservedStructureView {
@@ -1960,6 +1980,7 @@ fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<bool, String> 
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
             None,
@@ -2035,6 +2056,7 @@ fn main() {
             preview_project_contract,
             approve_project_contract,
             export_project_bundle,
+            copy_export_markdown,
             get_autostart_enabled,
             set_autostart_enabled
         ])
@@ -2242,6 +2264,16 @@ mod tests {
         assert!(freeze_current(&state).unwrap_err().contains("empty"));
         assert_eq!(state.status.lock().unwrap().buffered_frames, 0);
         assert!(state.frozen.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn clipboard_payload_rejects_empty_text_and_preserves_markdown() {
+        assert_eq!(
+            clipboard_text_payload(" \n\t "),
+            Err("clipboard text must not be empty".into())
+        );
+        let markdown = "# Task\n\n- Activate **Save**\n";
+        assert_eq!(clipboard_text_payload(markdown), Ok(markdown));
     }
 
     #[test]

@@ -48,6 +48,7 @@
     #project-contract-list { display: grid; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; }
     #export-clipboard { margin: 8px 0 0; padding: 10px; max-height: 180px; overflow: auto; border: 1px solid #34405a; border-radius: 8px; background: #171d29; color: #c8d2e4; font-size: 12px; white-space: pre-wrap; }
     #export-clipboard[hidden] { display: none; }
+    #copy-export-markdown[hidden] { display: none; }
     #structure { margin-top: 16px; padding-top: 14px; border-top: 1px solid #34405a; }
     #structure[hidden] { display: none; }
     #structure h2 { margin: 0 0 6px; font-size: 16px; }
@@ -166,6 +167,7 @@
         </div>
         <div class="actions" id="export-actions">
           <button id="export-bundle" type="button">Export Bundle</button>
+          <button id="copy-export-markdown" type="button" hidden>Copy Task Markdown</button>
         </div>
         <p id="export-status" role="status"></p>
         <pre id="export-clipboard" hidden></pre>
@@ -281,6 +283,7 @@
     const exportContract = document.querySelector('#export-contract');
     const exportOutput = document.querySelector('#export-output');
     const exportBundle = document.querySelector('#export-bundle');
+    const copyExportMarkdown = document.querySelector('#copy-export-markdown');
     const exportStatus = document.querySelector('#export-status');
     const exportClipboard = document.querySelector('#export-clipboard');
     const autostart = document.querySelector('#autostart');
@@ -386,6 +389,8 @@
       exportPanel.hidden = true;
       exportContract.replaceChildren();
       exportBundle.disabled = true;
+      copyExportMarkdown.hidden = true;
+      copyExportMarkdown.disabled = true;
       exportStatus.textContent = '';
       exportClipboard.hidden = true;
       exportClipboard.textContent = '';
@@ -441,6 +446,8 @@
         : `Loaded revision ${view.revision}; export writes a new directory.`;
       exportClipboard.hidden = true;
       exportClipboard.textContent = '';
+      copyExportMarkdown.hidden = true;
+      copyExportMarkdown.disabled = true;
       projectNodeList.replaceChildren(
         ...view.structure.nodes.map(node => treeItem(
           node.label || node.role || node.targetId,
@@ -841,10 +848,25 @@
         exportStatus.textContent = `Exported ${result.taskId} from revision ${result.revision} to ${result.outputDir}. Manifest: ${result.manifestPath}`;
         exportClipboard.textContent = result.clipboardText;
         exportClipboard.hidden = false;
+        copyExportMarkdown.hidden = false;
+        copyExportMarkdown.disabled = false;
       } catch (error) {
         exportStatus.textContent = `Export rejected: ${error}`;
       } finally {
         exportBundle.disabled = !latestReplay?.contracts.some(contract => contract.status === 'approved');
+      }
+    });
+    copyExportMarkdown.addEventListener('click', async () => {
+      copyExportMarkdown.disabled = true;
+      try {
+        const message = await tauri.core.invoke('copy_export_markdown', {
+          text: exportClipboard.textContent,
+        });
+        exportStatus.textContent = message;
+      } catch (error) {
+        exportStatus.textContent = `Clipboard copy rejected: ${error}`;
+      } finally {
+        copyExportMarkdown.disabled = false;
       }
     });
     async function loadAutostart() {

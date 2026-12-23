@@ -23,6 +23,7 @@
 - `open_project` 读取最新本地 revision，重放当前版本的观察结构与修正层，返回只读有效树、证据/版本/生成元数据与资产计数；命令不接收 `ShellState`，因此不会重新触发屏幕采集。
 - `replay_project_version` 按 version ID 只读重放指定版本；`compare_project_versions` 调用版本树比较并返回同证据、同载荷、祖先关系以及新增/移除/变更的目标和未知区。
 - `preview_project_contract`、`approve_project_contract` 与 `export_project_bundle` 基于已保存项目生成并批准声明式合同，写入新 revision 后导出便携结构包；导出不修改项目并拒绝覆盖既有输出目录。
+- `copy_export_markdown` 仅在用户显式点击后，把已导出合同 Markdown 经官方 Tauri clipboard manager 写入系统剪贴板；空文本拒绝，不自动覆盖剪贴板。
 - 页面持续显示状态、内存帧数和字节数，并提供 Pause、Resume、Clear 按钮。
 - Freeze 按钮调用 `supernova-observation::freeze_and_build`：先抓当前平台无障碍快照，再冻结 5 秒缓冲，生成确定性 `ObservedStructure` 与 crop/mask PNG 资产，显示 evidence ID、帧数、对象数、未知区数与资产数。最新 `ObservedFreeze` 留在 ShellState；下次冻结替换，Clear Buffer 或退出释放。默认不自动写磁盘；只有显式 Save Project 才写入本地 revision，不生成任务合同。
 - 系统托盘图标按状态变色并显示 tooltip：`ready` 绿、`watching` 灰、`paused` 黄、阻止/错误红。
@@ -32,7 +33,7 @@
 
 ## 非目标
 
-- 完整结构工作台、重新生成/反馈流程、系统剪贴板写入与操作系统级导出自动化。
+- 完整结构工作台、重新生成/反馈流程与操作系统级导出交互自动化。
 - 自动保存、多快照列表或跨重启恢复。
 - 打包后登录自启动的完整登录/注销验证与悬浮层。
 - 安装包、代码签名、公证与自动更新。
@@ -51,7 +52,8 @@ Open Project 按钮 → open_project → ProjectStore.load → 当前版本 + �
 版本选择 → replay_project_version → ProjectStore.load → 指定版本 + 该版本修正层重放
 Compare 按钮 → compare_project_versions → ProjectStore.load → VersionTree.compare → 祖先关系与目标/未知区差异
 Contract 表单 → preview/approve_project_contract → TaskContract 校验 → 批准合同 + ProjectStore.save 新 revision
-Export 按钮 → export_project_bundle → ProjectStore.load → export-bundle 暂存写入 + manifest 校验 → 输出目录与 Markdown（显示供手动复制）
+Export 按钮 → export_project_bundle → ProjectStore.load → export-bundle 暂存写入 + manifest 校验 → 输出目录与 Markdown（显示 + 显式复制）
+Copy Task Markdown 按钮 → copy_export_markdown → 非空校验 → Tauri clipboard manager.write_text → 系统剪贴板
 ```
 
 - 控制器或状态锁中毒时命令返回错误，不报告虚假成功。
