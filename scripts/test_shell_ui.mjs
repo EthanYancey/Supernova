@@ -237,6 +237,18 @@ const tauri = {
             operation: args.operationKind,
             evidenceId: 'ev_test',
           };
+        case 'save_project_contract_draft': return {
+          ...replayView(args.versionId || 'v2'),
+          revision: 4,
+          contracts: [{
+            taskId: args.taskId,
+            status: args.goal ? 'draft' : 'requires_clarification',
+            goal: args.goal || null,
+            targetIds: args.targetIds,
+            operation: args.operationKind || null,
+            approvedBy: null,
+          }],
+        };
         case 'approve_project_contract': return approvedReplay;
         case 'export_project_bundle': return {
           revision: 3,
@@ -343,6 +355,12 @@ el('contract-forbidden').value = 'Do not submit payment';
 el('contract-expected').value = 'enabled';
 await el('contract-preview').trigger('click');
 check(el('contract-status').textContent.includes('ready for approval'), 'complete draft must be ready');
+await el('contract-save-draft').trigger('click');
+check(lastCall('save_project_contract_draft').args.taskId === 'task_save', 'draft save must pass task id');
+check(lastCall('save_project_contract_draft').args.versionId === 'v1', 'draft save must target selected version');
+check(el('contract-status').textContent.includes('Saved draft task_save'), 'draft save result must render');
+check(el('project-contract-list').children.length === 1, 'saved draft must appear in contract list');
+check(el('export-bundle').disabled === true, 'saved unapproved draft must keep export disabled');
 await el('contract-approve').trigger('click');
 check(lastCall('approve_project_contract').args.approvedBy === 'local_user', 'approval identity must pass through');
 check(lastCall('approve_project_contract').args.evidenceId === 'ev_test', 'approval must target selected evidence');

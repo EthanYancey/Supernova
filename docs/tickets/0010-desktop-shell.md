@@ -25,6 +25,7 @@
 - `set_current_project_version` 把选定 evidence 的指定历史版本设为 current，并保存为新的项目 revision；它只移动版本树当前指针，不改写版本载荷、修正层或资产。
 - `set_project_version_status` 将当前 evidence 的指定版本状态设为 `draft`、`accepted` 或 `rejected` 并保存新 revision；未知状态显式拒绝，载荷/修正/资产保持不变。
 - `preview_project_contract`、`approve_project_contract` 与 `export_project_bundle` 基于已保存项目生成并批准声明式合同，写入新 revision 后导出便携结构包；导出不修改项目并拒绝覆盖既有输出目录。
+- `save_project_contract_draft` 持久化 `draft/requires_clarification` 合同；同一 task ID 的草稿可被新 revision 替换并在批准时转为 `approved`，已批准合同拒绝覆盖。
 - `copy_export_markdown` 仅在用户显式点击后，把已导出合同 Markdown 经官方 Tauri clipboard manager 写入系统剪贴板；空文本拒绝，不自动覆盖剪贴板。
 - 页面持续显示状态、内存帧数和字节数，并提供 Pause、Resume、Clear 按钮。
 - Freeze 按钮调用 `supernova-observation::freeze_and_build`：先抓当前平台无障碍快照，再冻结 5 秒缓冲，生成确定性 `ObservedStructure` 与 crop/mask PNG 资产，显示 evidence ID、帧数、对象数、未知区数与资产数。最新 `ObservedFreeze` 留在 ShellState；下次冻结替换，Clear Buffer 或退出释放。默认不自动写磁盘；只有显式 Save Project 才写入本地 revision，不生成任务合同。
@@ -70,7 +71,7 @@ Copy Task Markdown 按钮 → copy_export_markdown → 非空校验 → Tauri cl
 - 保存前校验冻结帧存在、资产引用完整、捕获帧哈希匹配、派生 mask 来源属于当前冻结资产且修正层可无冲突重放；缺状态、空目录、缺资产、错误哈希、项目锁冲突均显式失败，旧 revision 保持不变。
 - 打开项目时空目录、缺失 revision 或文件哈希损坏返回显式错误；页面清空旧回放视图，不把损坏项目显示成成功。
 - 重放未知 version ID 或比较不存在的版本返回显式错误；选择版本只改变只读视图，不修改持久化的 current 指针或项目 revision。
-- 合同缺失目标、动作、禁止项或完成条件时保持 `requires_clarification` 且不写盘；重复 task ID、派生目标无原始几何、未批准合同或未知合同导出均显式拒绝。
+- 合同缺失目标、动作、禁止项或完成条件时预览保持 `requires_clarification`，显式 Save Draft 才写盘；重复 task ID、覆盖已批准合同、派生目标无原始几何、未批准合同或未知合同导出均显式拒绝。
 - 导出只写全新的输出目录；真实 `.rgba` 帧按非空 4 字节对齐 RGBA 校验，annotated 与 crop/mask 仍需有效图片签名；输出目录已存在时失败且不改项目或目标目录。
 - 冻结、任务合同和云端能力不在本票范围。
 

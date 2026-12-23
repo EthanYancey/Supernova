@@ -164,6 +164,7 @@
         </div>
         <div class="actions" id="contract-actions">
           <button id="contract-preview" type="button">Preview Draft</button>
+          <button id="contract-save-draft" type="button">Save Draft</button>
           <button id="contract-approve" type="button">Approve &amp; Save</button>
         </div>
         <p id="contract-status" role="status"></p>
@@ -293,6 +294,7 @@
     const contractCompletion = document.querySelector('#contract-completion');
     const contractExpected = document.querySelector('#contract-expected');
     const contractPreview = document.querySelector('#contract-preview');
+    const contractSaveDraft = document.querySelector('#contract-save-draft');
     const contractApprove = document.querySelector('#contract-approve');
     const contractStatus = document.querySelector('#contract-status');
     const exportPanel = document.querySelector('#export-panel');
@@ -909,6 +911,21 @@
         contractStatus.textContent = `Draft rejected: ${error}`;
       } finally {
         contractPreview.disabled = false;
+      }
+    });
+    contractSaveDraft.addEventListener('click', async () => {
+      if (!openedProjectDir) return;
+      contractSaveDraft.disabled = true;
+      try {
+        const payload = contractFormPayload();
+        const result = await tauri.core.invoke('save_project_contract_draft', payload);
+        renderProjectReplay(result);
+        contractStatus.textContent = `Saved draft ${payload.taskId} in revision ${result.revision}.`;
+        projectStatus.textContent = `Saved contract draft ${payload.taskId} in revision ${result.revision}.`;
+      } catch (error) {
+        contractStatus.textContent = `Draft save rejected: ${error}`;
+      } finally {
+        contractSaveDraft.disabled = false;
       }
     });
     contractApprove.addEventListener('click', async () => {

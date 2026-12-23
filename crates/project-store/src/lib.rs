@@ -9,7 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 use supernova_archive::{ArchivedEvidence, EvidenceArchive};
 use supernova_evidence::EvidenceId;
-use supernova_task_contract::{TaskContract, TaskId};
+use supernova_task_contract::{ContractStatus, TaskContract, TaskId};
 use thiserror::Error;
 
 pub const PROJECT_SCHEMA_VERSION: &str = "supernova.project/v2";
@@ -203,6 +203,25 @@ impl ProjectDocument {
         }
         self.contracts
             .insert(contract.contract_id().clone(), contract);
+        Ok(())
+    }
+
+    pub fn replace_draft_contract(&mut self, contract: TaskContract) -> Result<(), ProjectError> {
+        contract.validate()?;
+        let task_id = contract.contract_id().clone();
+        let existing = self
+            .contracts
+            .get(&task_id)
+            .ok_or_else(|| ProjectError::UnknownContract(task_id.clone()))?;
+        if existing.status() == ContractStatus::Approved {
+            return Err(ProjectError::ApprovedContractImmutable(task_id));
+        }
+        if let Some(evidence) = contract.evidence()
+            && self.archive.get(&evidence.evidence_id).is_none()
+        {
+            return Err(ProjectError::UnknownEvidence(evidence.evidence_id.clone()));
+        }
+        self.contracts.insert(task_id, contract);
         Ok(())
     }
 
@@ -650,6 +669,10 @@ pub enum ProjectError {
     EvidenceAssetHashMismatch,
     #[error("duplicate contract id: {0}")]
     DuplicateContract(TaskId),
+    #[error("contract draft is unknown: {0}")]
+    UnknownContract(TaskId),
+    #[error("approved contract is immutable: {0}")]
+    ApprovedContractImmutable(TaskId),
     #[error("contract map key does not match contract id: {0}")]
     ContractKeyMismatch(TaskId),
     #[error("contract references unknown evidence: {0}")]
@@ -1091,6 +1114,40 @@ mod tests {
         assert!(matches!(
             document.validate_metadata(),
             Err(ProjectError::DuplicateAsset(_))
+        ));
+    }
+
+    #[test]
+    fn replaces_editable_drafts_but_rejects_approved_or_unknown_contracts() {
+        let (mut document, _, _, _) = fixture();
+        let approved_id = document.contracts.keys().next().unwrap().clone();
+        let approved = document.contracts[&approved_id].clone();
+        assert!(matches!(
+            document.replace_draft_contract(approved),
+            Err(ProjectError::ApprovedContractImmutable(id)) if id == approved_id
+        ));
+
+        let draft_id = TaskId::new("snv_draft_edit").unwrap();
+        let draft = TaskContract::draft(draft_id.clone(), 1);
+        document.add_contract(draft.clone()).unwrap();
+        let mut revised = draft;
+        revised
+            .set_goal(
+                Some(TextValue::new("Draft goal", Provenance::UserProvided).unwrap()),
+                2,
+            )
+            .unwrap();
+        document.replace_draft_contract(revised).unwrap();
+        assert_eq!(
+            document.contracts()[&draft_id]
+                .goal()
+                .map(|goal| goal.text.as_str()),
+            Some("Draft goal")
+        );
+        let missing_id = TaskId::new("snv_missing").unwrap();
+        assert!(matches!(
+            document.replace_draft_contract(TaskContract::draft(missing_id.clone(), 3)),
+            Err(ProjectError::UnknownContract(id)) if id == missing_id
         ));
     }
 }

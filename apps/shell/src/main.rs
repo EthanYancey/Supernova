@@ -1306,15 +1306,48 @@ fn approve_project_contract_snapshot(
     approved_by: &str,
     now_ms: i64,
 ) -> Result<ProjectReplayView, String> {
-    let mut project = load_project_for_edit(project_dir)?;
+    let project = load_project_for_edit(project_dir)?;
     let mut contract = build_project_contract(&project, params, now_ms)?;
     contract
         .approve(approved_by, now_ms)
         .map_err(|error| error.to_string())?;
-    project
-        .document
-        .add_contract(contract)
-        .map_err(|error| error.to_string())?;
+    save_built_contract(project_dir, project, params, contract, now_ms)
+}
+
+fn save_project_contract_draft_snapshot(
+    project_dir: &Path,
+    params: &ContractDraftParams<'_>,
+    now_ms: i64,
+) -> Result<ProjectReplayView, String> {
+    let project = load_project_for_edit(project_dir)?;
+    let contract = build_project_contract(&project, params, now_ms)?;
+    save_built_contract(project_dir, project, params, contract, now_ms)
+}
+
+fn save_built_contract(
+    project_dir: &Path,
+    mut project: LoadedProject,
+    params: &ContractDraftParams<'_>,
+    contract: TaskContract,
+    now_ms: i64,
+) -> Result<ProjectReplayView, String> {
+    let evidence_id = contract
+        .evidence()
+        .ok_or_else(|| "contract has no evidence reference".to_string())?
+        .evidence_id
+        .clone();
+    let task_id = contract.contract_id().clone();
+    if project.document.contracts().contains_key(&task_id) {
+        project
+            .document
+            .replace_draft_contract(contract)
+            .map_err(|error| error.to_string())?;
+    } else {
+        project
+            .document
+            .add_contract(contract)
+            .map_err(|error| error.to_string())?;
+    }
     let assets = project
         .assets
         .into_iter()
@@ -1322,7 +1355,11 @@ fn approve_project_contract_snapshot(
         .collect();
     ProjectStore::save(project_dir, &mut project.document, assets, now_ms)
         .map_err(|error| format!("contract save failed: {error}"))?;
-    open_project_snapshot(project_dir)
+    replay_project_snapshot(
+        project_dir,
+        Some(evidence_id.as_str()),
+        (!params.version_id.trim().is_empty()).then_some(params.version_id.trim()),
+    )
 }
 
 fn export_project_bundle_snapshot(
@@ -1536,6 +1573,37 @@ fn preview_project_contract(
     completion_expected: String,
 ) -> Result<ProjectContractPreviewView, String> {
     preview_project_contract_snapshot(
+        project_dir_from_input(&project_dir)?,
+        &ContractDraftParams {
+            task_id: &task_id,
+            evidence_id: &evidence_id,
+            version_id: &version_id,
+            goal: &goal,
+            target_ids: &target_ids,
+            operation_kind: &operation_kind,
+            forbidden: &forbidden,
+            completion_kind: &completion_kind,
+            completion_expected: &completion_expected,
+        },
+        current_unix_ms()?,
+    )
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+fn save_project_contract_draft(
+    project_dir: String,
+    task_id: String,
+    evidence_id: String,
+    version_id: String,
+    goal: String,
+    target_ids: Vec<String>,
+    operation_kind: String,
+    forbidden: String,
+    completion_kind: String,
+    completion_expected: String,
+) -> Result<ProjectReplayView, String> {
+    save_project_contract_draft_snapshot(
         project_dir_from_input(&project_dir)?,
         &ContractDraftParams {
             task_id: &task_id,
@@ -2378,6 +2446,7 @@ fn main() {
             set_current_project_version,
             set_project_version_status,
             preview_project_contract,
+            save_project_contract_draft,
             approve_project_contract,
             export_project_bundle,
             copy_export_markdown,
@@ -3042,7 +3111,7 @@ mod tests {
 
         let empty_targets: Vec<String> = Vec::new();
         let incomplete = ContractDraftParams {
-            task_id: "task_incomplete",
+            task_id: "task_save",
             evidence_id: "",
             version_id: "v1",
             goal: "",
@@ -3057,6 +3126,20 @@ mod tests {
         assert!(preview.issues.iter().any(|issue| issue == "MissingGoal"));
         assert!(preview.issues.iter().any(|issue| issue == "MissingTargets"));
         assert_eq!(ProjectStore::list_revisions(&project_dir).unwrap(), [1]);
+        let draft = save_project_contract_draft_snapshot(&project_dir, &incomplete, 2).unwrap();
+        assert_eq!(draft.revision, 2);
+        assert_eq!(draft.contracts.len(), 1);
+        assert_eq!(draft.contracts[0].task_id, "task_save");
+        assert_eq!(draft.contracts[0].status, "requires_clarification");
+        assert_eq!(
+            ProjectStore::load(&project_dir)
+                .unwrap()
+                .document
+                .contracts()[&TaskId::new("task_save").unwrap()]
+                .status(),
+            ContractStatus::RequiresClarification
+        );
+        assert_eq!(ProjectStore::list_revisions(&project_dir).unwrap(), [1, 2]);
 
         let targets = vec!["ax:save".to_string()];
         let complete = ContractDraftParams {
@@ -3070,17 +3153,17 @@ mod tests {
             completion_kind: "state_equals",
             completion_expected: "enabled",
         };
-        let preview = preview_project_contract_snapshot(&project_dir, &complete, 2).unwrap();
+        let preview = preview_project_contract_snapshot(&project_dir, &complete, 3).unwrap();
         assert_eq!(preview.status, "draft");
         assert!(preview.issues.is_empty());
         assert_eq!(preview.goal.as_deref(), Some("Activate Save"));
         assert_eq!(preview.target_ids, ["ax:save"]);
         assert_eq!(preview.operation.as_deref(), Some("activate"));
-        assert_eq!(ProjectStore::list_revisions(&project_dir).unwrap(), [1]);
+        assert_eq!(ProjectStore::list_revisions(&project_dir).unwrap(), [1, 2]);
 
         let replay =
-            approve_project_contract_snapshot(&project_dir, &complete, "local_user", 3).unwrap();
-        assert_eq!(replay.revision, 2);
+            approve_project_contract_snapshot(&project_dir, &complete, "local_user", 4).unwrap();
+        assert_eq!(replay.revision, 3);
         assert_eq!(replay.contracts.len(), 1);
         assert_eq!(replay.contracts[0].task_id, "task_save");
         assert_eq!(replay.contracts[0].status, "approved");
@@ -3088,16 +3171,22 @@ mod tests {
             replay.contracts[0].approved_by.as_deref(),
             Some("local_user")
         );
-        assert_eq!(ProjectStore::list_revisions(&project_dir).unwrap(), [1, 2]);
-        let error = approve_project_contract_snapshot(&project_dir, &complete, "local_user", 4)
+        assert_eq!(
+            ProjectStore::list_revisions(&project_dir).unwrap(),
+            [1, 2, 3]
+        );
+        let error = approve_project_contract_snapshot(&project_dir, &complete, "local_user", 5)
             .unwrap_err();
-        assert!(error.contains("duplicate contract id"), "{error}");
-        assert_eq!(ProjectStore::list_revisions(&project_dir).unwrap(), [1, 2]);
+        assert!(error.contains("approved contract is immutable"), "{error}");
+        assert_eq!(
+            ProjectStore::list_revisions(&project_dir).unwrap(),
+            [1, 2, 3]
+        );
 
         let output_dir = temp.path().join("portable-bundle");
         let exported =
-            export_project_bundle_snapshot(&project_dir, &output_dir, None, None, None, 5).unwrap();
-        assert_eq!(exported.revision, 2);
+            export_project_bundle_snapshot(&project_dir, &output_dir, None, None, None, 6).unwrap();
+        assert_eq!(exported.revision, 3);
         assert_eq!(exported.task_id, "task_save");
         assert!(exported.clipboard_text.contains("Activate Save"));
         for required in [
@@ -3159,7 +3248,7 @@ mod tests {
         );
         assert!(manifest.files.iter().any(|file| file.path == derived_ref));
 
-        let error = export_project_bundle_snapshot(&project_dir, &output_dir, None, None, None, 6)
+        let error = export_project_bundle_snapshot(&project_dir, &output_dir, None, None, None, 7)
             .unwrap_err();
         assert!(error.contains("already exists"), "{error}");
         let missing_output = temp.path().join("missing-task-bundle");
@@ -3169,7 +3258,7 @@ mod tests {
             None,
             Some("task_missing"),
             None,
-            7,
+            8,
         )
         .unwrap_err();
         assert!(error.contains("task is unknown"), "{error}");
