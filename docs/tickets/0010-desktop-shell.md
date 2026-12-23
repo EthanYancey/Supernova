@@ -29,7 +29,7 @@
 - `replay_project_version` 按 evidence ID 与 version ID 只读重放指定版本；`compare_project_versions` 在同一 evidence 内调用版本树比较并返回同证据、同载荷、祖先关系以及新增/移除/变更的目标和未知区。合同预览/批准与便携导出同样接收当前 evidence ID。
 - `set_current_project_version` 把选定 evidence 的指定历史版本设为 current，并保存为新的项目 revision；它只移动版本树当前指针，不改写版本载荷、修正层或资产。
 - `set_project_version_status` 将当前 evidence 的指定版本状态设为 `draft`、`accepted` 或 `rejected` 并保存新 revision；未知状态显式拒绝，载荷/修正/资产保持不变。
-- `preview_project_contract`、`approve_project_contract` 与 `export_project_bundle` 基于已保存项目生成并批准声明式合同，写入新 revision 后导出便携结构包；导出不修改项目并拒绝覆盖既有输出目录。
+- `preview_project_contract`、`approve_project_contract` 与 `export_project_bundle` 基于已保存项目生成并批准声明式合同，写入新 revision 后导出便携结构包；`export_project_bundle` 接收可选 `annotated_asset_ref`（默认首个合同目标 crop），导出不修改项目并拒绝覆盖既有输出目录。
 - `save_project_contract_draft` 持久化 `draft/requires_clarification` 合同；同一 task ID 的草稿可被新 revision 替换并在批准时转为 `approved`，已批准合同拒绝覆盖。
 - `verify_project_export` 对已导出目录调用 `export-bundle::verify_bundle`，返回 manifest 路径、task/evidence ID、生成时间与校验文件数；篡改或缺失文件显式失败。
 - `verify_project_history` 调用 `ProjectStore::verify_all_revisions` 逐 revision 校验并返回完整 revision 列表与最新 revision；任一历史文件/资产损坏显式失败。

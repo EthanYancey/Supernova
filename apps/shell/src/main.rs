@@ -3929,6 +3929,29 @@ mod tests {
         assert!(error.contains("hash does not match manifest"), "{error}");
         std::fs::write(&annotated_path, original_annotated).unwrap();
 
+        let annotated_mask_ref = archived
+            .versions()
+            .get(&VersionId::new("v1").unwrap())
+            .unwrap()
+            .tree_payload
+            .nodes["ax:save"]
+            .mask_ref
+            .clone();
+        let explicit_output = temp.path().join("portable-bundle-explicit-annotated");
+        export_project_bundle_snapshot(
+            &project_dir,
+            &explicit_output,
+            None,
+            None,
+            Some(annotated_mask_ref.as_str()),
+            8,
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read(explicit_output.join("annotated.png")).unwrap(),
+            saved.assets[&annotated_mask_ref]
+        );
+
         let error = export_project_bundle_snapshot(&project_dir, &output_dir, None, None, None, 7)
             .unwrap_err();
         assert!(error.contains("already exists"), "{error}");
@@ -3939,7 +3962,7 @@ mod tests {
             None,
             Some("task_missing"),
             None,
-            8,
+            9,
         )
         .unwrap_err();
         assert!(error.contains("task is unknown"), "{error}");

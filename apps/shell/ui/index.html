@@ -48,7 +48,7 @@
     #contract-panel[hidden], #export-panel[hidden] { display: none; }
     #contract-panel h3, #export-panel h3 { margin: 0 0 8px; font-size: 14px; }
     #contract-panel p, #export-panel p { margin: 8px 0 0; font-size: 12px; color: #9eabc1; overflow-wrap: anywhere; }
-    #contract-panel input, #contract-panel select, #export-output, #export-contract { box-sizing: border-box; flex: 1; min-width: 0; padding: 6px; border: 1px solid #4a5b7a; border-radius: 6px; background: #171d29; color: inherit; }
+    #contract-panel input, #contract-panel select, #export-output, #export-contract, #export-annotated { box-sizing: border-box; flex: 1; min-width: 0; padding: 6px; border: 1px solid #4a5b7a; border-radius: 6px; background: #171d29; color: inherit; }
     #contract-status, #export-status { min-height: 1.2em; }
     #project-contract-list { display: grid; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; }
     #export-clipboard { margin: 8px 0 0; padding: 10px; max-height: 180px; overflow: auto; border: 1px solid #34405a; border-radius: 8px; background: #171d29; color: #c8d2e4; font-size: 12px; white-space: pre-wrap; }
@@ -208,6 +208,11 @@
           <select id="export-contract" aria-label="Approved contract to export"></select>
         </div>
         <div class="node-row">
+          <select id="export-annotated" aria-label="Annotated export image source">
+            <option value="">Auto: first target crop</option>
+          </select>
+        </div>
+        <div class="node-row">
           <input id="export-output" type="text" placeholder="/path/to/new-export-directory" aria-label="Portable export output directory">
         </div>
         <div class="actions" id="export-actions">
@@ -352,6 +357,7 @@
     const contractStatus = document.querySelector('#contract-status');
     const exportPanel = document.querySelector('#export-panel');
     const exportContract = document.querySelector('#export-contract');
+    const exportAnnotated = document.querySelector('#export-annotated');
     const exportOutput = document.querySelector('#export-output');
     const exportBundle = document.querySelector('#export-bundle');
     const verifyExportBundle = document.querySelector('#verify-export-bundle');
@@ -492,6 +498,7 @@
       contractStatus.textContent = '';
       exportPanel.hidden = true;
       exportContract.replaceChildren();
+      exportAnnotated.replaceChildren();
       exportBundle.disabled = true;
       verifyExportBundle.hidden = true;
       verifyExportBundle.disabled = true;
@@ -571,6 +578,24 @@
         option.textContent = `${contract.taskId} · ${contract.goal || 'no goal'}`;
         return option;
       }));
+      const annotatedOptions = [];
+      const autoAnnotated = document.createElement('option');
+      autoAnnotated.value = '';
+      autoAnnotated.textContent = 'Auto: first target crop';
+      annotatedOptions.push(autoAnnotated);
+      const seenAnnotatedRefs = new Set();
+      for (const node of view.structure.nodes) {
+        for (const [kind, ref] of [['crop', node.cropRef], ['mask', node.maskRef]]) {
+          if (!ref || seenAnnotatedRefs.has(ref)) continue;
+          seenAnnotatedRefs.add(ref);
+          const option = document.createElement('option');
+          option.value = ref;
+          option.textContent = `${node.label || node.targetId} ${kind} · ${ref}`;
+          annotatedOptions.push(option);
+        }
+      }
+      exportAnnotated.replaceChildren(...annotatedOptions);
+      exportAnnotated.value = '';
       exportBundle.disabled = approvedContracts.length === 0;
       exportStatus.textContent = approvedContracts.length === 0
         ? 'Approve a task contract before export. No approved contract is available.'
@@ -1275,7 +1300,7 @@
           outputDir,
           evidenceId: latestReplay?.evidenceId || '',
           taskId: exportContract.value,
-          annotatedAssetRef: '',
+          annotatedAssetRef: exportAnnotated.value,
         });
         exportStatus.textContent = `Exported ${result.taskId} from revision ${result.revision} to ${result.outputDir}. Manifest: ${result.manifestPath}`;
         exportClipboard.textContent = result.clipboardText;

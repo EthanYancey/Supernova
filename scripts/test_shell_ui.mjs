@@ -512,9 +512,11 @@ check(el('export-bundle').disabled === false, 'approved contract must enable exp
 await el('export-bundle').trigger('click');
 check(commandCount('export_project_bundle') === 0, 'blank export directory must not invoke backend');
 el('export-output').value = '/tmp/export';
+el('export-annotated').value = 'assets/masks/save.png';
 await el('export-bundle').trigger('click');
 check(lastCall('export_project_bundle').args.evidenceId === 'ev_test', 'export must target selected evidence');
 check(lastCall('export_project_bundle').args.taskId === 'task_save', 'approved task id must pass to export');
+check(lastCall('export_project_bundle').args.annotatedAssetRef === 'assets/masks/save.png', 'export must pass selected annotated asset');
 check(el('export-clipboard').hidden === false, 'exported Markdown must be visible');
 check(el('verify-export-bundle').hidden === false, 'verify button must appear after export');
 await el('verify-export-bundle').trigger('click');
