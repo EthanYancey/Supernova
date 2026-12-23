@@ -374,6 +374,9 @@ struct ObservedNodeView {
     label: Option<String>,
     state: Option<String>,
     bbox: [f64; 4],
+    z_index: Option<i64>,
+    notes: Vec<String>,
+    excluded: bool,
     visibility: &'static str,
     visible_ratio: f64,
     occluded_by: Vec<String>,
@@ -415,6 +418,12 @@ impl From<&ObservedStructure> for ObservedStructureView {
                         node.bbox.x_max,
                         node.bbox.y_max,
                     ],
+                    z_index: (node.z_index >= 0).then_some(node.z_index),
+                    notes: Vec::new(),
+                    excluded: matches!(
+                        node.visibility,
+                        Visibility::FullyOccluded | Visibility::Unknown
+                    ),
                     visibility: visibility_name(node.visibility),
                     visible_ratio: node.visible_ratio,
                     occluded_by: node.occluded_by.clone(),
@@ -538,6 +547,10 @@ fn structure_view(
                 node.role.clone_from(role);
             }
             node.state.clone_from(&target.state);
+            node.parent_id.clone_from(&target.parent_id);
+            node.z_index = target.z_index;
+            node.notes.clone_from(&target.notes);
+            node.excluded = target.excluded;
             node.provenance = provenance_name(target.provenance);
         }
     }
@@ -628,6 +641,67 @@ fn set_structure_state(
             target_id: target_id.clone(),
             before_state: target.state.clone(),
             after_state,
+        }
+    })
+}
+
+#[tauri::command]
+fn reparent_structure_node(
+    state: State<'_, ShellState>,
+    target_id: String,
+    after_parent_id: Option<String>,
+) -> Result<ObservedStructureView, String> {
+    apply_node_correction(&state, &target_id, "parent", |target| {
+        CorrectionOperation::Reparent {
+            target_id: target_id.clone(),
+            before_parent_id: target.parent_id.clone(),
+            after_parent_id,
+        }
+    })
+}
+
+#[tauri::command]
+fn reorder_structure_z(
+    state: State<'_, ShellState>,
+    target_id: String,
+    after_z_index: i64,
+) -> Result<ObservedStructureView, String> {
+    apply_node_correction(&state, &target_id, "z-order", |target| {
+        CorrectionOperation::ReorderZ {
+            target_id: target_id.clone(),
+            before_z_index: target.z_index,
+            after_z_index,
+        }
+    })
+}
+
+#[tauri::command]
+fn add_structure_note(
+    state: State<'_, ShellState>,
+    target_id: String,
+    note: String,
+) -> Result<ObservedStructureView, String> {
+    if note.trim().is_empty() {
+        return Err("note must not be empty".into());
+    }
+    apply_node_correction(&state, &target_id, "note", |_| {
+        CorrectionOperation::AddNote {
+            target_id: target_id.clone(),
+            note,
+        }
+    })
+}
+
+#[tauri::command]
+fn set_structure_excluded(
+    state: State<'_, ShellState>,
+    target_id: String,
+    excluded: bool,
+) -> Result<ObservedStructureView, String> {
+    apply_node_correction(&state, &target_id, "exclude", |_| {
+        CorrectionOperation::Exclude {
+            target_id: target_id.clone(),
+            excluded,
         }
     })
 }
@@ -826,6 +900,10 @@ fn main() {
             rename_structure_node,
             set_structure_role,
             set_structure_state,
+            reparent_structure_node,
+            reorder_structure_z,
+            add_structure_note,
+            set_structure_excluded,
             list_refinable_masks,
             refine_mask_alpha,
             reset_mask_refinement,
@@ -1009,16 +1087,47 @@ mod tests {
                 after_state: None,
             },
         };
-        let effective = effective_tree(&structure, &[rename, role, state]).unwrap();
+        let z = CorrectionRecord {
+            operation_id: "z-order-4".into(),
+            operation: CorrectionOperation::ReorderZ {
+                target_id: "ax:submit".into(),
+                before_z_index: Some(1),
+                after_z_index: 7,
+            },
+        };
+        let note = CorrectionRecord {
+            operation_id: "note-5".into(),
+            operation: CorrectionOperation::AddNote {
+                target_id: "ax:submit".into(),
+                note: "High-risk primary action".into(),
+            },
+        };
+        let exclude = CorrectionRecord {
+            operation_id: "exclude-6".into(),
+            operation: CorrectionOperation::Exclude {
+                target_id: "ax:submit".into(),
+                excluded: true,
+            },
+        };
+        let effective =
+            effective_tree(&structure, &[rename, role, state, z, note, exclude]).unwrap();
         let view = structure_view(&structure, &effective);
         assert_eq!(view.nodes[0].label.as_deref(), Some("Submit order"));
         assert_eq!(view.nodes[0].role, "primary_action");
         assert_eq!(view.nodes[0].state, None);
+        assert_eq!(view.nodes[0].z_index, Some(7));
+        assert_eq!(view.nodes[0].notes, ["High-risk primary action"]);
+        assert!(view.nodes[0].excluded);
         assert_eq!(view.nodes[0].provenance, "user_provided");
         let base = structure.nodes.get("ax:submit").unwrap();
         assert_eq!(base.label.as_deref(), Some("Save"));
         assert_eq!(base.role, "button");
         assert_eq!(base.state.as_deref(), Some("enabled"));
+        assert_eq!(base.z_index, 1);
+        let base_view = structure.to_structure_tree().unwrap();
+        let base_target = base_view.targets.get("ax:submit").unwrap();
+        assert!(base_target.notes.is_empty());
+        assert!(!base_target.excluded);
         assert_eq!(base.provenance, Provenance::Observed);
     }
 

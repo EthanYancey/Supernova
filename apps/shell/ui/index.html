@@ -38,10 +38,10 @@
     #mask-editor[hidden] { display: none; }
     #mask-editor h3 { margin: 0 0 8px; font-size: 14px; }
     #rename-editor { margin: 0 0 8px; padding: 12px; border: 1px solid #34405a; border-radius: 10px; background: #171d29; }
-    #rename-target, #rename-label, #node-role, #node-state { box-sizing: border-box; padding: 6px; border: 1px solid #4a5b7a; border-radius: 6px; background: #10131a; color: inherit; }
+    #rename-target, #rename-label, #node-role, #node-state, #node-parent, #node-z, #node-note { box-sizing: border-box; padding: 6px; border: 1px solid #4a5b7a; border-radius: 6px; background: #10131a; color: inherit; }
     #rename-target { width: 100%; margin-bottom: 6px; }
     .node-row { display: flex; gap: 6px; margin-top: 6px; }
-    #rename-label, #node-role, #node-state { flex: 1; min-width: 0; }
+    #rename-label, #node-role, #node-state, #node-parent, #node-z, #node-note { flex: 1; min-width: 0; }
     #rename-status { margin: 8px 0 0; font-size: 12px; color: #9eabc1; }
     #mask-select { width: 100%; margin-bottom: 8px; }
     .mask-fields { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
@@ -80,6 +80,21 @@
         <div class="node-row">
           <input id="node-state" type="text" placeholder="State (empty clears)" aria-label="Node state">
           <button id="state-apply" type="button">Set State</button>
+        </div>
+        <div class="node-row">
+          <input id="node-parent" type="text" placeholder="Parent ID (empty = root)" aria-label="Parent target ID">
+          <button id="parent-apply" type="button">Set Parent</button>
+        </div>
+        <div class="node-row">
+          <input id="node-z" type="number" min="0" step="1" placeholder="Z index" aria-label="Z index">
+          <button id="z-apply" type="button">Set Z</button>
+        </div>
+        <div class="node-row">
+          <input id="node-note" type="text" placeholder="Append user note" aria-label="User note">
+          <button id="note-apply" type="button">Add Note</button>
+        </div>
+        <div class="node-row">
+          <button id="exclude-toggle" type="button">Exclude Node</button>
         </div>
         <p id="rename-status" role="status"></p>
       </div>
@@ -136,6 +151,13 @@
     const roleApply = document.querySelector('#role-apply');
     const nodeState = document.querySelector('#node-state');
     const stateApply = document.querySelector('#state-apply');
+    const nodeParent = document.querySelector('#node-parent');
+    const parentApply = document.querySelector('#parent-apply');
+    const nodeZ = document.querySelector('#node-z');
+    const zApply = document.querySelector('#z-apply');
+    const nodeNote = document.querySelector('#node-note');
+    const noteApply = document.querySelector('#note-apply');
+    const excludeToggle = document.querySelector('#exclude-toggle');
     const renameStatus = document.querySelector('#rename-status');
     let latestNodes = [];
 
@@ -197,6 +219,10 @@
       renameLabel.value = '';
       nodeRole.value = '';
       nodeState.value = '';
+      nodeParent.value = '';
+      nodeZ.value = '';
+      nodeNote.value = '';
+      excludeToggle.textContent = 'Exclude Node';
       renameStatus.textContent = '';
     }
 
@@ -232,6 +258,10 @@
         renameLabel.value = selected?.label || '';
         nodeRole.value = selected?.role || '';
         nodeState.value = selected?.state || '';
+        nodeParent.value = selected?.parentId || '';
+        nodeZ.value = selected?.zIndex ?? '';
+        nodeNote.value = '';
+        excludeToggle.textContent = selected?.excluded ? 'Include Node' : 'Exclude Node';
         unknownList.replaceChildren(...structure.unknowns.map(region => {
           const bbox = region.bbox.map(value => `${Math.round(value * 100)}%`).join(', ');
           return treeItem(`Unknown: ${region.reason}`, `${region.provenance} · bbox ${bbox}`);
@@ -274,6 +304,9 @@
       renameLabel.value = selected?.label || '';
       nodeRole.value = selected?.role || '';
       nodeState.value = selected?.state || '';
+      nodeParent.value = selected?.parentId || '';
+      nodeZ.value = selected?.zIndex ?? '';
+      excludeToggle.textContent = selected?.excluded ? 'Include Node' : 'Exclude Node';
     });
     renameApply.addEventListener('click', async () => {
       if (!renameTarget.value) return;
@@ -316,6 +349,25 @@
       stateApply, 'set_structure_state', { afterState: nodeState.value.trim() || null },
       targetId => `Updated state for ${targetId} as user_provided.`,
     ));
+    parentApply.addEventListener('click', () => applyNodeEdit(
+      parentApply, 'reparent_structure_node', { afterParentId: nodeParent.value.trim() || null },
+      targetId => `Updated parent for ${targetId} as user_provided.`,
+    ));
+    zApply.addEventListener('click', () => applyNodeEdit(
+      zApply, 'reorder_structure_z', { afterZIndex: Number(nodeZ.value) },
+      targetId => `Updated Z order for ${targetId} as user_provided.`,
+    ));
+    noteApply.addEventListener('click', () => applyNodeEdit(
+      noteApply, 'add_structure_note', { note: nodeNote.value },
+      targetId => `Added note to ${targetId}.`,
+    ));
+    excludeToggle.addEventListener('click', () => {
+      const selected = latestNodes.find(node => node.targetId === renameTarget.value);
+      return applyNodeEdit(
+        excludeToggle, 'set_structure_excluded', { excluded: !selected?.excluded },
+        targetId => `Updated exclusion for ${targetId}.`,
+      );
+    });
     maskReset.addEventListener('click', async () => {
       if (!maskSelect.value) return;
       maskReset.disabled = true;

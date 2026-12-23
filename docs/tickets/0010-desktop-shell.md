@@ -15,6 +15,7 @@
 - `list_refinable_masks`、`refine_mask_alpha`、`reset_mask_refinement` 操作最新冻结构建出的派生 mask；新冻结或 Clear 释放派生编辑。
 - `rename_structure_node` 通过独立修正层重命名观察节点；有效视图显示 `user_provided`，冻结证据不变，新 Freeze 或 Clear 清空修正。
 - `set_structure_role`、`set_structure_state` 使用同一修正层更新有效角色/状态，冻结结构保持不变。
+- `reparent_structure_node`、`reorder_structure_z`、`add_structure_note`、`set_structure_excluded` 扩展父级/Z/备注/排除编辑，全部写入独立修正层。
 - 页面持续显示状态、内存帧数和字节数，并提供 Pause、Resume、Clear 按钮。
 - Freeze 按钮调用 `supernova-observation::freeze_and_build`：先抓当前平台无障碍快照，再冻结 5 秒缓冲，生成确定性 `ObservedStructure` 与 crop/mask PNG 资产，显示 evidence ID、帧数、对象数、未知区数与资产数。最新 `ObservedFreeze` 留在 ShellState；下次冻结替换，Clear Buffer 或退出释放。像素只在内存，不写磁盘，不生成任务合同。
 - 系统托盘图标按状态变色并显示 tooltip：`ready` 绿、`watching` 灰、`paused` 黄、阻止/错误红。
