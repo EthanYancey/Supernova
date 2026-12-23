@@ -1307,6 +1307,28 @@ mod tests {
         capture_calls: Arc<AtomicUsize>,
     }
 
+    struct FailingBackend;
+
+    impl CaptureBackend for FailingBackend {
+        type Observation = Observed;
+
+        fn observe(&mut self) -> Result<Option<Self::Observation>, CaptureBackendError> {
+            Err(CaptureBackendError::new("backend unavailable"))
+        }
+
+        fn privacy_context<'a>(&self, _observation: &'a Self::Observation) -> &'a PrivacyContext {
+            unreachable!("no observation is returned by the failing backend")
+        }
+
+        fn capture(
+            &mut self,
+            _observation: Self::Observation,
+            _now_ms: u64,
+        ) -> Result<CapturedFrame, CaptureBackendError> {
+            unreachable!("no capture is requested from the failing backend")
+        }
+    }
+
     impl CaptureBackend for FakeBackend {
         type Observation = Observed;
 
@@ -1398,5 +1420,26 @@ mod tests {
         assert_eq!(paused.state(), CaptureState::Paused);
         assert_eq!(paused.buffered_frames(), 0);
         assert_eq!(controller.poll(1100).unwrap(), CapturePoll::Paused);
+    }
+
+    #[test]
+    fn backend_error_publishes_capture_unavailable_instead_of_stale_ready() {
+        let mut controller = CaptureControllerCore::new(
+            CapturePolicy::default(),
+            PrivacyPolicy::default(),
+            FailingBackend,
+        )
+        .unwrap();
+        let statuses = controller.subscribe();
+        assert!(controller.poll(0).is_err());
+        assert_eq!(
+            controller.status().state(),
+            CaptureState::Blocked(CaptureBlockReason::CaptureUnavailable)
+        );
+        let published: Vec<_> = statuses.try_iter().collect();
+        assert_eq!(
+            published.last().unwrap().state(),
+            CaptureState::Blocked(CaptureBlockReason::CaptureUnavailable)
+        );
     }
 }

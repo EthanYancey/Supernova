@@ -78,19 +78,27 @@ impl ShellState {
         let Ok(mut sync) = self.tray_sync.lock() else {
             return;
         };
-        if sync.synced_state.as_deref() == Some(state) {
-            return;
+        sync_tray_state(&mut sync, state, |state| tray.update(state));
+    }
+}
+
+fn sync_tray_state(
+    sync: &mut TraySyncState,
+    state: &str,
+    mut update: impl FnMut(&str) -> Result<(), String>,
+) {
+    if sync.synced_state.as_deref() == Some(state) {
+        return;
+    }
+    match update(state) {
+        Ok(()) => {
+            sync.synced_state = Some(state.to_owned());
+            sync.last_error = None;
         }
-        match tray.update(state) {
-            Ok(()) => {
-                sync.synced_state = Some(state.to_owned());
-                sync.last_error = None;
-            }
-            Err(error) => {
-                if sync.last_error.as_deref() != Some(error.as_str()) {
-                    eprintln!("tray update failed; will retry: {error}");
-                    sync.last_error = Some(error);
-                }
+        Err(error) => {
+            if sync.last_error.as_deref() != Some(error.as_str()) {
+                eprintln!("tray update failed; will retry: {error}");
+                sync.last_error = Some(error);
             }
         }
     }
@@ -421,5 +429,30 @@ mod tests {
         assert!(freeze_current(&state).unwrap_err().contains("empty"));
         assert_eq!(state.status.lock().unwrap().buffered_frames, 0);
         assert!(state.frozen.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn tray_update_failure_is_recorded_retried_and_cleared_after_success() {
+        let mut sync = TraySyncState::default();
+        let mut attempts = Vec::new();
+        sync_tray_state(&mut sync, "ready", |state| {
+            attempts.push(state.to_owned());
+            Err("tray busy".into())
+        });
+        assert_eq!(attempts, ["ready"]);
+        assert_eq!(sync.synced_state, None);
+        assert_eq!(sync.last_error.as_deref(), Some("tray busy"));
+
+        sync_tray_state(&mut sync, "ready", |state| {
+            attempts.push(state.to_owned());
+            Ok(())
+        });
+        assert_eq!(attempts, ["ready", "ready"]);
+        assert_eq!(sync.synced_state.as_deref(), Some("ready"));
+        assert_eq!(sync.last_error, None);
+
+        sync_tray_state(&mut sync, "ready", |_| {
+            panic!("synced state must not refresh")
+        });
     }
 }
