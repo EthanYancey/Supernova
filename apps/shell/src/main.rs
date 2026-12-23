@@ -1005,6 +1005,33 @@ fn compare_project_versions_snapshot(
         .map_err(|error| format!("version comparison failed: {error}"))
 }
 
+fn set_current_project_version_snapshot(
+    project_dir: &Path,
+    requested_evidence_id: Option<&str>,
+    version_id: &str,
+    now_ms: i64,
+) -> Result<ProjectReplayView, String> {
+    let mut project = load_project_for_edit(project_dir)?;
+    let evidence_id = selected_archived_evidence(&project, requested_evidence_id)?
+        .snapshot()
+        .evidence_id()
+        .clone();
+    let version_id = VersionId::new(version_id.trim()).map_err(|error| error.to_string())?;
+    project
+        .document
+        .archive_mut()
+        .switch_version(&evidence_id, &version_id)
+        .map_err(|error| format!("version switch failed: {error}"))?;
+    let assets = project
+        .assets
+        .into_iter()
+        .map(|(path, bytes)| ProjectAsset { path, bytes })
+        .collect();
+    ProjectStore::save(project_dir, &mut project.document, assets, now_ms)
+        .map_err(|error| format!("version switch save failed: {error}"))?;
+    replay_project_snapshot(project_dir, Some(evidence_id.as_str()), None)
+}
+
 fn load_project_for_edit(project_dir: &Path) -> Result<LoadedProject, String> {
     ProjectStore::load(project_dir).map_err(|error| format!("project open failed: {error}"))
 }
@@ -1419,6 +1446,20 @@ fn compare_project_versions(
         Some(evidence_id.as_str()),
         left_version_id.trim(),
         right_version_id.trim(),
+    )
+}
+
+#[tauri::command]
+fn set_current_project_version(
+    project_dir: String,
+    evidence_id: String,
+    version_id: String,
+) -> Result<ProjectReplayView, String> {
+    set_current_project_version_snapshot(
+        project_dir_from_input(&project_dir)?,
+        Some(evidence_id.as_str()),
+        &version_id,
+        current_unix_ms()?,
     )
 }
 
@@ -2276,6 +2317,7 @@ fn main() {
             open_project,
             replay_project_version,
             compare_project_versions,
+            set_current_project_version,
             preview_project_contract,
             approve_project_contract,
             export_project_bundle,
@@ -2708,7 +2750,7 @@ mod tests {
         document
             .archive_mut()
             .regenerate(RegenerationRequest {
-                evidence_id,
+                evidence_id: evidence_id.clone(),
                 parent_version_id: root_version_id,
                 new_version_id: VersionId::new("v2").unwrap(),
                 created_at_ms: 1_700_000_000_500,
@@ -2792,6 +2834,63 @@ mod tests {
         let error = compare_project_versions_snapshot(&project_dir, None, "v1", "v9").unwrap_err();
         assert!(error.contains("unknown version"), "{error}");
         assert_eq!(ProjectStore::list_revisions(&project_dir).unwrap(), [1, 2]);
+
+        let switched = set_current_project_version_snapshot(
+            &project_dir,
+            Some(evidence_id.as_str()),
+            "v1",
+            1_700_000_001_000,
+        )
+        .unwrap();
+        assert_eq!(switched.revision, 3);
+        assert_eq!(switched.current_version_id, "v1");
+        assert_eq!(switched.selected_version_id, "v1");
+        assert!(
+            switched
+                .available_versions
+                .iter()
+                .find(|version| version.version_id == "v1")
+                .unwrap()
+                .is_current
+        );
+        assert!(
+            !switched
+                .available_versions
+                .iter()
+                .find(|version| version.version_id == "v2")
+                .unwrap()
+                .is_current
+        );
+        assert_eq!(switched.corrections, 1);
+        let persisted = ProjectStore::load(&project_dir).unwrap();
+        assert_eq!(
+            persisted
+                .document
+                .archive()
+                .get(&evidence_id)
+                .unwrap()
+                .versions()
+                .current_version_id()
+                .unwrap()
+                .as_str(),
+            "v1"
+        );
+        assert_eq!(
+            ProjectStore::list_revisions(&project_dir).unwrap(),
+            [1, 2, 3]
+        );
+        let error = set_current_project_version_snapshot(
+            &project_dir,
+            Some(evidence_id.as_str()),
+            "v9",
+            1_700_000_001_100,
+        )
+        .unwrap_err();
+        assert!(error.contains("version switch failed"), "{error}");
+        assert_eq!(
+            ProjectStore::list_revisions(&project_dir).unwrap(),
+            [1, 2, 3]
+        );
     }
 
     #[test]

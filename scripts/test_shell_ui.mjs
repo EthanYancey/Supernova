@@ -186,6 +186,16 @@ const tauri = {
           evidenceId: args.evidenceId || 'ev_test',
           selectedVersionId: args.versionId || 'v2',
         };
+        case 'set_current_project_version': {
+          const switched = replayView(args.versionId);
+          switched.revision = 4;
+          switched.currentVersionId = args.versionId;
+          switched.availableVersions = switched.availableVersions.map(version => ({
+            ...version,
+            isCurrent: version.versionId === args.versionId,
+          }));
+          return switched;
+        }
         case 'compare_project_versions': return {
           left_id: args.leftVersionId,
           right_id: args.rightVersionId,
@@ -273,6 +283,7 @@ await el('open-project').trigger('click');
 check(el('project-replay').hidden === false, 'opened replay must become visible');
 check(el('project-evidence').children.length === 2, 'evidence selector must list all stored evidence');
 check(el('project-version').children.length === 2, 'version selector must list stored versions');
+check(el('set-current-version').disabled === true, 'stored current version must not offer a redundant switch');
 check(el('project-contract-list').children.length === 0, 'contract list must initially be empty');
 check(el('export-bundle').disabled === true, 'export must be disabled without an approved contract');
 
@@ -288,7 +299,14 @@ el('project-version').value = 'v1';
 await el('project-version').trigger('change');
 check(lastCall('replay_project_version').args.evidenceId === 'ev_test', 'version change must keep selected evidence');
 check(lastCall('replay_project_version').args.versionId === 'v1', 'version change must replay selected version');
+check(el('set-current-version').disabled === false, 'older selected version must be promotable');
 check(el('project-node-list').children[0].children[0].textContent === 'Persist', 'version replay must render corrected label');
+
+await el('set-current-version').trigger('click');
+check(lastCall('set_current_project_version').args.evidenceId === 'ev_test', 'current version switch must target selected evidence');
+check(lastCall('set_current_project_version').args.versionId === 'v1', 'current version switch must target selected version');
+check(el('set-current-version').disabled === true, 'switched current version must disable repeat switch');
+check(el('project-status').textContent.includes('Set v1 as the current version'), 'current version switch result must render');
 
 el('compare-left').value = 'v1';
 el('compare-right').value = 'v2';

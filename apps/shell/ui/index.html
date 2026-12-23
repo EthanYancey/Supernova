@@ -36,7 +36,7 @@
     #project-replay h2 { margin: 0 0 6px; font-size: 16px; }
     #project-replay p { margin: 0 0 6px; font-size: 13px; overflow-wrap: anywhere; }
     #project-evidence, #project-version, #compare-left, #compare-right { box-sizing: border-box; flex: 1; min-width: 0; padding: 6px; border: 1px solid #4a5b7a; border-radius: 6px; background: #10131a; color: inherit; }
-    #project-evidence, #project-version { width: 100%; }
+    #project-evidence { width: 100%; }
     #project-compare-status { min-height: 1.2em; margin: 8px 0 0; color: #9eabc1; font-size: 12px; }
     #project-node-list { display: grid; gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; }
     #contract-panel, #export-panel { margin-top: 14px; padding: 12px; border: 1px solid #34405a; border-radius: 10px; background: #10131a; }
@@ -109,6 +109,7 @@
       </div>
       <div class="node-row">
         <select id="project-version" aria-label="Project version to replay"></select>
+        <button id="set-current-version" type="button" disabled>Current Version</button>
       </div>
       <div class="node-row">
         <select id="compare-left" aria-label="Left version to compare"></select>
@@ -266,6 +267,7 @@
     const projectGeneration = document.querySelector('#project-generation');
     const projectEvidence = document.querySelector('#project-evidence');
     const projectVersion = document.querySelector('#project-version');
+    const setCurrentVersion = document.querySelector('#set-current-version');
     const compareLeft = document.querySelector('#compare-left');
     const compareRight = document.querySelector('#compare-right');
     const compareVersions = document.querySelector('#compare-versions');
@@ -383,6 +385,8 @@
       projectGeneration.textContent = '';
       projectEvidence.replaceChildren();
       projectVersion.replaceChildren();
+      setCurrentVersion.disabled = true;
+      setCurrentVersion.textContent = 'Current Version';
       compareLeft.replaceChildren();
       compareRight.replaceChildren();
       compareVersions.disabled = true;
@@ -421,6 +425,9 @@
         return option;
       }));
       projectVersion.value = view.selectedVersionId;
+      const selectedIsCurrent = view.selectedVersionId === view.currentVersionId;
+      setCurrentVersion.disabled = selectedIsCurrent;
+      setCurrentVersion.textContent = selectedIsCurrent ? 'Current Version' : 'Make Current';
       const alternate = view.availableVersions.find(version => version.versionId !== view.selectedVersionId)?.versionId || view.selectedVersionId;
       for (const [select, preferred] of [[compareLeft, view.availableVersions[0]?.versionId], [compareRight, alternate]]) {
         select.replaceChildren(...view.availableVersions.map(version => {
@@ -778,6 +785,25 @@
         projectStatus.textContent = `Version replay rejected: ${error}`;
       } finally {
         projectVersion.disabled = false;
+      }
+    });
+    setCurrentVersion.addEventListener('click', async () => {
+      if (!openedProjectDir || !latestReplay) return;
+      setCurrentVersion.disabled = true;
+      try {
+        const evidenceId = latestReplay.evidenceId;
+        const versionId = latestReplay.selectedVersionId;
+        const result = await tauri.core.invoke('set_current_project_version', {
+          projectDir: openedProjectDir,
+          evidenceId,
+          versionId,
+        });
+        renderProjectReplay(result);
+        projectStatus.textContent = `Set ${versionId} as the current version in revision ${result.revision}.`;
+      } catch (error) {
+        projectStatus.textContent = `Version switch rejected: ${error}`;
+      } finally {
+        setCurrentVersion.disabled = !latestReplay || latestReplay.selectedVersionId === latestReplay.currentVersionId;
       }
     });
     projectEvidence.addEventListener('change', async () => {
