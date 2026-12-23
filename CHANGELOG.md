@@ -16,6 +16,7 @@ All notable changes use semantic versions. This project is currently pre-1.0 and
 - Windows shell cross-check now compiles and passes strict Clippy with the repaired MinGW `windres` toolchain; real Windows-device behavior remains a separate validation task.
 - The shell now displays the latest frozen observed structure as a read-only object list with role, label, state, provenance, visibility, confidence, bbox, and unknown regions.
 - The shell now exposes derived mask alpha refinement: list refinable masks, set one alpha pixel, and reset to the original. Edits remain in a separate in-memory map with `user_provided` provenance and never modify frozen assets.
+- The shell now supports renaming observed nodes through the existing correction layer. Effective labels and `user_provided` provenance update in the view while frozen observed structure stays unchanged.
 
 ### Verified
 

@@ -37,6 +37,12 @@
     #mask-editor { margin-top: 14px; padding: 12px; border: 1px solid #34405a; border-radius: 10px; background: #171d29; }
     #mask-editor[hidden] { display: none; }
     #mask-editor h3 { margin: 0 0 8px; font-size: 14px; }
+    #rename-editor { margin: 0 0 8px; padding: 12px; border: 1px solid #34405a; border-radius: 10px; background: #171d29; }
+    #rename-target, #rename-label { box-sizing: border-box; padding: 6px; border: 1px solid #4a5b7a; border-radius: 6px; background: #10131a; color: inherit; }
+    #rename-target { width: 100%; margin-bottom: 6px; }
+    #rename-row { display: flex; gap: 6px; }
+    #rename-label { flex: 1; min-width: 0; }
+    #rename-status { margin: 8px 0 0; font-size: 12px; color: #9eabc1; }
     #mask-select { width: 100%; margin-bottom: 8px; }
     .mask-fields { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
     .mask-fields input, #mask-select { box-sizing: border-box; padding: 6px; border: 1px solid #4a5b7a; border-radius: 6px; background: #10131a; color: inherit; }
@@ -61,6 +67,14 @@
     <section id="structure" aria-label="Latest observed structure" hidden>
       <h2>Observed Structure</h2>
       <p id="structure-summary"></p>
+      <div id="rename-editor">
+        <select id="rename-target" aria-label="Observed target to rename"></select>
+        <div id="rename-row">
+          <input id="rename-label" type="text" placeholder="New user-provided label" aria-label="New label">
+          <button id="rename-apply" type="button">Rename</button>
+        </div>
+        <p id="rename-status" role="status"></p>
+      </div>
       <ul id="node-list"></ul>
       <ul id="unknown-list" aria-label="Unknown regions"></ul>
       <div id="mask-editor" hidden>
@@ -107,6 +121,11 @@
     const maskApply = document.querySelector('#mask-apply');
     const maskReset = document.querySelector('#mask-reset');
     const maskStatus = document.querySelector('#mask-status');
+    const renameTarget = document.querySelector('#rename-target');
+    const renameLabel = document.querySelector('#rename-label');
+    const renameApply = document.querySelector('#rename-apply');
+    const renameStatus = document.querySelector('#rename-status');
+    let latestNodes = [];
 
     function controlsForState(value) {
       const idle = value === 'watching' || value === 'ready';
@@ -161,6 +180,10 @@
       maskEditor.hidden = true;
       maskSelect.replaceChildren();
       maskStatus.textContent = '';
+      renameTarget.replaceChildren();
+      latestNodes = [];
+      renameLabel.value = '';
+      renameStatus.textContent = '';
     }
 
     async function loadMasks() {
@@ -178,12 +201,21 @@
     async function loadStructure() {
       try {
         const structure = await tauri.core.invoke('get_latest_structure');
+        latestNodes = structure.nodes;
         structureSummary.textContent = `${structure.engineVersion} · evidence ${structure.evidenceId}`;
         nodeList.replaceChildren(...structure.nodes.map(node => {
           const title = node.label || node.role || node.targetId;
           const bbox = node.bbox.map(value => `${Math.round(value * 100)}%`).join(', ');
           return treeItem(title, `${node.role} · ${node.provenance} · ${node.visibility} · confidence ${node.confidence.toFixed(2)} · bbox ${bbox}`);
         }));
+        renameTarget.replaceChildren(...structure.nodes.map(node => {
+          const option = document.createElement('option');
+          option.value = node.targetId;
+          option.textContent = `${node.label || node.role || node.targetId} · ${node.provenance}`;
+          return option;
+        }));
+        const selected = structure.nodes.find(node => node.targetId === renameTarget.value);
+        renameLabel.value = selected?.label || '';
         unknownList.replaceChildren(...structure.unknowns.map(region => {
           const bbox = region.bbox.map(value => `${Math.round(value * 100)}%`).join(', ');
           return treeItem(`Unknown: ${region.reason}`, `${region.provenance} · bbox ${bbox}`);
@@ -219,6 +251,28 @@
         maskStatus.textContent = `Alpha edit rejected: ${error}`;
       } finally {
         maskApply.disabled = false;
+      }
+    });
+    renameTarget.addEventListener('change', () => {
+      const selected = latestNodes.find(node => node.targetId === renameTarget.value);
+      renameLabel.value = selected?.label || '';
+    });
+    renameApply.addEventListener('click', async () => {
+      if (!renameTarget.value) return;
+      renameApply.disabled = true;
+      try {
+        await tauri.core.invoke('rename_structure_node', {
+          targetId: renameTarget.value,
+          afterLabel: renameLabel.value,
+        });
+        const targetId = renameTarget.value;
+        await loadStructure();
+        renameTarget.value = targetId;
+        renameStatus.textContent = `Renamed ${targetId}; correction stored as user_provided in the separate correction layer.`;
+      } catch (error) {
+        renameStatus.textContent = `Rename rejected: ${error}`;
+      } finally {
+        renameApply.disabled = false;
       }
     });
     maskReset.addEventListener('click', async () => {

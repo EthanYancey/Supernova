@@ -7,11 +7,16 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use supernova_capture::{CaptureController, CapturePolicy, CaptureStatus, PrivacyPolicy};
+use supernova_corrections::{
+    CorrectionLayer, CorrectionOperation, CorrectionRecord, CorrectionSource, PatchId,
+    inherit_corrections,
+};
 use supernova_inference::ObservedStructureEngine;
 use supernova_mask_refinement::RefinedMask;
-use supernova_model::Provenance;
+use supernova_model::{Provenance, StructureTree};
 use supernova_observation::{ObservedFreeze, freeze_and_build};
 use supernova_structure::{ObservedStructure, UnknownReason, Visibility};
+use supernova_versioning::VersionId;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
@@ -48,6 +53,7 @@ struct ShellState {
     tray_sync: Arc<Mutex<TraySyncState>>,
     frozen: Arc<Mutex<Option<ObservedFreeze>>>,
     refined_masks: Arc<Mutex<BTreeMap<String, RefinedMask>>>,
+    corrections: Arc<Mutex<Vec<CorrectionRecord>>>,
     started: Instant,
 }
 
@@ -131,6 +137,11 @@ fn apply_action(
             .refined_masks
             .lock()
             .map_err(|_| "refined mask lock poisoned".to_string())?
+            .clear();
+        state
+            .corrections
+            .lock()
+            .map_err(|_| "correction lock poisoned".to_string())?
             .clear();
     }
     let view = match action {
@@ -305,6 +316,11 @@ fn freeze_current(state: &ShellState) -> Result<(CaptureView, FreezeView), Strin
         .lock()
         .map_err(|_| "refined mask lock poisoned".to_string())?
         .clear();
+    state
+        .corrections
+        .lock()
+        .map_err(|_| "correction lock poisoned".to_string())?
+        .clear();
     Ok((CaptureView::from(controller.status()), view))
 }
 
@@ -466,7 +482,120 @@ fn get_latest_structure(state: State<'_, ShellState>) -> Result<ObservedStructur
     let Some(frozen) = frozen.as_ref() else {
         return Err("no frozen evidence; click Freeze first".into());
     };
-    Ok((&frozen.artifacts.structure).into())
+    let structure = &frozen.artifacts.structure;
+    let corrections = state
+        .corrections
+        .lock()
+        .map_err(|_| "correction lock poisoned".to_string())?;
+    let effective = effective_tree(structure, &corrections)?;
+    Ok(structure_view(structure, &effective))
+}
+
+fn effective_tree(
+    structure: &ObservedStructure,
+    records: &[CorrectionRecord],
+) -> Result<StructureTree, String> {
+    let base = structure
+        .to_structure_tree()
+        .map_err(|error| error.to_string())?;
+    if records.is_empty() {
+        return Ok(base);
+    }
+    let version = VersionId::new("shell-live").map_err(|error| error.to_string())?;
+    let patch = PatchId::new("shell-live").map_err(|error| error.to_string())?;
+    let layer = CorrectionLayer::new(
+        patch,
+        version.clone(),
+        records.to_vec(),
+        CorrectionSource::User,
+        0,
+        None,
+    )
+    .map_err(|error| error.to_string())?;
+    let result = inherit_corrections(
+        &layer,
+        version,
+        PatchId::new("shell-effective").map_err(|error| error.to_string())?,
+        0,
+        &base,
+    )
+    .map_err(|error| error.to_string())?;
+    if let Some(conflict) = result.conflicts.first() {
+        return Err(format!("correction conflict: {:?}", conflict.reason));
+    }
+    Ok(result.effective_tree)
+}
+
+fn structure_view(
+    structure: &ObservedStructure,
+    effective: &StructureTree,
+) -> ObservedStructureView {
+    let mut view = ObservedStructureView::from(structure);
+    for node in &mut view.nodes {
+        if let Some(target) = effective.targets.get(&node.target_id) {
+            node.label.clone_from(&target.label);
+            if let Some(role) = &target.role {
+                node.role.clone_from(role);
+            }
+            node.state.clone_from(&target.state);
+            node.provenance = provenance_name(target.provenance);
+        }
+    }
+    view
+}
+
+fn rename_observed_node(
+    state: &ShellState,
+    target_id: &str,
+    after_label: &str,
+) -> Result<ObservedStructureView, String> {
+    if after_label.trim().is_empty() {
+        return Err("renamed label must not be empty".into());
+    }
+    let structure = {
+        let frozen = state
+            .frozen
+            .lock()
+            .map_err(|_| "frozen evidence lock poisoned".to_string())?;
+        frozen
+            .as_ref()
+            .ok_or_else(|| "no frozen evidence; click Freeze first".to_string())?
+            .artifacts
+            .structure
+            .clone()
+    };
+    let mut corrections = state
+        .corrections
+        .lock()
+        .map_err(|_| "correction lock poisoned".to_string())?;
+    let current = effective_tree(&structure, &corrections)?;
+    let before_label = current
+        .targets
+        .get(target_id)
+        .ok_or_else(|| "target is not in the latest frozen structure".to_string())?
+        .label
+        .clone();
+    let mut candidate = corrections.clone();
+    candidate.push(CorrectionRecord {
+        operation_id: format!("rename-{}", candidate.len() + 1),
+        operation: CorrectionOperation::Rename {
+            target_id: target_id.to_owned(),
+            before_label,
+            after_label: after_label.to_owned(),
+        },
+    });
+    let effective = effective_tree(&structure, &candidate)?;
+    *corrections = candidate;
+    Ok(structure_view(&structure, &effective))
+}
+
+#[tauri::command]
+fn rename_structure_node(
+    state: State<'_, ShellState>,
+    target_id: String,
+    after_label: String,
+) -> Result<ObservedStructureView, String> {
+    rename_observed_node(&state, &target_id, &after_label)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -627,6 +756,7 @@ fn main() {
                 tray_sync: Arc::new(Mutex::new(TraySyncState::default())),
                 frozen: Arc::new(Mutex::new(None)),
                 refined_masks: Arc::new(Mutex::new(BTreeMap::new())),
+                corrections: Arc::new(Mutex::new(Vec::new())),
                 started: Instant::now(),
             };
             app.manage(state.clone());
@@ -659,6 +789,7 @@ fn main() {
             clear_capture,
             freeze_capture,
             get_latest_structure,
+            rename_structure_node,
             list_refinable_masks,
             refine_mask_alpha,
             reset_mask_refinement,
@@ -682,6 +813,7 @@ mod tests {
             tray_sync: Arc::new(Mutex::new(TraySyncState::default())),
             frozen: Arc::new(Mutex::new(None)),
             refined_masks: Arc::new(Mutex::new(BTreeMap::new())),
+            corrections: Arc::new(Mutex::new(Vec::new())),
             started: Instant::now(),
         }
     }
@@ -759,13 +891,13 @@ mod tests {
             provenance: Provenance::Unknown,
         };
         let structure = ObservedStructure {
-            schema_version: "supernova.structure/v2".into(),
+            schema_version: supernova_structure::STRUCTURE_ENGINE_VERSION.into(),
             evidence_id: serde_json::from_value(serde_json::json!("ev-1")).unwrap(),
-            primary_frame_id: frame_id,
+            primary_frame_id: frame_id.clone(),
             engine_version: "test-engine".into(),
             nodes: BTreeMap::from([(node.target_id.clone(), node)]),
             unknowns: BTreeMap::from([(unknown.unknown_id.clone(), unknown)]),
-            analyzed_frame_ids: vec![],
+            analyzed_frame_ids: vec![frame_id],
             temporal: Default::default(),
         };
 
@@ -781,6 +913,57 @@ mod tests {
         let json = serde_json::to_value(&view).unwrap();
         assert_eq!(json["nodes"][0]["targetId"], "ax:save");
         assert_eq!(json["nodes"][0]["cropRef"], "assets/crops/save.png");
+    }
+
+    #[test]
+    fn rename_correction_changes_effective_view_only_and_marks_user_provided() {
+        use std::collections::BTreeMap;
+
+        use supernova_structure::{NormalizedRect, ObservedNode};
+
+        let frame_id = supernova_evidence::FrameId::new("frame-rename").unwrap();
+        let node = ObservedNode {
+            target_id: "ax:submit".into(),
+            frame_id: frame_id.clone(),
+            parent_id: None,
+            z_index: 1,
+            role: "button".into(),
+            label: Some("Save".into()),
+            state: Some("enabled".into()),
+            bbox: NormalizedRect::full(),
+            mask_ref: "assets/masks/submit.png".into(),
+            crop_ref: "assets/crops/submit.png".into(),
+            visibility: Visibility::Visible,
+            visible_ratio: 1.0,
+            occluded_by: vec![],
+            provenance: Provenance::Observed,
+            confidence: 0.9,
+        };
+        let structure = ObservedStructure {
+            schema_version: supernova_structure::STRUCTURE_ENGINE_VERSION.into(),
+            evidence_id: serde_json::from_value(serde_json::json!("ev-rename")).unwrap(),
+            primary_frame_id: frame_id.clone(),
+            engine_version: "test".into(),
+            nodes: BTreeMap::from([(node.target_id.clone(), node)]),
+            unknowns: BTreeMap::new(),
+            analyzed_frame_ids: vec![frame_id],
+            temporal: Default::default(),
+        };
+        let record = CorrectionRecord {
+            operation_id: "rename-1".into(),
+            operation: CorrectionOperation::Rename {
+                target_id: "ax:submit".into(),
+                before_label: Some("Save".into()),
+                after_label: "Submit order".into(),
+            },
+        };
+        let effective = effective_tree(&structure, &[record]).unwrap();
+        let view = structure_view(&structure, &effective);
+        assert_eq!(view.nodes[0].label.as_deref(), Some("Submit order"));
+        assert_eq!(view.nodes[0].provenance, "user_provided");
+        let base = structure.nodes.get("ax:submit").unwrap();
+        assert_eq!(base.label.as_deref(), Some("Save"));
+        assert_eq!(base.provenance, Provenance::Observed);
     }
 
     #[test]

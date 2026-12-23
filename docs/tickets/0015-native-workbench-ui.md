@@ -8,8 +8,9 @@
 ## 当前进度
 
 - 已完成只读结构展示：`get_latest_structure` 从内存中的最新 `ObservedFreeze` 映射观察对象和未知区，页面显示角色、标签、状态、来源、可见性、置信度、bbox。IPC 不返回像素。
+- 已完成观察节点重命名：`rename_structure_node` 构造既有 `CorrectionLayer` 的 Rename 记录，再通过 `inherit_corrections` 得到有效视图；原冻结结构与原 `ObservedStructure` 标签、来源保持不变，有效标签和 `user_provided` 来源显示在树中。新 Freeze 或 Clear 清空内存修正层。
 - 已通过视图映射与 camelCase 序列化单测；页面使用 `textContent` 构建节点，避免注入。
-- 未完成：交互式选择/穿透、合并/拆分/重命名等编辑、版本/项目操作、界面导出与撤回。
+- 未完成：交互式选择/穿透、合并/拆分/角色/状态/父级/Z 顺序等其余编辑、修正撤销、版本/项目操作、界面导出。
 
 ## 风险
 
