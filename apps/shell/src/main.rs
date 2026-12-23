@@ -7,17 +7,26 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use supernova_capture::{CaptureController, CapturePolicy, CaptureStatus, PrivacyPolicy};
 use supernova_corrections::{
     CorrectionLayer, CorrectionOperation, CorrectionRecord, CorrectionSource, PatchId,
     inherit_corrections,
 };
+use supernova_export_bundle::{ExportRequest, publish as publish_export_bundle};
 use supernova_inference::ObservedStructureEngine;
 use supernova_mask_refinement::RefinedMask;
 use supernova_model::{Provenance, StructureTree, TargetView};
 use supernova_observation::{ObservedFreeze, freeze_and_build};
-use supernova_project_store::{ProjectAsset, ProjectDocument, ProjectId, ProjectStore};
+use supernova_project_store::{
+    LoadedProject, ProjectAsset, ProjectDocument, ProjectId, ProjectStore,
+};
 use supernova_structure::{ObservedStructure, UnknownReason, Visibility};
+use supernova_task_contract::{
+    CompletionCriterion, ContractStatus, CoordinateSpace, ForbiddenConstraint, FrameCitation,
+    Operation, OperationKind, Scope, Size, TargetCitation, TaskContract, TaskEvidence, TaskId,
+    TextValue,
+};
 use supernova_versioning::{GenerationMetadata, VersionComparison, VersionId, VersionStatus};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -398,6 +407,17 @@ struct ProjectVersionView {
     created_at_ms: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectContractView {
+    task_id: String,
+    status: &'static str,
+    goal: Option<String>,
+    target_ids: Vec<String>,
+    operation: Option<String>,
+    approved_by: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ProjectReplayView {
@@ -414,7 +434,42 @@ struct ProjectReplayView {
     corrections: usize,
     refined_masks: usize,
     assets: usize,
+    contracts: Vec<ProjectContractView>,
     structure: ObservedStructureView,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectContractPreviewView {
+    task_id: String,
+    status: &'static str,
+    issues: Vec<String>,
+    goal: Option<String>,
+    target_ids: Vec<String>,
+    operation: Option<String>,
+    evidence_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectExportView {
+    revision: u64,
+    task_id: String,
+    evidence_id: String,
+    output_dir: String,
+    manifest_path: String,
+    clipboard_text: String,
+}
+
+struct ContractDraftParams<'a> {
+    task_id: &'a str,
+    version_id: &'a str,
+    goal: &'a str,
+    target_ids: &'a [String],
+    operation_kind: &'a str,
+    forbidden: &'a str,
+    completion_kind: &'a str,
+    completion_expected: &'a str,
 }
 
 fn save_project_snapshot(
@@ -579,6 +634,48 @@ fn version_status_name(status: VersionStatus) -> &'static str {
     }
 }
 
+fn contract_status_name(status: ContractStatus) -> &'static str {
+    match status {
+        ContractStatus::Draft => "draft",
+        ContractStatus::RequiresClarification => "requires_clarification",
+        ContractStatus::Approved => "approved",
+    }
+}
+
+fn operation_kind_name(kind: &OperationKind) -> String {
+    match kind {
+        OperationKind::Inspect => "inspect".into(),
+        OperationKind::Locate => "locate".into(),
+        OperationKind::Activate => "activate".into(),
+        OperationKind::Toggle => "toggle".into(),
+        OperationKind::SetValue => "set_value".into(),
+        OperationKind::Select => "select".into(),
+        OperationKind::Scroll => "scroll".into(),
+        OperationKind::Drag => "drag".into(),
+        OperationKind::Annotate => "annotate".into(),
+        OperationKind::Extension { namespace, name } => format!("{namespace}:{name}"),
+    }
+}
+
+fn project_contract_view(contract: &TaskContract) -> ProjectContractView {
+    ProjectContractView {
+        task_id: contract.contract_id().to_string(),
+        status: contract_status_name(contract.status()),
+        goal: contract.goal().map(|goal| goal.text.clone()),
+        target_ids: contract
+            .targets()
+            .iter()
+            .map(|target| target.target_id.clone())
+            .collect(),
+        operation: contract
+            .operation()
+            .map(|operation| operation_kind_name(&operation.kind)),
+        approved_by: contract
+            .approval()
+            .map(|approval| approval.approved_by.clone()),
+    }
+}
+
 fn replay_project_snapshot(
     project_dir: &Path,
     requested_version: Option<&str>,
@@ -652,6 +749,12 @@ fn replay_project_snapshot(
             .filter(|path| path.starts_with("assets/masks/refined/"))
             .count(),
         assets: loaded.assets.len(),
+        contracts: loaded
+            .document
+            .contracts()
+            .values()
+            .map(project_contract_view)
+            .collect(),
         structure: structure_view(&selected.tree_payload, &effective),
     })
 }
@@ -684,12 +787,368 @@ fn compare_project_versions_snapshot(
         .map_err(|error| format!("version comparison failed: {error}"))
 }
 
+fn load_project_for_edit(project_dir: &Path) -> Result<LoadedProject, String> {
+    ProjectStore::load(project_dir).map_err(|error| format!("project open failed: {error}"))
+}
+
+fn task_evidence_from_project(
+    project: &LoadedProject,
+    snapshot: &supernova_evidence::EvidenceSnapshot,
+) -> Result<TaskEvidence, String> {
+    let primary = snapshot
+        .frames()
+        .iter()
+        .find(|frame| &frame.frame_id == snapshot.primary_frame_id())
+        .ok_or_else(|| "project evidence primary frame is missing".to_string())?;
+    let primary_bytes = project.assets.get(&primary.asset_ref).ok_or_else(|| {
+        format!(
+            "project primary frame asset is missing: {}",
+            primary.asset_ref
+        )
+    })?;
+    Ok(TaskEvidence {
+        evidence_id: snapshot.evidence_id().clone(),
+        evidence_hash: snapshot.content_hash().to_owned(),
+        primary_frame_id: snapshot.primary_frame_id().clone(),
+        primary_size: Size::new(primary.width, primary.height)
+            .map_err(|error| error.to_string())?,
+        primary_asset_ref: primary.asset_ref.clone(),
+        primary_asset_sha256: format!("{:x}", Sha256::digest(primary_bytes)),
+        coordinate_space: CoordinateSpace::NormalizedTopLeft,
+        frames: snapshot
+            .frames()
+            .iter()
+            .map(|frame| FrameCitation {
+                frame_id: frame.frame_id.clone(),
+                frame_hash: frame.frame_hash.clone(),
+                captured_at_ms: frame.captured_at_ms,
+            })
+            .collect(),
+    })
+}
+
+fn build_project_contract(
+    project: &LoadedProject,
+    params: &ContractDraftParams<'_>,
+    now_ms: i64,
+) -> Result<TaskContract, String> {
+    let archived = project
+        .document
+        .archive()
+        .evidence_ids()
+        .next()
+        .and_then(|evidence_id| project.document.archive().get(evidence_id))
+        .ok_or_else(|| "opened project contains no evidence snapshot".to_string())?;
+    let version_id = if params.version_id.trim().is_empty() {
+        archived
+            .versions()
+            .current_version_id()
+            .cloned()
+            .ok_or_else(|| "opened project evidence has no current version".to_string())?
+    } else {
+        VersionId::new(params.version_id.trim()).map_err(|error| error.to_string())?
+    };
+    let version = archived
+        .versions()
+        .get(&version_id)
+        .ok_or_else(|| format!("contract version is unknown: {version_id}"))?;
+    let snapshot = archived.snapshot();
+
+    let mut unique_target_ids = Vec::new();
+    for target_id in params.target_ids {
+        let target_id = target_id.trim();
+        if !target_id.is_empty() && !unique_target_ids.iter().any(|id| id == target_id) {
+            unique_target_ids.push(target_id.to_owned());
+        }
+    }
+    let mut targets = Vec::with_capacity(unique_target_ids.len());
+    for target_id in &unique_target_ids {
+        let node = version.tree_payload.nodes.get(target_id).ok_or_else(|| {
+            format!("contract target has no observed geometry in version {version_id}: {target_id}")
+        })?;
+        targets.push(TargetCitation {
+            target_id: target_id.clone(),
+            frame_id: node.frame_id.clone(),
+            bbox: supernova_task_contract::NormalizedRect::new(
+                node.bbox.x_min,
+                node.bbox.y_min,
+                node.bbox.x_max,
+                node.bbox.y_max,
+            )
+            .map_err(|error| error.to_string())?,
+            mask_ref: node.mask_ref.clone(),
+            crop_ref: node.crop_ref.clone(),
+            evidence_hash: snapshot.content_hash().to_owned(),
+            provenance: node.provenance,
+            confidence: Some(node.confidence),
+        });
+    }
+
+    let task_id = TaskId::new(params.task_id.trim()).map_err(|error| error.to_string())?;
+    let mut contract = TaskContract::draft(task_id, now_ms);
+    let goal = (!params.goal.trim().is_empty())
+        .then(|| TextValue::new(params.goal.trim(), Provenance::UserProvided))
+        .transpose()
+        .map_err(|error| error.to_string())?;
+    contract
+        .set_goal(goal, now_ms)
+        .map_err(|error| error.to_string())?;
+    contract
+        .replace_targets(targets, now_ms)
+        .map_err(|error| error.to_string())?;
+
+    let operation_kind = match params.operation_kind.trim() {
+        "" => None,
+        "inspect" => Some(OperationKind::Inspect),
+        "locate" => Some(OperationKind::Locate),
+        "activate" => Some(OperationKind::Activate),
+        "toggle" => Some(OperationKind::Toggle),
+        "set_value" => Some(OperationKind::SetValue),
+        "select" => Some(OperationKind::Select),
+        "scroll" => Some(OperationKind::Scroll),
+        "drag" => Some(OperationKind::Drag),
+        "annotate" => Some(OperationKind::Annotate),
+        value => return Err(format!("unsupported contract operation kind: {value}")),
+    };
+    let operation = operation_kind
+        .filter(|_| !unique_target_ids.is_empty())
+        .map(|kind| Operation {
+            kind,
+            target_ids: unique_target_ids.clone(),
+            description: None,
+        });
+    contract
+        .set_operation(operation, now_ms)
+        .map_err(|error| error.to_string())?;
+    let scope = (!unique_target_ids.is_empty()).then(|| Scope {
+        include_target_ids: unique_target_ids.clone(),
+        exclude_target_ids: Vec::new(),
+        description: None,
+    });
+    contract
+        .set_scope(scope, now_ms)
+        .map_err(|error| error.to_string())?;
+
+    let forbidden = (!params.forbidden.trim().is_empty())
+        .then(|| {
+            TextValue::new(params.forbidden.trim(), Provenance::UserProvided).map(|description| {
+                vec![ForbiddenConstraint {
+                    constraint_id: "forbidden-1".into(),
+                    description,
+                    target_ids: Vec::new(),
+                }]
+            })
+        })
+        .transpose()
+        .map_err(|error| error.to_string())?;
+    contract
+        .set_forbidden(forbidden, now_ms)
+        .map_err(|error| error.to_string())?;
+
+    let completion = match params.completion_kind.trim() {
+        "" => Vec::new(),
+        "manual_confirmation" if !params.completion_expected.trim().is_empty() => {
+            vec![CompletionCriterion::ManualConfirmation {
+                description: params.completion_expected.trim().to_owned(),
+                provenance: Provenance::UserProvided,
+            }]
+        }
+        "object_exists" => unique_target_ids
+            .first()
+            .map(|target_id| {
+                vec![CompletionCriterion::ObjectExists {
+                    target_id: target_id.clone(),
+                    provenance: Provenance::UserProvided,
+                }]
+            })
+            .unwrap_or_default(),
+        "state_equals" if !params.completion_expected.trim().is_empty() => unique_target_ids
+            .first()
+            .map(|target_id| {
+                vec![CompletionCriterion::StateEquals {
+                    target_id: target_id.clone(),
+                    expected: params.completion_expected.trim().to_owned(),
+                    provenance: Provenance::UserProvided,
+                }]
+            })
+            .unwrap_or_default(),
+        "manual_confirmation" | "state_equals" => Vec::new(),
+        value => return Err(format!("unsupported completion kind: {value}")),
+    };
+    contract
+        .set_completion_criteria(completion, now_ms)
+        .map_err(|error| error.to_string())?;
+    contract
+        .set_evidence(Some(task_evidence_from_project(project, snapshot)?), now_ms)
+        .map_err(|error| error.to_string())?;
+    contract.review(now_ms);
+    contract.validate().map_err(|error| error.to_string())?;
+    Ok(contract)
+}
+
+fn preview_project_contract_snapshot(
+    project_dir: &Path,
+    params: &ContractDraftParams<'_>,
+    now_ms: i64,
+) -> Result<ProjectContractPreviewView, String> {
+    let project = load_project_for_edit(project_dir)?;
+    let contract = build_project_contract(&project, params, now_ms)?;
+    Ok(ProjectContractPreviewView {
+        task_id: contract.contract_id().to_string(),
+        status: contract_status_name(contract.status()),
+        issues: contract
+            .issues_for_approval()
+            .iter()
+            .map(|issue| format!("{issue:?}"))
+            .collect(),
+        goal: contract.goal().map(|goal| goal.text.clone()),
+        target_ids: contract
+            .targets()
+            .iter()
+            .map(|target| target.target_id.clone())
+            .collect(),
+        operation: contract
+            .operation()
+            .map(|operation| operation_kind_name(&operation.kind)),
+        evidence_id: contract
+            .evidence()
+            .map(|evidence| evidence.evidence_id.to_string()),
+    })
+}
+
+fn approve_project_contract_snapshot(
+    project_dir: &Path,
+    params: &ContractDraftParams<'_>,
+    approved_by: &str,
+    now_ms: i64,
+) -> Result<ProjectReplayView, String> {
+    let mut project = load_project_for_edit(project_dir)?;
+    let mut contract = build_project_contract(&project, params, now_ms)?;
+    contract
+        .approve(approved_by, now_ms)
+        .map_err(|error| error.to_string())?;
+    project
+        .document
+        .add_contract(contract)
+        .map_err(|error| error.to_string())?;
+    let assets = project
+        .assets
+        .into_iter()
+        .map(|(path, bytes)| ProjectAsset { path, bytes })
+        .collect();
+    ProjectStore::save(project_dir, &mut project.document, assets, now_ms)
+        .map_err(|error| format!("contract save failed: {error}"))?;
+    open_project_snapshot(project_dir)
+}
+
+fn export_project_bundle_snapshot(
+    project_dir: &Path,
+    output_dir: &Path,
+    requested_task_id: Option<&str>,
+    annotated_asset_ref: Option<&str>,
+    generated_at_ms: i64,
+) -> Result<ProjectExportView, String> {
+    let project = load_project_for_edit(project_dir)?;
+    let archived = project
+        .document
+        .archive()
+        .evidence_ids()
+        .next()
+        .and_then(|evidence_id| project.document.archive().get(evidence_id))
+        .ok_or_else(|| "opened project contains no evidence snapshot".to_string())?;
+    let evidence_id = archived.snapshot().evidence_id().clone();
+    let task_id = match requested_task_id.map(str::trim).filter(|id| !id.is_empty()) {
+        Some(task_id) => TaskId::new(task_id).map_err(|error| error.to_string())?,
+        None => {
+            let mut approved = project.document.contracts().values().filter(|contract| {
+                contract.status() == ContractStatus::Approved
+                    && contract
+                        .evidence()
+                        .is_some_and(|evidence| evidence.evidence_id == evidence_id)
+            });
+            let contract = approved
+                .next()
+                .ok_or_else(|| format!("evidence has no approved task contract: {evidence_id}"))?;
+            if approved.next().is_some() {
+                return Err(format!(
+                    "evidence has multiple approved task contracts; select one explicitly: {evidence_id}"
+                ));
+            }
+            contract.contract_id().clone()
+        }
+    };
+    let contract = project
+        .document
+        .contracts()
+        .get(&task_id)
+        .ok_or_else(|| format!("task is unknown: {task_id}"))?;
+    if contract.status() != ContractStatus::Approved {
+        return Err(format!("task is not approved: {task_id}"));
+    }
+    if contract
+        .evidence()
+        .is_none_or(|evidence| evidence.evidence_id != evidence_id)
+    {
+        return Err(format!(
+            "task contract does not belong to evidence: {task_id}"
+        ));
+    }
+    let annotated_asset_ref = annotated_asset_ref
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            contract
+                .targets()
+                .first()
+                .map(|target| target.crop_ref.clone())
+        })
+        .ok_or_else(|| {
+            "approved contract has no target crop to use as annotated image".to_string()
+        })?;
+    let receipt = publish_export_bundle(
+        &project,
+        &ExportRequest {
+            evidence_id: evidence_id.clone(),
+            task_id: Some(task_id.clone()),
+            annotated_asset_ref,
+        },
+        output_dir,
+        generated_at_ms,
+    )
+    .map_err(|error| format!("project export failed: {error}"))?;
+    Ok(ProjectExportView {
+        revision: project.revision,
+        task_id: task_id.to_string(),
+        evidence_id: evidence_id.to_string(),
+        output_dir: receipt.output_dir.to_string_lossy().into_owned(),
+        manifest_path: receipt.manifest_path.to_string_lossy().into_owned(),
+        clipboard_text: receipt.clipboard_text,
+    })
+}
+
 fn project_dir_from_input(project_dir: &str) -> Result<&Path, String> {
     let project_dir = project_dir.trim();
     if project_dir.is_empty() {
         return Err("project directory must not be empty".into());
     }
     Ok(Path::new(project_dir))
+}
+
+fn output_dir_from_input(output_dir: &str) -> Result<&Path, String> {
+    let output_dir = output_dir.trim();
+    if output_dir.is_empty() {
+        return Err("export output directory must not be empty".into());
+    }
+    Ok(Path::new(output_dir))
+}
+
+fn current_unix_ms() -> Result<i64, String> {
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| error.to_string())?
+        .as_millis();
+    i64::try_from(now_ms).map_err(|_| "system time is out of range".to_string())
 }
 
 fn save_project_input(
@@ -716,12 +1175,7 @@ fn save_project(
     state: State<'_, ShellState>,
     project_dir: String,
 ) -> Result<SaveProjectView, String> {
-    let now_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|error| error.to_string())?
-        .as_millis();
-    let now_ms = i64::try_from(now_ms).map_err(|_| "system time is out of range".to_string())?;
-    save_project_input(&state, &project_dir, now_ms)
+    save_project_input(&state, &project_dir, current_unix_ms()?)
 }
 
 #[tauri::command]
@@ -747,6 +1201,86 @@ fn compare_project_versions(
         project_dir_from_input(&project_dir)?,
         left_version_id.trim(),
         right_version_id.trim(),
+    )
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+fn preview_project_contract(
+    project_dir: String,
+    task_id: String,
+    version_id: String,
+    goal: String,
+    target_ids: Vec<String>,
+    operation_kind: String,
+    forbidden: String,
+    completion_kind: String,
+    completion_expected: String,
+) -> Result<ProjectContractPreviewView, String> {
+    preview_project_contract_snapshot(
+        project_dir_from_input(&project_dir)?,
+        &ContractDraftParams {
+            task_id: &task_id,
+            version_id: &version_id,
+            goal: &goal,
+            target_ids: &target_ids,
+            operation_kind: &operation_kind,
+            forbidden: &forbidden,
+            completion_kind: &completion_kind,
+            completion_expected: &completion_expected,
+        },
+        current_unix_ms()?,
+    )
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+fn approve_project_contract(
+    project_dir: String,
+    task_id: String,
+    version_id: String,
+    goal: String,
+    target_ids: Vec<String>,
+    operation_kind: String,
+    forbidden: String,
+    completion_kind: String,
+    completion_expected: String,
+    approved_by: String,
+) -> Result<ProjectReplayView, String> {
+    approve_project_contract_snapshot(
+        project_dir_from_input(&project_dir)?,
+        &ContractDraftParams {
+            task_id: &task_id,
+            version_id: &version_id,
+            goal: &goal,
+            target_ids: &target_ids,
+            operation_kind: &operation_kind,
+            forbidden: &forbidden,
+            completion_kind: &completion_kind,
+            completion_expected: &completion_expected,
+        },
+        if approved_by.trim().is_empty() {
+            "local_user"
+        } else {
+            approved_by.trim()
+        },
+        current_unix_ms()?,
+    )
+}
+
+#[tauri::command]
+fn export_project_bundle(
+    project_dir: String,
+    output_dir: String,
+    task_id: String,
+    annotated_asset_ref: String,
+) -> Result<ProjectExportView, String> {
+    export_project_bundle_snapshot(
+        project_dir_from_input(&project_dir)?,
+        output_dir_from_input(&output_dir)?,
+        Some(task_id.as_str()),
+        Some(annotated_asset_ref.as_str()),
+        current_unix_ms()?,
     )
 }
 
@@ -1498,6 +2032,9 @@ fn main() {
             open_project,
             replay_project_version,
             compare_project_versions,
+            preview_project_contract,
+            approve_project_contract,
+            export_project_bundle,
             get_autostart_enabled,
             set_autostart_enabled
         ])
@@ -1709,8 +2246,6 @@ mod tests {
 
     #[test]
     fn save_project_round_trips_evidence_corrections_and_refined_masks() {
-        use sha2::{Digest, Sha256};
-
         let state = frozen_state();
         let (original_evidence, original_structure, frozen_assets, original_frame) = {
             let frozen = state.frozen.lock().unwrap();
@@ -1996,6 +2531,176 @@ mod tests {
         let error = compare_project_versions_snapshot(&project_dir, "v1", "v9").unwrap_err();
         assert!(error.contains("unknown version"), "{error}");
         assert_eq!(ProjectStore::list_revisions(&project_dir).unwrap(), [1, 2]);
+    }
+
+    #[test]
+    fn project_contract_preview_approval_and_export_round_trip() {
+        use supernova_export_bundle::{StructureBundleManifest, validate_manifest};
+
+        let state = frozen_state();
+        let mask_ref = {
+            let frozen = state.frozen.lock().unwrap();
+            frozen
+                .as_ref()
+                .unwrap()
+                .artifacts
+                .assets
+                .keys()
+                .find(|path| path.starts_with("assets/masks/"))
+                .unwrap()
+                .clone()
+        };
+        let base_mask = {
+            let frozen = state.frozen.lock().unwrap();
+            frozen.as_ref().unwrap().artifacts.assets[&mask_ref].clone()
+        };
+        let mut refined = RefinedMask::from_grayscale_png(&mask_ref, &base_mask).unwrap();
+        let alpha = refined.alpha()[0];
+        refined
+            .set_alpha(0, 0, if alpha == 255 { 0 } else { 255 })
+            .unwrap();
+        let expected_refined_png = refined.to_grayscale_png().unwrap();
+        state
+            .refined_masks
+            .lock()
+            .unwrap()
+            .insert(mask_ref.clone(), refined);
+
+        let temp = tempfile::tempdir().unwrap();
+        let project_dir = temp.path().join("contract-project");
+        save_project_snapshot(&state, &project_dir, 1_700_000_000_000).unwrap();
+
+        let empty_targets: Vec<String> = Vec::new();
+        let incomplete = ContractDraftParams {
+            task_id: "task_incomplete",
+            version_id: "v1",
+            goal: "",
+            target_ids: &empty_targets,
+            operation_kind: "",
+            forbidden: "",
+            completion_kind: "",
+            completion_expected: "",
+        };
+        let preview = preview_project_contract_snapshot(&project_dir, &incomplete, 1).unwrap();
+        assert_eq!(preview.status, "requires_clarification");
+        assert!(preview.issues.iter().any(|issue| issue == "MissingGoal"));
+        assert!(preview.issues.iter().any(|issue| issue == "MissingTargets"));
+        assert_eq!(ProjectStore::list_revisions(&project_dir).unwrap(), [1]);
+
+        let targets = vec!["ax:save".to_string()];
+        let complete = ContractDraftParams {
+            task_id: "task_save",
+            version_id: "v1",
+            goal: "Activate Save",
+            target_ids: &targets,
+            operation_kind: "activate",
+            forbidden: "Do not submit payment",
+            completion_kind: "state_equals",
+            completion_expected: "enabled",
+        };
+        let preview = preview_project_contract_snapshot(&project_dir, &complete, 2).unwrap();
+        assert_eq!(preview.status, "draft");
+        assert!(preview.issues.is_empty());
+        assert_eq!(preview.goal.as_deref(), Some("Activate Save"));
+        assert_eq!(preview.target_ids, ["ax:save"]);
+        assert_eq!(preview.operation.as_deref(), Some("activate"));
+        assert_eq!(ProjectStore::list_revisions(&project_dir).unwrap(), [1]);
+
+        let replay =
+            approve_project_contract_snapshot(&project_dir, &complete, "local_user", 3).unwrap();
+        assert_eq!(replay.revision, 2);
+        assert_eq!(replay.contracts.len(), 1);
+        assert_eq!(replay.contracts[0].task_id, "task_save");
+        assert_eq!(replay.contracts[0].status, "approved");
+        assert_eq!(
+            replay.contracts[0].approved_by.as_deref(),
+            Some("local_user")
+        );
+        assert_eq!(ProjectStore::list_revisions(&project_dir).unwrap(), [1, 2]);
+        let error = approve_project_contract_snapshot(&project_dir, &complete, "local_user", 4)
+            .unwrap_err();
+        assert!(error.contains("duplicate contract id"), "{error}");
+        assert_eq!(ProjectStore::list_revisions(&project_dir).unwrap(), [1, 2]);
+
+        let output_dir = temp.path().join("portable-bundle");
+        let exported =
+            export_project_bundle_snapshot(&project_dir, &output_dir, None, None, 5).unwrap();
+        assert_eq!(exported.revision, 2);
+        assert_eq!(exported.task_id, "task_save");
+        assert!(exported.clipboard_text.contains("Activate Save"));
+        for required in [
+            "manifest.json",
+            "structure.json",
+            "task.json",
+            "task.md",
+            "annotated.png",
+        ] {
+            assert!(output_dir.join(required).exists(), "missing {required}");
+        }
+
+        let saved = ProjectStore::load(&project_dir).unwrap();
+        let archived = saved
+            .document
+            .archive()
+            .get(saved.document.archive().evidence_ids().next().unwrap())
+            .unwrap();
+        let primary = archived
+            .snapshot()
+            .frames()
+            .iter()
+            .find(|frame| &frame.frame_id == archived.snapshot().primary_frame_id())
+            .unwrap();
+        let raw_frame = &saved.assets[&primary.asset_ref];
+        assert_eq!(
+            std::fs::read(output_dir.join(&primary.asset_ref)).unwrap(),
+            *raw_frame
+        );
+        let derived_ref = format!(
+            "assets/masks/refined/{}",
+            mask_ref.strip_prefix("assets/masks/").unwrap()
+        );
+        assert_eq!(
+            std::fs::read(output_dir.join(&derived_ref)).unwrap(),
+            expected_refined_png
+        );
+        let task_json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(output_dir.join("task.json")).unwrap()).unwrap();
+        let bare_hash = format!("{:x}", Sha256::digest(raw_frame));
+        assert_eq!(
+            task_json["evidence"]["primary_asset_ref"],
+            primary.asset_ref
+        );
+        assert_eq!(task_json["evidence"]["primary_asset_sha256"], bare_hash);
+        assert_eq!(
+            task_json["evidence"]["frames"][0]["frame_hash"],
+            primary.frame_hash
+        );
+        assert_ne!(primary.frame_hash, bare_hash);
+        let manifest: StructureBundleManifest =
+            serde_json::from_slice(&std::fs::read(&exported.manifest_path).unwrap()).unwrap();
+        validate_manifest(&manifest).unwrap();
+        assert!(
+            manifest
+                .files
+                .iter()
+                .any(|file| file.path == primary.asset_ref)
+        );
+        assert!(manifest.files.iter().any(|file| file.path == derived_ref));
+
+        let error =
+            export_project_bundle_snapshot(&project_dir, &output_dir, None, None, 6).unwrap_err();
+        assert!(error.contains("already exists"), "{error}");
+        let missing_output = temp.path().join("missing-task-bundle");
+        let error = export_project_bundle_snapshot(
+            &project_dir,
+            &missing_output,
+            Some("task_missing"),
+            None,
+            7,
+        )
+        .unwrap_err();
+        assert!(error.contains("task is unknown"), "{error}");
+        assert!(!missing_output.exists());
     }
 
     #[test]

@@ -25,6 +25,7 @@ All notable changes use semantic versions. This project is currently pre-1.0 and
 - Added explicit local project saving in the shell. One click writes the frozen capture frames, observed structure, crop/mask assets, correction layer, and derived mask PNGs through `ProjectStore`, reloads the new revision for verification, and reports the revision, path, and counts. Empty directories, missing frozen state or assets, capture frame hash mismatches, and locked projects fail without replacing the latest revision.
 - Added read-only offline project opening in the shell. `open_project` loads the latest local revision, replays its current version with the stored correction layer, and displays evidence, version generation metadata, asset/correction/refined-mask counts, and the effective observed tree without invoking screen capture. Empty, missing, or corrupted projects fail explicitly.
 - Added offline version replay and comparison in the shell. Opened projects list stored versions, let the user switch the read-only view while keeping the stored current pointer visible, and compare any two versions for ancestry and added, removed, or changed targets and unknowns. Unknown version IDs fail explicitly and replay never mutates the saved project.
+- Added a native task-contract form and portable export flow. Users can preview draft completeness before approval, approve and save a contract into a new project revision, then export a self-contained bundle with manifest, structure/version/correction JSON, task JSON/Markdown, annotated crop/mask, raw capture frames, observed assets, and refined masks. The exported task evidence keeps bare asset SHA-256 separate from capture frame hashes and returns Markdown for manual copy.
 
 ### Verified
 
@@ -34,6 +35,7 @@ All notable changes use semantic versions. This project is currently pre-1.0 and
 ### Fixed
 
 - Project save and export fixtures now distinguish capture frame hashes (width + height + RGBA bytes) from contract primary-asset SHA-256 (raw bytes), so real captured frames pass project-store validation instead of failing `FrameHashMismatch`.
+- Portable export now accepts non-empty RGBA byte payloads for `frames/*.rgba` assets instead of rejecting real capture frames as unsupported images; annotated images and observed crop/mask assets still require valid image signatures.
 - macOS capture privacy now treats `kCGWindowSharingNone` (`0`) as protected, `ReadOnly` (`1`) and `ReadWrite` (`2`) as readable, and missing or undocumented values as unknown/fail-closed. `ReadOnly` is normal for capturable application windows and previously caused a real TextEdit window to be incorrectly blocked.
 
 ## v0.1.0-alpha.2 - 2026-12-22

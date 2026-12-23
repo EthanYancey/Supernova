@@ -196,6 +196,13 @@ pub fn publish(
     if let Some(evidence) = contract.evidence() {
         referenced_assets.insert(evidence.primary_asset_ref.clone());
     }
+    referenced_assets.extend(
+        project
+            .assets
+            .keys()
+            .filter(|path| path.starts_with("assets/masks/refined/"))
+            .cloned(),
+    );
     for path in referenced_assets {
         validate_relative_path(&path)?;
         if RESERVED_PATHS.contains(&path.as_str()) {
@@ -205,7 +212,7 @@ pub fn publish(
             .assets
             .get(&path)
             .ok_or_else(|| ExportError::MissingRequiredAsset(path.clone()))?;
-        validate_image_asset(&path, bytes)?;
+        validate_bundle_asset(&path, bytes)?;
         insert_bundle_asset(&mut files, &mut output_paths, &path, bytes)?;
     }
 
@@ -285,7 +292,22 @@ fn validate_selected_contract(
 
 fn validate_image_asset(path: &str, bytes: &[u8]) -> Result<(), ExportError> {
     let extension = image_extension(path)?;
-    let signature_matches = match extension.as_str() {
+    validate_image_bytes(path, &extension, bytes)
+}
+
+fn validate_bundle_asset(path: &str, bytes: &[u8]) -> Result<(), ExportError> {
+    let extension = bundle_asset_extension(path)?;
+    if extension == "rgba" {
+        if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
+            return Err(ExportError::InvalidAssetContent(path.into()));
+        }
+        return Ok(());
+    }
+    validate_image_bytes(path, &extension, bytes)
+}
+
+fn validate_image_bytes(path: &str, extension: &str, bytes: &[u8]) -> Result<(), ExportError> {
+    let signature_matches = match extension {
         "png" => bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]),
         "jpg" | "jpeg" => bytes.starts_with(&[0xff, 0xd8, 0xff]),
         "webp" => bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
@@ -299,12 +321,21 @@ fn validate_image_asset(path: &str, bytes: &[u8]) -> Result<(), ExportError> {
 
 fn image_extension(path: &str) -> Result<String, ExportError> {
     const ALLOWED: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
+    asset_extension(path, &ALLOWED)
+}
+
+fn bundle_asset_extension(path: &str) -> Result<String, ExportError> {
+    const ALLOWED: [&str; 5] = ["png", "jpg", "jpeg", "webp", "rgba"];
+    asset_extension(path, &ALLOWED)
+}
+
+fn asset_extension(path: &str, allowed: &[&str]) -> Result<String, ExportError> {
     let extension = Path::new(path)
         .extension()
         .and_then(|value| value.to_str())
         .map(str::to_ascii_lowercase);
     match extension {
-        Some(extension) if ALLOWED.contains(&extension.as_str()) => Ok(extension),
+        Some(extension) if allowed.contains(&extension.as_str()) => Ok(extension),
         _ => Err(ExportError::UnsupportedAssetType(path.into())),
     }
 }
@@ -466,7 +497,7 @@ pub fn validate_manifest(manifest: &StructureBundleManifest) -> Result<(), Expor
     for file in &manifest.files {
         validate_relative_path(&file.path)?;
         if !RESERVED_PATHS.contains(&file.path.as_str()) {
-            image_extension(&file.path)?;
+            bundle_asset_extension(&file.path)?;
         }
         if !paths.insert(file.path.to_ascii_lowercase()) {
             return Err(ExportError::DuplicateManifestPath(file.path.clone()));
@@ -548,22 +579,30 @@ mod tests {
     }
 
     fn base_project() -> (LoadedProject, EvidenceId, TaskId, Vec<u8>) {
-        let evidence_bytes = png(1);
+        base_project_with_frame("evidence.png", png(1), 1440, 900)
+    }
+
+    fn base_project_with_frame(
+        frame_asset_ref: &str,
+        evidence_bytes: Vec<u8>,
+        width: u32,
+        height: u32,
+    ) -> (LoadedProject, EvidenceId, TaskId, Vec<u8>) {
         let asset_hash = hash(&evidence_bytes);
-        let frame_hash = frame_hash(1440, 900, &evidence_bytes);
+        let frame_hash = frame_hash(width, height, &evidence_bytes);
         let primary = FrameId::new("frame-1").unwrap();
         let snapshot = EvidenceSnapshot::freeze(
             primary.clone(),
             vec![EvidenceFrame {
                 frame_id: primary.clone(),
                 captured_at_ms: 1,
-                width: 1440,
-                height: 900,
+                width,
+                height,
                 scale: 2.0,
                 display_id: "main".into(),
                 source_window: None,
                 frame_hash: frame_hash.clone(),
-                asset_ref: "evidence.png".into(),
+                asset_ref: frame_asset_ref.into(),
             }],
             2,
             "privacy-v1",
@@ -660,8 +699,8 @@ mod tests {
                     evidence_id: evidence_id.clone(),
                     evidence_hash,
                     primary_frame_id: primary.clone(),
-                    primary_size: Size::new(1440, 900).unwrap(),
-                    primary_asset_ref: "evidence.png".into(),
+                    primary_size: Size::new(width, height).unwrap(),
+                    primary_asset_ref: frame_asset_ref.into(),
                     primary_asset_sha256: asset_hash,
                     coordinate_space: CoordinateSpace::NormalizedTopLeft,
                     frames: vec![FrameCitation {
@@ -678,7 +717,7 @@ mod tests {
 
         let assets = vec![
             ProjectAsset {
-                path: "evidence.png".into(),
+                path: frame_asset_ref.into(),
                 bytes: evidence_bytes.clone(),
             },
             ProjectAsset {
@@ -692,6 +731,10 @@ mod tests {
             ProjectAsset {
                 path: "assets/mask.png".into(),
                 bytes: png(7),
+            },
+            ProjectAsset {
+                path: "assets/masks/refined/contrast-v1/button.png".into(),
+                bytes: png(0x12),
             },
             ProjectAsset {
                 path: "other-evidence.png".into(),
@@ -748,6 +791,10 @@ mod tests {
         assert!(!output.join("annotations/evB.png").exists());
         assert!(output.join("assets/crop.png").exists());
         assert_eq!(
+            std::fs::read(output.join("assets/masks/refined/contrast-v1/button.png")).unwrap(),
+            png(0x12)
+        );
+        assert_eq!(
             std::fs::read(output.join("evidence.png")).unwrap(),
             evidence_bytes
         );
@@ -783,6 +830,49 @@ mod tests {
         std::fs::rename(&output, &moved).unwrap();
         assert!(moved.join("manifest.json").exists());
         assert!(moved.join("task.md").exists());
+    }
+
+    #[test]
+    fn exports_real_raw_rgba_capture_frame_and_rejects_malformed_raw_data() {
+        let raw_frame = (0..4 * 3 * 4).map(|value| value as u8).collect::<Vec<_>>();
+        let (loaded, evidence_id, task_id, raw_frame) =
+            base_project_with_frame("frames/capture.rgba", raw_frame, 4, 3);
+        let root = tempfile::tempdir().unwrap();
+        let output = root.path().join("raw-capture.supernova-bundle");
+        let receipt = publish(
+            &loaded,
+            &ExportRequest {
+                evidence_id,
+                task_id: Some(task_id),
+                annotated_asset_ref: "annotated.png".into(),
+            },
+            &output,
+            20,
+        )
+        .unwrap();
+
+        assert_eq!(
+            std::fs::read(output.join("frames/capture.rgba")).unwrap(),
+            raw_frame
+        );
+        assert!(output.join("annotated.png").exists());
+        let manifest: StructureBundleManifest =
+            serde_json::from_slice(&std::fs::read(&receipt.manifest_path).unwrap()).unwrap();
+        validate_manifest(&manifest).unwrap();
+        assert!(
+            manifest
+                .files
+                .iter()
+                .any(|file| file.path == "frames/capture.rgba")
+        );
+        assert!(matches!(
+            validate_bundle_asset("frames/broken.rgba", &[0, 1, 2]),
+            Err(ExportError::InvalidAssetContent(_))
+        ));
+        assert!(matches!(
+            validate_image_asset("frames/capture.rgba", &[0; 16]),
+            Err(ExportError::UnsupportedAssetType(_))
+        ));
     }
 
     #[test]

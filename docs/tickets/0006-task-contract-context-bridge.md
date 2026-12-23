@@ -33,6 +33,10 @@
 - 文件包含 `manifest.json`、`task.json`、`task.md`、证据图和 `assets/`；包可整体移动。
 - 独立消费者只读任务卡即可理解，无需 SDK、MCP 或服务端；执行前仍必须重新检查当前页面。
 
+## 实现记录
+
+- 原生 `supernova-shell` 已接入声明式合同表单：从已保存项目的指定版本与观察几何生成目标引用和 `TaskEvidence`，表单字段固定记录为 `user_provided`，证据来源保持 `observed`。`preview_project_contract` 返回 `draft/requires_clarification` 与缺失项；`approve_project_contract` 仅在合同完整且用户点击后批准，并把合同写入新的项目 revision。便携导出同时生成 `task.json` 和由其派生的 `task.md`，UI 展示可复制的 Markdown；系统剪贴板写入仍待接入。
+
 ## 风险
 
 **高，one-way-door。** 公开合同兼容性、动作语义、下游理解和误执行边界都会影响生态与用户信任。

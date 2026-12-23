@@ -39,6 +39,15 @@
     #project-version { width: 100%; }
     #project-compare-status { min-height: 1.2em; margin: 8px 0 0; color: #9eabc1; font-size: 12px; }
     #project-node-list { display: grid; gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; }
+    #contract-panel, #export-panel { margin-top: 14px; padding: 12px; border: 1px solid #34405a; border-radius: 10px; background: #10131a; }
+    #contract-panel[hidden], #export-panel[hidden] { display: none; }
+    #contract-panel h3, #export-panel h3 { margin: 0 0 8px; font-size: 14px; }
+    #contract-panel p, #export-panel p { margin: 8px 0 0; font-size: 12px; color: #9eabc1; overflow-wrap: anywhere; }
+    #contract-panel input, #contract-panel select, #export-output, #export-contract { box-sizing: border-box; flex: 1; min-width: 0; padding: 6px; border: 1px solid #4a5b7a; border-radius: 6px; background: #171d29; color: inherit; }
+    #contract-status, #export-status { min-height: 1.2em; }
+    #project-contract-list { display: grid; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; }
+    #export-clipboard { margin: 8px 0 0; padding: 10px; max-height: 180px; overflow: auto; border: 1px solid #34405a; border-radius: 8px; background: #171d29; color: #c8d2e4; font-size: 12px; white-space: pre-wrap; }
+    #export-clipboard[hidden] { display: none; }
     #structure { margin-top: 16px; padding-top: 14px; border-top: 1px solid #34405a; }
     #structure[hidden] { display: none; }
     #structure h2 { margin: 0 0 6px; font-size: 16px; }
@@ -103,6 +112,64 @@
         <button id="compare-versions" type="button">Compare</button>
       </div>
       <p id="project-compare-status" role="status"></p>
+      <ul id="project-contract-list" aria-label="Approved or saved task contracts"></ul>
+      <div id="contract-panel" hidden>
+        <h3>Task Contract</h3>
+        <div class="node-row">
+          <input id="contract-id" type="text" placeholder="Task ID (letters, digits, - or _)" aria-label="Task contract ID">
+        </div>
+        <div class="node-row">
+          <input id="contract-goal" type="text" placeholder="Goal in your own words" aria-label="Task goal">
+        </div>
+        <div class="node-row">
+          <input id="contract-targets" type="text" placeholder="Observed target IDs, comma-separated" aria-label="Contract target IDs">
+        </div>
+        <div class="node-row">
+          <select id="contract-operation" aria-label="Contract operation">
+            <option value="">Select operation</option>
+            <option value="inspect">Inspect</option>
+            <option value="locate">Locate</option>
+            <option value="activate">Activate</option>
+            <option value="toggle">Toggle</option>
+            <option value="set_value">Set value</option>
+            <option value="select">Select</option>
+            <option value="scroll">Scroll</option>
+            <option value="drag">Drag</option>
+            <option value="annotate">Annotate</option>
+          </select>
+        </div>
+        <div class="node-row">
+          <input id="contract-forbidden" type="text" placeholder="Explicit forbidden action or boundary" aria-label="Forbidden action">
+        </div>
+        <div class="node-row">
+          <select id="contract-completion" aria-label="Completion criterion">
+            <option value="state_equals">State equals</option>
+            <option value="object_exists">Object exists</option>
+            <option value="manual_confirmation">Manual confirmation</option>
+          </select>
+          <input id="contract-expected" type="text" placeholder="Expected state or confirmation (first target)" aria-label="Completion expectation">
+        </div>
+        <div class="actions" id="contract-actions">
+          <button id="contract-preview" type="button">Preview Draft</button>
+          <button id="contract-approve" type="button">Approve &amp; Save</button>
+        </div>
+        <p id="contract-status" role="status"></p>
+      </div>
+      <div id="export-panel" hidden>
+        <h3>Portable Export</h3>
+        <p>Export requires an approved task contract. The bundle contains structure JSON, task JSON/Markdown, annotated crop/mask, raw capture frames, observed assets, and refined masks.</p>
+        <div class="node-row">
+          <select id="export-contract" aria-label="Approved contract to export"></select>
+        </div>
+        <div class="node-row">
+          <input id="export-output" type="text" placeholder="/path/to/new-export-directory" aria-label="Portable export output directory">
+        </div>
+        <div class="actions" id="export-actions">
+          <button id="export-bundle" type="button">Export Bundle</button>
+        </div>
+        <p id="export-status" role="status"></p>
+        <pre id="export-clipboard" hidden></pre>
+      </div>
       <ul id="project-node-list"></ul>
     </section>
     <section id="structure" aria-label="Latest observed structure" hidden>
@@ -198,6 +265,24 @@
     const compareVersions = document.querySelector('#compare-versions');
     const compareStatus = document.querySelector('#project-compare-status');
     const projectNodeList = document.querySelector('#project-node-list');
+    const projectContractList = document.querySelector('#project-contract-list');
+    const contractPanel = document.querySelector('#contract-panel');
+    const contractId = document.querySelector('#contract-id');
+    const contractGoal = document.querySelector('#contract-goal');
+    const contractTargets = document.querySelector('#contract-targets');
+    const contractOperation = document.querySelector('#contract-operation');
+    const contractForbidden = document.querySelector('#contract-forbidden');
+    const contractCompletion = document.querySelector('#contract-completion');
+    const contractExpected = document.querySelector('#contract-expected');
+    const contractPreview = document.querySelector('#contract-preview');
+    const contractApprove = document.querySelector('#contract-approve');
+    const contractStatus = document.querySelector('#contract-status');
+    const exportPanel = document.querySelector('#export-panel');
+    const exportContract = document.querySelector('#export-contract');
+    const exportOutput = document.querySelector('#export-output');
+    const exportBundle = document.querySelector('#export-bundle');
+    const exportStatus = document.querySelector('#export-status');
+    const exportClipboard = document.querySelector('#export-clipboard');
     const autostart = document.querySelector('#autostart');
     const autostartNote = document.querySelector('#autostart-note');
     const structurePanel = document.querySelector('#structure');
@@ -295,6 +380,15 @@
       compareVersions.disabled = true;
       compareStatus.textContent = '';
       projectNodeList.replaceChildren();
+      projectContractList.replaceChildren();
+      contractPanel.hidden = true;
+      contractStatus.textContent = '';
+      exportPanel.hidden = true;
+      exportContract.replaceChildren();
+      exportBundle.disabled = true;
+      exportStatus.textContent = '';
+      exportClipboard.hidden = true;
+      exportClipboard.textContent = '';
       latestReplay = null;
       openedProjectDir = '';
     }
@@ -322,6 +416,31 @@
       }
       compareVersions.disabled = view.availableVersions.length < 2;
       compareStatus.textContent = view.availableVersions.length < 2 ? 'Save another version to compare.' : '';
+      projectContractList.replaceChildren(...view.contracts.map(contract => treeItem(
+        `${contract.taskId} · ${contract.status}`,
+        `${contract.operation || 'no operation'} · target(s) ${contract.targetIds.join(', ') || 'none'}${contract.approvedBy ? ` · approved by ${contract.approvedBy}` : ''}`,
+      )));
+      contractPanel.hidden = false;
+      contractStatus.textContent = '';
+      const observedIds = view.structure.nodes.map(node => node.targetId);
+      const currentTargets = parseIds(contractTargets.value);
+      if (currentTargets.length === 0 || !currentTargets.every(id => observedIds.includes(id))) {
+        contractTargets.value = observedIds[0] || '';
+      }
+      exportPanel.hidden = false;
+      const approvedContracts = view.contracts.filter(contract => contract.status === 'approved');
+      exportContract.replaceChildren(...approvedContracts.map(contract => {
+        const option = document.createElement('option');
+        option.value = contract.taskId;
+        option.textContent = `${contract.taskId} · ${contract.goal || 'no goal'}`;
+        return option;
+      }));
+      exportBundle.disabled = approvedContracts.length === 0;
+      exportStatus.textContent = approvedContracts.length === 0
+        ? 'Approve a task contract before export. No approved contract is available.'
+        : `Loaded revision ${view.revision}; export writes a new directory.`;
+      exportClipboard.hidden = true;
+      exportClipboard.textContent = '';
       projectNodeList.replaceChildren(
         ...view.structure.nodes.map(node => treeItem(
           node.label || node.role || node.targetId,
@@ -656,6 +775,76 @@
         compareStatus.textContent = `Comparison rejected: ${error}`;
       } finally {
         compareVersions.disabled = (latestReplay?.availableVersions.length || 0) < 2;
+      }
+    });
+    function contractFormPayload() {
+      return {
+        projectDir: openedProjectDir,
+        taskId: contractId.value.trim(),
+        versionId: latestReplay?.selectedVersionId || '',
+        goal: contractGoal.value,
+        targetIds: parseIds(contractTargets.value),
+        operationKind: contractOperation.value,
+        forbidden: contractForbidden.value,
+        completionKind: contractCompletion.value,
+        completionExpected: contractExpected.value,
+      };
+    }
+    contractPreview.addEventListener('click', async () => {
+      if (!openedProjectDir) return;
+      contractPreview.disabled = true;
+      try {
+        const result = await tauri.core.invoke('preview_project_contract', contractFormPayload());
+        contractStatus.textContent = result.issues.length === 0
+          ? `Draft ${result.taskId} is complete and ready for approval: ${result.goal} · ${result.operation} · ${result.targetIds.join(', ')}.`
+          : `Draft ${result.taskId} requires clarification: ${result.issues.join(', ')}.`;
+      } catch (error) {
+        contractStatus.textContent = `Draft rejected: ${error}`;
+      } finally {
+        contractPreview.disabled = false;
+      }
+    });
+    contractApprove.addEventListener('click', async () => {
+      if (!openedProjectDir) return;
+      contractApprove.disabled = true;
+      try {
+        const payload = contractFormPayload();
+        const result = await tauri.core.invoke('approve_project_contract', {
+          ...payload,
+          approvedBy: 'local_user',
+        });
+        renderProjectReplay(result);
+        contractId.value = '';
+        contractStatus.textContent = `Approved ${payload.taskId} and saved revision ${result.revision}.`;
+        projectStatus.textContent = `Saved approved contract ${payload.taskId} in revision ${result.revision}.`;
+      } catch (error) {
+        contractStatus.textContent = `Approval rejected: ${error}`;
+      } finally {
+        contractApprove.disabled = false;
+      }
+    });
+    exportBundle.addEventListener('click', async () => {
+      if (!openedProjectDir || !exportContract.value) return;
+      const outputDir = exportOutput.value.trim();
+      if (!outputDir) {
+        exportStatus.textContent = 'Enter a new local output directory before exporting.';
+        return;
+      }
+      exportBundle.disabled = true;
+      try {
+        const result = await tauri.core.invoke('export_project_bundle', {
+          projectDir: openedProjectDir,
+          outputDir,
+          taskId: exportContract.value,
+          annotatedAssetRef: '',
+        });
+        exportStatus.textContent = `Exported ${result.taskId} from revision ${result.revision} to ${result.outputDir}. Manifest: ${result.manifestPath}`;
+        exportClipboard.textContent = result.clipboardText;
+        exportClipboard.hidden = false;
+      } catch (error) {
+        exportStatus.textContent = `Export rejected: ${error}`;
+      } finally {
+        exportBundle.disabled = !latestReplay?.contracts.some(contract => contract.status === 'approved');
       }
     });
     async function loadAutostart() {
