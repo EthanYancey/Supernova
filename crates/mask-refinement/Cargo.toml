@@ -1,0 +1,13 @@
+[package]
+name = "supernova-mask-refinement"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+png = "0.18"
+serde.workspace = true
+supernova-model = { path = "../model" }
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

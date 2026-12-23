@@ -18,6 +18,7 @@ members = [
   "crates/project-store",
   "crates/structure",
   "crates/inference",
+  "crates/mask-refinement",
   "crates/versioning",
   "crates/corrections",
   "crates/task-contract",

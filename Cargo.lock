@@ -3931,6 +3931,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "supernova-mask-refinement"
+version = "0.1.0-alpha.2"
+dependencies = [
+ "png",
+ "serde",
+ "serde_json",
+ "supernova-model",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "supernova-model"
 version = "0.1.0-alpha.2"
 dependencies = [
@@ -4023,6 +4034,8 @@ version = "0.1.0-alpha.2"
 dependencies = [
  "serde",
  "supernova-capture",
+ "supernova-inference",
+ "supernova-observation",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",

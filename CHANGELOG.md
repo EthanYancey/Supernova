@@ -12,6 +12,7 @@ All notable changes use semantic versions. This project is currently pre-1.0 and
 - Added the minimal `supernova-shell` Tauri 2 desktop window and system tray. The window binds live status and controls; closing it hides to the tray so capture status stays visible. The tray icon changes color with capture state and exposes Pause, Resume, Clear, Show, and Quit actions.
 - Added an explicit opt-in Start Supernova at login setting. It is default-off and only changes the OS login registration after the user toggles it.
 - Added a Freeze control to the minimal shell. It freezes the current capture, builds the deterministic accessibility-first observed structure and PNG assets, keeps the latest snapshot in memory until the next freeze, Clear Buffer, or exit, and displays evidence, frame, object, unknown-region, and asset counts. Pixels are not persisted.
+- Added the `supernova-mask-refinement` core for derived grayscale mask/alpha cleanup. Edits preserve the base alpha, always carry `user_provided` provenance, validate bounds and PNG format, and reject tampered serialized masks.
 
 ### Verified
 
