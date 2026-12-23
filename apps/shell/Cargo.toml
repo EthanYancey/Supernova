@@ -8,6 +8,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 serde.workspace = true
+supernova-archive = { path = "../../crates/archive" }
 supernova-capture = { path = "../../crates/capture" }
 supernova-corrections = { path = "../../crates/corrections" }
 supernova-evidence = { path = "../../crates/evidence" }
@@ -27,5 +28,4 @@ tauri-plugin-clipboard-manager = "2.5.0"
 
 [dev-dependencies]
 serde_json.workspace = true
-supernova-archive = { path = "../../crates/archive" }
 tempfile.workspace = true

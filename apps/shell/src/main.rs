@@ -8,6 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use supernova_archive::ArchivedEvidence;
 use supernova_capture::{CaptureController, CapturePolicy, CaptureStatus, PrivacyPolicy};
 use supernova_corrections::{
     CorrectionLayer, CorrectionOperation, CorrectionRecord, CorrectionSource, PatchId,
@@ -473,12 +474,62 @@ struct ContractDraftParams<'a> {
     completion_expected: &'a str,
 }
 
+fn namespaced_asset_ref(evidence_id: &str, path: &str) -> String {
+    match path.strip_prefix("assets/") {
+        Some(suffix) => format!("assets/evidence/{evidence_id}/{suffix}"),
+        None => path.to_owned(),
+    }
+}
+
+fn namespace_structure_refs(structure: &mut ObservedStructure, evidence_id: &str) {
+    for node in structure.nodes.values_mut() {
+        node.mask_ref = namespaced_asset_ref(evidence_id, &node.mask_ref);
+        node.crop_ref = namespaced_asset_ref(evidence_id, &node.crop_ref);
+    }
+    for unknown in structure.unknowns.values_mut() {
+        unknown.mask_ref = namespaced_asset_ref(evidence_id, &unknown.mask_ref);
+    }
+}
+
+fn refined_mask_prefix(structure: &ObservedStructure, evidence_id: &str) -> String {
+    let namespace = format!("assets/evidence/{evidence_id}/");
+    let namespaced =
+        structure.nodes.values().any(|node| {
+            node.mask_ref.starts_with(&namespace) || node.crop_ref.starts_with(&namespace)
+        }) || structure
+            .unknowns
+            .values()
+            .any(|unknown| unknown.mask_ref.starts_with(&namespace));
+    if namespaced {
+        format!("{namespace}masks/refined/")
+    } else {
+        "assets/masks/refined/".into()
+    }
+}
+
+fn latest_archived_evidence(project: &LoadedProject) -> Result<&ArchivedEvidence, String> {
+    project
+        .document
+        .archive()
+        .evidence_ids()
+        .filter_map(|evidence_id| project.document.archive().get(evidence_id))
+        .max_by_key(|record| {
+            record
+                .versions()
+                .versions()
+                .map(|version| version.created_at_ms)
+                .max()
+                .unwrap_or(i64::MIN)
+        })
+        .ok_or_else(|| "opened project contains no evidence snapshot".to_string())
+}
+
 fn save_project_snapshot(
     state: &ShellState,
     project_dir: &Path,
     now_ms: i64,
 ) -> Result<SaveProjectView, String> {
-    let (capture, structure, frozen_assets) = {
+    let (capture, mut structure, frozen_assets) = {
         let frozen = state
             .frozen
             .lock()
@@ -505,7 +556,54 @@ fn save_project_snapshot(
 
     let evidence = capture.evidence.clone();
     let evidence_id = evidence.evidence_id().clone();
-    let mut assets = Vec::new();
+    let existing_revisions = ProjectStore::list_revisions(project_dir)
+        .map_err(|error| format!("project open failed: {error}"))?;
+    let (mut document, mut asset_map) = if existing_revisions.is_empty() {
+        (
+            ProjectDocument::new(
+                ProjectId::new("supernova").map_err(|error| error.to_string())?,
+                now_ms,
+            ),
+            BTreeMap::new(),
+        )
+    } else {
+        let loaded = load_project_for_edit(project_dir)?;
+        (loaded.document, loaded.assets)
+    };
+    let version_id = VersionId::new("v1").map_err(|error| error.to_string())?;
+    let evidence_exists = document.archive().get(&evidence_id).is_some();
+    let stored_uses_namespace = if evidence_exists {
+        let archived = document
+            .archive()
+            .get(&evidence_id)
+            .ok_or_else(|| "existing evidence is missing from project archive".to_string())?;
+        let version = archived
+            .versions()
+            .get(&version_id)
+            .ok_or_else(|| "existing evidence has no v1 root version for shell save".to_string())?;
+        if version.tree_payload == structure {
+            false
+        } else {
+            let mut candidate = structure.clone();
+            namespace_structure_refs(&mut candidate, evidence_id.as_str());
+            if version.tree_payload == candidate {
+                true
+            } else {
+                return Err(
+                    "existing evidence structure differs from the frozen shell snapshot".into(),
+                );
+            }
+        }
+    } else {
+        false
+    };
+    let namespace_assets =
+        (!existing_revisions.is_empty() && !evidence_exists) || stored_uses_namespace;
+    if namespace_assets {
+        namespace_structure_refs(&mut structure, evidence_id.as_str());
+    }
+
+    let mut new_assets = Vec::new();
     for evidence_frame in evidence.frames() {
         let captured_at_ms = u64::try_from(evidence_frame.captured_at_ms).ok();
         let frame = capture.frames.iter().find(|frame| {
@@ -519,14 +617,19 @@ fn save_project_snapshot(
                 evidence_frame.frame_id
             )
         })?;
-        assets.push(ProjectAsset {
+        new_assets.push(ProjectAsset {
             path: evidence_frame.asset_ref.clone(),
             bytes: frame.rgba().to_vec(),
         });
     }
     for (path, bytes) in &frozen_assets {
-        assets.push(ProjectAsset {
-            path: path.clone(),
+        let path = if namespace_assets {
+            namespaced_asset_ref(evidence_id.as_str(), path)
+        } else {
+            path.clone()
+        };
+        new_assets.push(ProjectAsset {
+            path,
             bytes: bytes.clone(),
         });
     }
@@ -543,9 +646,14 @@ fn save_project_snapshot(
         let suffix = source_ref
             .strip_prefix("assets/masks/")
             .ok_or_else(|| "only derived mask assets can be refined".to_string())?;
-        let derived_ref = format!("assets/masks/refined/{suffix}");
+        let base_derived_ref = format!("assets/masks/refined/{suffix}");
+        let derived_ref = if namespace_assets {
+            namespaced_asset_ref(evidence_id.as_str(), &base_derived_ref)
+        } else {
+            base_derived_ref
+        };
         derived_mask_refs.push(derived_ref.clone());
-        assets.push(ProjectAsset {
+        new_assets.push(ProjectAsset {
             path: derived_ref,
             bytes: mask
                 .to_grayscale_png()
@@ -555,45 +663,99 @@ fn save_project_snapshot(
     if !corrections.is_empty() {
         effective_tree(&structure, &corrections)?;
     }
+    for asset in new_assets {
+        asset_map.insert(asset.path, asset.bytes);
+    }
+    let assets = asset_map
+        .into_iter()
+        .map(|(path, bytes)| ProjectAsset { path, bytes })
+        .collect();
 
-    let version_id = VersionId::new("v1").map_err(|error| error.to_string())?;
-    let mut document = ProjectDocument::new(
-        ProjectId::new("supernova").map_err(|error| error.to_string())?,
-        now_ms,
-    );
-    document
-        .archive_mut()
-        .insert_snapshot(evidence)
-        .map_err(|error| error.to_string())?;
-    document
-        .archive_mut()
-        .create_root(
-            &evidence_id,
-            version_id.clone(),
-            now_ms,
-            GenerationMetadata {
-                model_version: "observed-structure".into(),
-                pipeline_version: structure.engine_version.clone(),
-                generated_at_ms: now_ms,
-            },
-            structure,
-        )
-        .map_err(|error| error.to_string())?;
     let correction_count: usize = corrections.len();
-    if correction_count > 0 {
-        let layer = CorrectionLayer::new(
-            PatchId::new("shell-corrections").map_err(|error| error.to_string())?,
-            version_id.clone(),
-            corrections,
-            CorrectionSource::User,
-            now_ms,
-            Some("Saved from Supernova desktop shell".into()),
-        )
-        .map_err(|error| error.to_string())?;
+    if evidence_exists {
+        let archived = document
+            .archive()
+            .get(&evidence_id)
+            .cloned()
+            .ok_or_else(|| "existing evidence is missing from project archive".to_string())?;
+        let version = archived
+            .versions()
+            .get(&version_id)
+            .ok_or_else(|| "existing evidence has no v1 root version for shell save".to_string())?;
+        if version.tree_payload != structure {
+            return Err(
+                "existing evidence structure differs from the frozen shell snapshot".into(),
+            );
+        }
+        let persisted: Vec<CorrectionRecord> = archived
+            .corrections(&version_id)
+            .iter()
+            .flat_map(|layer| layer.operations.iter().cloned())
+            .collect();
+        if corrections.len() < persisted.len() || corrections[..persisted.len()] != persisted[..] {
+            return Err(
+                "cannot remove or rewrite persisted corrections; save a new freeze instead".into(),
+            );
+        }
         document
             .archive_mut()
-            .add_correction_layer(&evidence_id, layer)
+            .insert_snapshot(evidence)
             .map_err(|error| error.to_string())?;
+        if corrections.len() > persisted.len() {
+            let existing_layers = archived.corrections(&version_id).len();
+            let patch_id = if existing_layers == 0 {
+                "shell-corrections".to_string()
+            } else {
+                format!("shell-corrections-{}", existing_layers + 1)
+            };
+            let layer = CorrectionLayer::new(
+                PatchId::new(patch_id).map_err(|error| error.to_string())?,
+                version_id.clone(),
+                corrections[persisted.len()..].to_vec(),
+                CorrectionSource::User,
+                now_ms,
+                Some("Saved from Supernova desktop shell".into()),
+            )
+            .map_err(|error| error.to_string())?;
+            document
+                .archive_mut()
+                .add_correction_layer(&evidence_id, layer)
+                .map_err(|error| error.to_string())?;
+        }
+    } else {
+        document
+            .archive_mut()
+            .insert_snapshot(evidence)
+            .map_err(|error| error.to_string())?;
+        document
+            .archive_mut()
+            .create_root(
+                &evidence_id,
+                version_id.clone(),
+                now_ms,
+                GenerationMetadata {
+                    model_version: "observed-structure".into(),
+                    pipeline_version: structure.engine_version.clone(),
+                    generated_at_ms: now_ms,
+                },
+                structure,
+            )
+            .map_err(|error| error.to_string())?;
+        if correction_count > 0 {
+            let layer = CorrectionLayer::new(
+                PatchId::new("shell-corrections").map_err(|error| error.to_string())?,
+                version_id.clone(),
+                corrections,
+                CorrectionSource::User,
+                now_ms,
+                Some("Saved from Supernova desktop shell".into()),
+            )
+            .map_err(|error| error.to_string())?;
+            document
+                .archive_mut()
+                .add_correction_layer(&evidence_id, layer)
+                .map_err(|error| error.to_string())?;
+        }
     }
 
     let receipt = ProjectStore::save(project_dir, &mut document, assets, now_ms)
@@ -683,13 +845,7 @@ fn replay_project_snapshot(
 ) -> Result<ProjectReplayView, String> {
     let loaded =
         ProjectStore::load(project_dir).map_err(|error| format!("project open failed: {error}"))?;
-    let archived = loaded
-        .document
-        .archive()
-        .evidence_ids()
-        .next()
-        .and_then(|evidence_id| loaded.document.archive().get(evidence_id))
-        .ok_or_else(|| "opened project contains no evidence snapshot".to_string())?;
+    let archived = latest_archived_evidence(&loaded)?;
     let current_version_id = archived
         .versions()
         .current_version_id()
@@ -716,6 +872,15 @@ fn replay_project_snapshot(
         .collect();
     let effective = effective_tree(&selected.tree_payload, &corrections)
         .map_err(|error| format!("project replay failed: {error}"))?;
+    let refined_prefix = refined_mask_prefix(
+        &selected.tree_payload,
+        archived.snapshot().evidence_id().as_str(),
+    );
+    let refined_mask_count = loaded
+        .assets
+        .keys()
+        .filter(|path| path.starts_with(&refined_prefix))
+        .count();
     let available_versions = archived
         .versions()
         .versions()
@@ -744,11 +909,7 @@ fn replay_project_snapshot(
             generated_at_ms: selected.generation.generated_at_ms,
         },
         corrections: corrections.len(),
-        refined_masks: loaded
-            .assets
-            .keys()
-            .filter(|path| path.starts_with("assets/masks/refined/"))
-            .count(),
+        refined_masks: refined_mask_count,
         assets: loaded.assets.len(),
         contracts: loaded
             .document
@@ -771,13 +932,7 @@ fn compare_project_versions_snapshot(
 ) -> Result<VersionComparison, String> {
     let loaded =
         ProjectStore::load(project_dir).map_err(|error| format!("project open failed: {error}"))?;
-    let archived = loaded
-        .document
-        .archive()
-        .evidence_ids()
-        .next()
-        .and_then(|evidence_id| loaded.document.archive().get(evidence_id))
-        .ok_or_else(|| "opened project contains no evidence snapshot".to_string())?;
+    let archived = latest_archived_evidence(&loaded)?;
     let left = VersionId::new(left_version_id)
         .map_err(|error| format!("version comparison failed: {error}"))?;
     let right = VersionId::new(right_version_id)
@@ -833,13 +988,7 @@ fn build_project_contract(
     params: &ContractDraftParams<'_>,
     now_ms: i64,
 ) -> Result<TaskContract, String> {
-    let archived = project
-        .document
-        .archive()
-        .evidence_ids()
-        .next()
-        .and_then(|evidence_id| project.document.archive().get(evidence_id))
-        .ok_or_else(|| "opened project contains no evidence snapshot".to_string())?;
+    let archived = latest_archived_evidence(project)?;
     let version_id = if params.version_id.trim().is_empty() {
         archived
             .versions()
@@ -1050,13 +1199,7 @@ fn export_project_bundle_snapshot(
     generated_at_ms: i64,
 ) -> Result<ProjectExportView, String> {
     let project = load_project_for_edit(project_dir)?;
-    let archived = project
-        .document
-        .archive()
-        .evidence_ids()
-        .next()
-        .and_then(|evidence_id| project.document.archive().get(evidence_id))
-        .ok_or_else(|| "opened project contains no evidence snapshot".to_string())?;
+    let archived = latest_archived_evidence(&project)?;
     let evidence_id = archived.snapshot().evidence_id().clone();
     let task_id = match requested_task_id.map(str::trim).filter(|id| !id.is_empty()) {
         Some(task_id) => TaskId::new(task_id).map_err(|error| error.to_string())?,
@@ -2084,13 +2227,19 @@ mod tests {
     }
 
     fn frozen_state() -> ShellState {
+        frozen_state_with_frame(10, 200)
+    }
+
+    fn frozen_state_with_frame(captured_at_ms: u64, pixel: u8) -> ShellState {
         use supernova_capture::{CapturedFrame, FrozenCapture};
         use supernova_evidence::{EvidenceFrame, EvidenceSnapshot, FrameId, WindowRef};
         use supernova_inference::{
             AccessibilityNode, AccessibilityTarget, CapturedAccessibilitySnapshot, PixelRect,
         };
 
-        let frame = CapturedFrame::from_rgba(10, 4, 3, vec![200u8; 4 * 3 * 4], None).unwrap();
+        let frozen_at_ms = captured_at_ms + 10;
+        let frame =
+            CapturedFrame::from_rgba(captured_at_ms, 4, 3, vec![pixel; 4 * 3 * 4], None).unwrap();
         let frame_id = FrameId::new(format!(
             "{}-{}",
             frame.captured_at_ms(),
@@ -2101,7 +2250,7 @@ mod tests {
             frame_id.clone(),
             vec![EvidenceFrame {
                 frame_id: frame_id.clone(),
-                captured_at_ms: 10,
+                captured_at_ms: captured_at_ms as i64,
                 width: 4,
                 height: 3,
                 scale: 1.0,
@@ -2114,7 +2263,7 @@ mod tests {
                 frame_hash: frame.content_hash().into(),
                 asset_ref: format!("frames/{frame_id}.rgba"),
             }],
-            20,
+            frozen_at_ms as i64,
             "privacy/v1",
         )
         .unwrap();
@@ -2128,7 +2277,7 @@ mod tests {
                 width: 4,
                 height: 3,
             },
-            captured_at_ms: 20,
+            captured_at_ms: frozen_at_ms as i64,
             provider_version: "fixture/v1".into(),
             nodes: vec![AccessibilityNode {
                 stable_id: "save".into(),
@@ -2762,6 +2911,171 @@ mod tests {
         assert_eq!(ProjectStore::list_revisions(&project_dir).unwrap(), [1, 2]);
         assert_eq!(ProjectStore::load(&project_dir).unwrap().revision, 2);
         std::fs::remove_file(lock_path).unwrap();
+    }
+
+    #[test]
+    fn saving_new_evidence_appends_to_existing_project_with_namespaced_assets() {
+        let first = frozen_state();
+        let first_evidence_id = {
+            let frozen = first.frozen.lock().unwrap();
+            frozen
+                .as_ref()
+                .unwrap()
+                .capture
+                .evidence
+                .evidence_id()
+                .clone()
+        };
+        let second = frozen_state_with_frame(30, 50);
+        let second_evidence_id = {
+            let frozen = second.frozen.lock().unwrap();
+            frozen
+                .as_ref()
+                .unwrap()
+                .capture
+                .evidence
+                .evidence_id()
+                .clone()
+        };
+        assert_ne!(first_evidence_id, second_evidence_id);
+
+        let second_mask_ref = {
+            let frozen = second.frozen.lock().unwrap();
+            frozen
+                .as_ref()
+                .unwrap()
+                .artifacts
+                .assets
+                .keys()
+                .find(|path| path.starts_with("assets/masks/"))
+                .unwrap()
+                .clone()
+        };
+        let second_mask_bytes = {
+            let frozen = second.frozen.lock().unwrap();
+            frozen.as_ref().unwrap().artifacts.assets[&second_mask_ref].clone()
+        };
+        let mut refined =
+            RefinedMask::from_grayscale_png(&second_mask_ref, &second_mask_bytes).unwrap();
+        let alpha = refined.alpha()[0];
+        refined
+            .set_alpha(0, 0, if alpha == 255 { 0 } else { 255 })
+            .unwrap();
+        second
+            .refined_masks
+            .lock()
+            .unwrap()
+            .insert(second_mask_ref.clone(), refined);
+
+        let temp = tempfile::tempdir().unwrap();
+        let project_dir = temp.path().join("multi-evidence-project");
+        save_project_snapshot(&first, &project_dir, 1_700_000_000_000).unwrap();
+        save_project_snapshot(&second, &project_dir, 1_700_000_000_100).unwrap();
+        assert_eq!(ProjectStore::list_revisions(&project_dir).unwrap(), [1, 2]);
+
+        let loaded = ProjectStore::load(&project_dir).unwrap();
+        assert_eq!(loaded.document.archive().evidence_ids().count(), 2);
+        let first_record = loaded.document.archive().get(&first_evidence_id).unwrap();
+        let second_record = loaded.document.archive().get(&second_evidence_id).unwrap();
+        let version_id = VersionId::new("v1").unwrap();
+        let first_node = &first_record
+            .versions()
+            .get(&version_id)
+            .unwrap()
+            .tree_payload
+            .nodes["ax:save"];
+        let second_node = &second_record
+            .versions()
+            .get(&version_id)
+            .unwrap()
+            .tree_payload
+            .nodes["ax:save"];
+        assert!(first_node.crop_ref.starts_with("assets/crops/"));
+        assert!(
+            second_node
+                .crop_ref
+                .starts_with(&format!("assets/evidence/{second_evidence_id}/crops/"))
+        );
+        assert!(loaded.assets.contains_key(&first_node.crop_ref));
+        assert!(loaded.assets.contains_key(&second_node.crop_ref));
+        let namespaced_refined = namespaced_asset_ref(
+            second_evidence_id.as_str(),
+            &format!(
+                "assets/masks/refined/{}",
+                second_mask_ref.strip_prefix("assets/masks/").unwrap()
+            ),
+        );
+        assert!(loaded.assets.contains_key(&namespaced_refined));
+
+        let replay = open_project_snapshot(&project_dir).unwrap();
+        assert_eq!(replay.evidence_id, second_evidence_id.to_string());
+        assert_eq!(replay.refined_masks, 1);
+
+        apply_node_correction(&second, "ax:save", "rename", |target| {
+            CorrectionOperation::Rename {
+                target_id: "ax:save".into(),
+                before_label: target.label.clone(),
+                after_label: "Persist".into(),
+            }
+        })
+        .unwrap();
+        save_project_snapshot(&second, &project_dir, 1_700_000_000_200).unwrap();
+        let loaded = ProjectStore::load(&project_dir).unwrap();
+        let second_record = loaded.document.archive().get(&second_evidence_id).unwrap();
+        assert_eq!(second_record.corrections(&version_id).len(), 1);
+        assert_eq!(
+            second_record.corrections(&version_id)[0].operations.len(),
+            1
+        );
+        assert!(
+            loaded
+                .document
+                .archive()
+                .get(&first_evidence_id)
+                .unwrap()
+                .corrections(&version_id)
+                .is_empty()
+        );
+
+        apply_node_correction(&second, "ax:save", "note", |_| {
+            CorrectionOperation::AddNote {
+                target_id: "ax:save".into(),
+                note: "Keep second note".into(),
+            }
+        })
+        .unwrap();
+        save_project_snapshot(&second, &project_dir, 1_700_000_000_300).unwrap();
+        let loaded = ProjectStore::load(&project_dir).unwrap();
+        let second_record = loaded.document.archive().get(&second_evidence_id).unwrap();
+        assert_eq!(second_record.corrections(&version_id).len(), 2);
+        assert_eq!(
+            second_record
+                .corrections(&version_id)
+                .iter()
+                .map(|layer| layer.operations.len())
+                .sum::<usize>(),
+            2
+        );
+
+        let original_structure = {
+            let frozen = second.frozen.lock().unwrap();
+            frozen.as_ref().unwrap().artifacts.structure.clone()
+        };
+        let mut corrections = second.corrections.lock().unwrap();
+        let mut redo = second.redo_corrections.lock().unwrap();
+        undo_last_correction_view(&original_structure, &mut corrections, &mut redo).unwrap();
+        drop(redo);
+        drop(corrections);
+        let error = save_project_snapshot(&second, &project_dir, 1_700_000_000_400).unwrap_err();
+        assert!(
+            error.contains("cannot remove or rewrite persisted corrections"),
+            "{error}"
+        );
+        assert_eq!(
+            ProjectStore::list_revisions(&project_dir).unwrap(),
+            [1, 2, 3, 4]
+        );
+        assert_eq!(ProjectStore::load(&project_dir).unwrap().revision, 4);
     }
 
     #[test]

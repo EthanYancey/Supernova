@@ -200,7 +200,7 @@ pub fn publish(
         project
             .assets
             .keys()
-            .filter(|path| path.starts_with("assets/masks/refined/"))
+            .filter(|path| is_refined_mask_path(path))
             .cloned(),
     );
     for path in referenced_assets {
@@ -396,6 +396,14 @@ fn validate_relative_path(path: &str) -> Result<(), ExportError> {
         return Err(ExportError::InvalidAssetPath(path.into()));
     }
     Ok(())
+}
+
+fn is_refined_mask_path(path: &str) -> bool {
+    path.starts_with("assets/masks/refined/")
+        || path
+            .strip_prefix("assets/evidence/")
+            .and_then(|rest| rest.split_once('/'))
+            .is_some_and(|(_, suffix)| suffix.starts_with("masks/refined/"))
 }
 
 fn staging_path(output_dir: &Path) -> Result<PathBuf, ExportError> {
@@ -737,6 +745,10 @@ mod tests {
                 bytes: png(0x12),
             },
             ProjectAsset {
+                path: "assets/evidence/ev_child/masks/refined/contrast-v1/button.png".into(),
+                bytes: png(0x13),
+            },
+            ProjectAsset {
                 path: "other-evidence.png".into(),
                 bytes: png(9),
             },
@@ -793,6 +805,13 @@ mod tests {
         assert_eq!(
             std::fs::read(output.join("assets/masks/refined/contrast-v1/button.png")).unwrap(),
             png(0x12)
+        );
+        assert_eq!(
+            std::fs::read(
+                output.join("assets/evidence/ev_child/masks/refined/contrast-v1/button.png")
+            )
+            .unwrap(),
+            png(0x13)
         );
         assert_eq!(
             std::fs::read(output.join("evidence.png")).unwrap(),
