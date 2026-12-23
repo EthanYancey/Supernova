@@ -510,6 +510,14 @@ mod tests {
         sha256(bytes)
     }
 
+    fn frame_hash(width: u32, height: u32, bytes: &[u8]) -> String {
+        let mut hash = Sha256::new();
+        hash.update(width.to_le_bytes());
+        hash.update(height.to_le_bytes());
+        hash.update(bytes);
+        hex::encode(hash.finalize())
+    }
+
     fn observed_button(snapshot: &EvidenceSnapshot) -> ObservedStructure {
         let frame_id = snapshot.primary_frame_id().clone();
         let mut structure = ObservedStructure::new(
@@ -541,7 +549,8 @@ mod tests {
 
     fn base_project() -> (LoadedProject, EvidenceId, TaskId, Vec<u8>) {
         let evidence_bytes = png(1);
-        let frame_hash = hash(&evidence_bytes);
+        let asset_hash = hash(&evidence_bytes);
+        let frame_hash = frame_hash(1440, 900, &evidence_bytes);
         let primary = FrameId::new("frame-1").unwrap();
         let snapshot = EvidenceSnapshot::freeze(
             primary.clone(),
@@ -653,7 +662,7 @@ mod tests {
                     primary_frame_id: primary.clone(),
                     primary_size: Size::new(1440, 900).unwrap(),
                     primary_asset_ref: "evidence.png".into(),
-                    primary_asset_sha256: frame_hash.clone(),
+                    primary_asset_sha256: asset_hash,
                     coordinate_space: CoordinateSpace::NormalizedTopLeft,
                     frames: vec![FrameCitation {
                         frame_id: primary,

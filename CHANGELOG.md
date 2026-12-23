@@ -30,6 +30,7 @@ All notable changes use semantic versions. This project is currently pre-1.0 and
 
 ### Fixed
 
+- Project save and export fixtures now distinguish capture frame hashes (width + height + RGBA bytes) from contract primary-asset SHA-256 (raw bytes), so real captured frames pass project-store validation instead of failing `FrameHashMismatch`.
 - macOS capture privacy now treats `kCGWindowSharingNone` (`0`) as protected, `ReadOnly` (`1`) and `ReadWrite` (`2`) as readable, and missing or undocumented values as unknown/fail-closed. `ReadOnly` is normal for capturable application windows and previously caused a real TextEdit window to be incorrectly blocked.
 
 ## v0.1.0-alpha.2 - 2026-12-22

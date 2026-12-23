@@ -288,7 +288,7 @@ impl ProjectDocument {
                 let bytes = assets
                     .get(&frame.asset_ref)
                     .ok_or_else(|| ProjectError::MissingAsset(frame.asset_ref.clone()))?;
-                if frame.frame_hash != sha256(bytes) {
+                if frame.frame_hash != frame_hash(frame.width, frame.height, bytes) {
                     return Err(ProjectError::FrameHashMismatch(frame.asset_ref.clone()));
                 }
             }
@@ -609,6 +609,14 @@ fn sha256(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
+fn frame_hash(width: u32, height: u32, bytes: &[u8]) -> String {
+    let mut hash = Sha256::new();
+    hash.update(width.to_le_bytes());
+    hash.update(height.to_le_bytes());
+    hash.update(bytes);
+    hex::encode(hash.finalize())
+}
+
 fn timestamp_suffix() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -721,7 +729,8 @@ mod tests {
 
     fn fixture() -> (ProjectDocument, Vec<ProjectAsset>, EvidenceId, TaskId) {
         let evidence_bytes = vec![1, 2, 3, 4];
-        let frame_hash = sha256(&evidence_bytes);
+        let asset_hash = sha256(&evidence_bytes);
+        let frame_hash = frame_hash(1440, 900, &evidence_bytes);
         let primary = FrameId::new("frame-1").unwrap();
         let snapshot = EvidenceSnapshot::freeze(
             primary.clone(),
@@ -855,7 +864,7 @@ mod tests {
                     primary_frame_id: primary.clone(),
                     primary_size: Size::new(1440, 900).unwrap(),
                     primary_asset_ref: "evidence.png".into(),
-                    primary_asset_sha256: frame_hash.clone(),
+                    primary_asset_sha256: asset_hash,
                     coordinate_space: CoordinateSpace::NormalizedTopLeft,
                     frames: vec![FrameCitation {
                         frame_id: primary,
