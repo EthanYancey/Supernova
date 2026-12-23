@@ -5,9 +5,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use supernova_capture::{
-    CaptureController, CapturePolicy, CaptureStatus, FrozenCapture, PrivacyPolicy,
-};
+use supernova_capture::{CaptureController, CapturePolicy, CaptureStatus, PrivacyPolicy};
+use supernova_inference::ObservedStructureEngine;
+use supernova_observation::{ObservedFreeze, freeze_and_build};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
@@ -42,7 +42,7 @@ struct ShellState {
     controller: Arc<Mutex<CaptureController>>,
     status: Arc<Mutex<CaptureView>>,
     tray_sync: Arc<Mutex<TraySyncState>>,
-    frozen: Arc<Mutex<Option<FrozenCapture>>>,
+    frozen: Arc<Mutex<Option<ObservedFreeze>>>,
     started: Instant,
 }
 
@@ -244,6 +244,9 @@ fn update_capture(
 struct FreezeView {
     evidence_id: String,
     frames: usize,
+    nodes: usize,
+    unknowns: usize,
+    assets: usize,
 }
 
 fn freeze_current(state: &ShellState) -> Result<(CaptureView, FreezeView), String> {
@@ -251,12 +254,37 @@ fn freeze_current(state: &ShellState) -> Result<(CaptureView, FreezeView), Strin
         .controller
         .lock()
         .map_err(|_| "capture controller lock poisoned")?;
-    let frozen = controller
-        .freeze(state.started.elapsed().as_millis() as u64)
-        .map_err(|error| error.to_string())?;
+    if controller.status().buffered_frames() == 0 {
+        return Err("capture buffer is empty".into());
+    }
+    let frozen_at_ms = state.started.elapsed().as_millis() as u64;
+    #[cfg(target_os = "macos")]
+    let frozen = freeze_and_build(
+        &mut controller,
+        &supernova_inference::MacOsAccessibilitySource,
+        &ObservedStructureEngine,
+        frozen_at_ms,
+    )
+    .map_err(|error| error.to_string())?;
+    #[cfg(target_os = "windows")]
+    let frozen = freeze_and_build(
+        &mut controller,
+        &supernova_inference::WindowsAccessibilitySource,
+        &ObservedStructureEngine,
+        frozen_at_ms,
+    )
+    .map_err(|error| error.to_string())?;
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let frozen = {
+        let _ = frozen_at_ms;
+        return Err("accessibility observation is not implemented for this platform".into());
+    };
     let view = FreezeView {
-        evidence_id: frozen.evidence.evidence_id().to_string(),
-        frames: frozen.frames.len(),
+        evidence_id: frozen.capture.evidence.evidence_id().to_string(),
+        frames: frozen.capture.frames.len(),
+        nodes: frozen.artifacts.structure.nodes.len(),
+        unknowns: frozen.artifacts.structure.unknowns.len(),
+        assets: frozen.artifacts.assets.len(),
     };
     *state
         .frozen

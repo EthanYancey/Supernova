@@ -99,7 +99,7 @@
       freeze.disabled = true;
       try {
         const result = await tauri.core.invoke('freeze_capture');
-        freezeResult.textContent = `Frozen ${result.evidenceId}: ${result.frames} frame(s). Kept in memory until the next freeze, Clear Buffer, or exit.`;
+        freezeResult.textContent = `Frozen ${result.evidenceId}: ${result.frames} frame(s), ${result.nodes} observed object(s), ${result.unknowns} unknown region(s), ${result.assets} asset(s). Kept in memory until the next freeze, Clear Buffer, or exit.`;
       } catch (error) {
         freezeResult.textContent = `Freeze unavailable: ${error}`;
       } finally {
