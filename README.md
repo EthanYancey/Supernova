@@ -1,5 +1,7 @@
 # Supernova
 
+[![CI](https://github.com/EthanYancey/Supernova/actions/workflows/ci.yml/badge.svg)](https://github.com/EthanYancey/Supernova/actions/workflows/ci.yml)
+
 Supernova is a visual structure and task-contract engine for human-agent collaboration. It turns frozen screen evidence into an inspectable hierarchy, keeps provenance and uncertainty explicit, and produces portable context that downstream agents and tools can consume.
 
 > Status: **v0.1.0-alpha.2 engineering foundation**. This is not the v1.0.0 release. The native desktop shell, full live cloud validation, and release benchmark gates remain unfinished.
