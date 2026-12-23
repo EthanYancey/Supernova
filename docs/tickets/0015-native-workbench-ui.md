@@ -12,8 +12,10 @@
 - 已扩展角色与状态修正：`set_structure_role`、`set_structure_state` 复用同一修正层重放路径；空状态显式写为 `null`。回归测试连续应用 Rename + SetRole + SetState，确认有效视图更新、来源为 `user_provided`，冻结原标签/角色/状态未变。
 - 已扩展父级、Z 顺序、备注与排除：`reparent_structure_node`、`reorder_structure_z`、`add_structure_note`、`set_structure_excluded` 复用同一修正层；循环父级与负 Z 由核心校验拒绝。回归连续重放 Rename + SetRole + SetState + ReorderZ + AddNote + Exclude，冻结原结构仍只读。
 - 已增加 LIFO 撤销：`undo_last_correction` 弹出一条修正记录并重放剩余层。回归确认撤销 Exclude 后节点恢复可见，之前的 Note/Rename 仍保留。
+- 已增加 Merge 与 Split：`merge_structure_nodes`、`split_structure_node` 写入现有修正层；视图过滤被替换的冻结节点，并把新的合成目标显示为 `derivedNodes`，明确无原始几何且来源 `user_provided`。
+- 回归验证合并两个原始节点后 `nodes=0/derivedNodes=1`、拆分后保留未改原始节点并生成两个派生目标，冻结原结构仍含两个原始节点。
 - 已通过视图映射与 camelCase 序列化单测；页面使用 `textContent` 构建节点，避免注入。
-- 未完成：交互式选择/穿透、合并/拆分、版本/项目操作、界面导出。
+- 未完成：交互式几何选择/穿透、派生节点几何编辑、版本/项目操作、界面导出。
 
 ## 风险
 

@@ -362,7 +362,22 @@ struct ObservedStructureView {
     primary_frame_id: String,
     engine_version: String,
     nodes: Vec<ObservedNodeView>,
+    derived_nodes: Vec<DerivedTargetView>,
     unknowns: Vec<UnknownRegionView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DerivedTargetView {
+    target_id: String,
+    parent_id: Option<String>,
+    role: Option<String>,
+    label: Option<String>,
+    state: Option<String>,
+    z_index: Option<i64>,
+    notes: Vec<String>,
+    excluded: bool,
+    provenance: &'static str,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -433,6 +448,7 @@ impl From<&ObservedStructure> for ObservedStructureView {
                     mask_ref: node.mask_ref.clone(),
                 })
                 .collect(),
+            derived_nodes: Vec::new(),
             unknowns: structure
                 .unknowns
                 .values()
@@ -540,6 +556,8 @@ fn structure_view(
     effective: &StructureTree,
 ) -> ObservedStructureView {
     let mut view = ObservedStructureView::from(structure);
+    view.nodes
+        .retain(|node| effective.targets.contains_key(&node.target_id));
     for node in &mut view.nodes {
         if let Some(target) = effective.targets.get(&node.target_id) {
             node.label.clone_from(&target.label);
@@ -554,6 +572,22 @@ fn structure_view(
             node.provenance = provenance_name(target.provenance);
         }
     }
+    view.derived_nodes = effective
+        .targets
+        .values()
+        .filter(|target| !structure.nodes.contains_key(&target.target_id))
+        .map(|target| DerivedTargetView {
+            target_id: target.target_id.clone(),
+            parent_id: target.parent_id.clone(),
+            role: target.role.clone(),
+            label: target.label.clone(),
+            state: target.state.clone(),
+            z_index: target.z_index,
+            notes: target.notes.clone(),
+            excluded: target.excluded,
+            provenance: provenance_name(target.provenance),
+        })
+        .collect();
     view
 }
 
@@ -592,6 +626,71 @@ fn apply_node_correction(
     let effective = effective_tree(&structure, &candidate)?;
     *corrections = candidate;
     Ok(structure_view(&structure, &effective))
+}
+
+fn apply_direct_correction(
+    state: &ShellState,
+    operation_prefix: &str,
+    operation: CorrectionOperation,
+) -> Result<ObservedStructureView, String> {
+    let structure = {
+        let frozen = state
+            .frozen
+            .lock()
+            .map_err(|_| "frozen evidence lock poisoned".to_string())?;
+        frozen
+            .as_ref()
+            .ok_or_else(|| "no frozen evidence; click Freeze first".to_string())?
+            .artifacts
+            .structure
+            .clone()
+    };
+    let mut corrections = state
+        .corrections
+        .lock()
+        .map_err(|_| "correction lock poisoned".to_string())?;
+    let mut candidate = corrections.clone();
+    candidate.push(CorrectionRecord {
+        operation_id: format!("{}-{}", operation_prefix, candidate.len() + 1),
+        operation,
+    });
+    let effective = effective_tree(&structure, &candidate)?;
+    *corrections = candidate;
+    Ok(structure_view(&structure, &effective))
+}
+
+#[tauri::command]
+fn merge_structure_nodes(
+    state: State<'_, ShellState>,
+    target_ids: Vec<String>,
+    resulting_id: String,
+    resulting_label: Option<String>,
+) -> Result<ObservedStructureView, String> {
+    apply_direct_correction(
+        &state,
+        "merge",
+        CorrectionOperation::Merge {
+            target_ids,
+            resulting_id,
+            resulting_label,
+        },
+    )
+}
+
+#[tauri::command]
+fn split_structure_node(
+    state: State<'_, ShellState>,
+    target_id: String,
+    resulting_ids: Vec<String>,
+) -> Result<ObservedStructureView, String> {
+    apply_direct_correction(
+        &state,
+        "split",
+        CorrectionOperation::Split {
+            target_id,
+            resulting_ids,
+        },
+    )
 }
 
 #[tauri::command]
@@ -937,6 +1036,8 @@ fn main() {
             add_structure_note,
             set_structure_excluded,
             undo_last_correction,
+            merge_structure_nodes,
+            split_structure_node,
             list_refinable_masks,
             refine_mask_alpha,
             reset_mask_refinement,
@@ -1168,6 +1269,86 @@ mod tests {
         assert!(!undone.nodes[0].excluded);
         assert_eq!(undone.nodes[0].notes, ["High-risk primary action"]);
         assert_eq!(undone.nodes[0].label.as_deref(), Some("Submit order"));
+    }
+
+    #[test]
+    fn merge_and_split_views_distinguish_derived_targets_from_frozen_nodes() {
+        use std::collections::BTreeMap;
+
+        use supernova_structure::{NormalizedRect, ObservedNode};
+
+        let frame_id = supernova_evidence::FrameId::new("frame-merge").unwrap();
+        let make_node = |id: &str, x0: f64, x1: f64, label: &str| ObservedNode {
+            target_id: id.into(),
+            frame_id: frame_id.clone(),
+            parent_id: None,
+            z_index: 1,
+            role: "button".into(),
+            label: Some(label.into()),
+            state: None,
+            bbox: NormalizedRect::new(x0, 0.0, x1, 1.0).unwrap(),
+            mask_ref: format!("assets/masks/{id}.png"),
+            crop_ref: format!("assets/crops/{id}.png"),
+            visibility: Visibility::Visible,
+            visible_ratio: 1.0,
+            occluded_by: vec![],
+            provenance: Provenance::Observed,
+            confidence: 0.9,
+        };
+        let nodes = [
+            make_node("left", 0.0, 0.5, "Icon"),
+            make_node("right", 0.5, 1.0, "Enable"),
+        ];
+        let structure = ObservedStructure {
+            schema_version: supernova_structure::STRUCTURE_ENGINE_VERSION.into(),
+            evidence_id: serde_json::from_value(serde_json::json!("ev-merge")).unwrap(),
+            primary_frame_id: frame_id.clone(),
+            engine_version: "test".into(),
+            nodes: nodes
+                .into_iter()
+                .map(|node| (node.target_id.clone(), node))
+                .collect::<BTreeMap<_, _>>(),
+            unknowns: BTreeMap::new(),
+            analyzed_frame_ids: vec![frame_id],
+            temporal: Default::default(),
+        };
+        let merge = CorrectionRecord {
+            operation_id: "merge-1".into(),
+            operation: CorrectionOperation::Merge {
+                target_ids: vec!["left".into(), "right".into()],
+                resulting_id: "enable-group".into(),
+                resulting_label: Some("Enable Group".into()),
+            },
+        };
+        let merged = structure_view(&structure, &effective_tree(&structure, &[merge]).unwrap());
+        assert!(merged.nodes.is_empty());
+        assert_eq!(merged.derived_nodes.len(), 1);
+        assert_eq!(merged.derived_nodes[0].target_id, "enable-group");
+        assert_eq!(merged.derived_nodes[0].role.as_deref(), Some("group"));
+        assert_eq!(merged.derived_nodes[0].provenance, "user_provided");
+
+        let split = CorrectionRecord {
+            operation_id: "split-1".into(),
+            operation: CorrectionOperation::Split {
+                target_id: "left".into(),
+                resulting_ids: vec!["icon-part".into(), "label-part".into()],
+            },
+        };
+        let split_view = structure_view(&structure, &effective_tree(&structure, &[split]).unwrap());
+        assert_eq!(split_view.nodes.len(), 1);
+        assert_eq!(split_view.nodes[0].target_id, "right");
+        assert_eq!(split_view.derived_nodes.len(), 2);
+        assert!(
+            split_view
+                .derived_nodes
+                .iter()
+                .all(|node| node.provenance == "user_provided")
+        );
+        assert_eq!(
+            structure.nodes.len(),
+            2,
+            "frozen source nodes remain unchanged"
+        );
     }
 
     #[test]

@@ -38,10 +38,10 @@
     #mask-editor[hidden] { display: none; }
     #mask-editor h3 { margin: 0 0 8px; font-size: 14px; }
     #rename-editor { margin: 0 0 8px; padding: 12px; border: 1px solid #34405a; border-radius: 10px; background: #171d29; }
-    #rename-target, #rename-label, #node-role, #node-state, #node-parent, #node-z, #node-note { box-sizing: border-box; padding: 6px; border: 1px solid #4a5b7a; border-radius: 6px; background: #10131a; color: inherit; }
+    #rename-target, #rename-label, #node-role, #node-state, #node-parent, #node-z, #node-note, #merge-targets, #merge-result, #merge-label, #split-ids { box-sizing: border-box; padding: 6px; border: 1px solid #4a5b7a; border-radius: 6px; background: #10131a; color: inherit; }
     #rename-target { width: 100%; margin-bottom: 6px; }
     .node-row { display: flex; gap: 6px; margin-top: 6px; }
-    #rename-label, #node-role, #node-state, #node-parent, #node-z, #node-note { flex: 1; min-width: 0; }
+    #rename-label, #node-role, #node-state, #node-parent, #node-z, #node-note, #merge-targets, #merge-result, #merge-label, #split-ids { flex: 1; min-width: 0; }
     #rename-status { margin: 8px 0 0; font-size: 12px; color: #9eabc1; }
     #mask-select { width: 100%; margin-bottom: 8px; }
     .mask-fields { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
@@ -96,6 +96,18 @@
         <div class="node-row">
           <button id="exclude-toggle" type="button">Exclude Node</button>
           <button id="correction-undo" type="button">Undo Last Correction</button>
+        </div>
+        <div class="node-row">
+          <input id="merge-targets" type="text" placeholder="Merge target IDs, comma-separated" aria-label="Merge target IDs">
+          <input id="merge-result" type="text" placeholder="Result ID" aria-label="Merge result ID">
+        </div>
+        <div class="node-row">
+          <input id="merge-label" type="text" placeholder="Result label (optional)" aria-label="Merge result label">
+          <button id="merge-apply" type="button">Merge</button>
+        </div>
+        <div class="node-row">
+          <input id="split-ids" type="text" placeholder="Split into IDs, comma-separated" aria-label="Split result IDs">
+          <button id="split-apply" type="button">Split Selected</button>
         </div>
         <p id="rename-status" role="status"></p>
       </div>
@@ -160,8 +172,15 @@
     const noteApply = document.querySelector('#note-apply');
     const excludeToggle = document.querySelector('#exclude-toggle');
     const correctionUndo = document.querySelector('#correction-undo');
+    const mergeTargets = document.querySelector('#merge-targets');
+    const mergeResult = document.querySelector('#merge-result');
+    const mergeLabel = document.querySelector('#merge-label');
+    const mergeApply = document.querySelector('#merge-apply');
+    const splitIds = document.querySelector('#split-ids');
+    const splitApply = document.querySelector('#split-apply');
     const renameStatus = document.querySelector('#rename-status');
     let latestNodes = [];
+    let latestDerived = [];
 
     function controlsForState(value) {
       const idle = value === 'watching' || value === 'ready';
@@ -218,6 +237,7 @@
       maskStatus.textContent = '';
       renameTarget.replaceChildren();
       latestNodes = [];
+      latestDerived = [];
       renameLabel.value = '';
       nodeRole.value = '';
       nodeState.value = '';
@@ -244,19 +264,24 @@
       try {
         const structure = await tauri.core.invoke('get_latest_structure');
         latestNodes = structure.nodes;
+        latestDerived = structure.derivedNodes;
         structureSummary.textContent = `${structure.engineVersion} · evidence ${structure.evidenceId}`;
         nodeList.replaceChildren(...structure.nodes.map(node => {
           const title = node.label || node.role || node.targetId;
           const bbox = node.bbox.map(value => `${Math.round(value * 100)}%`).join(', ');
           return treeItem(title, `${node.role} · ${node.provenance} · ${node.visibility} · confidence ${node.confidence.toFixed(2)} · bbox ${bbox}`);
         }));
-        renameTarget.replaceChildren(...structure.nodes.map(node => {
+        const allTargets = [...structure.nodes, ...structure.derivedNodes];
+        renameTarget.replaceChildren(...allTargets.map(node => {
           const option = document.createElement('option');
           option.value = node.targetId;
           option.textContent = `${node.label || node.role || node.targetId} · ${node.provenance}`;
           return option;
         }));
-        const selected = structure.nodes.find(node => node.targetId === renameTarget.value);
+        nodeList.append(...structure.derivedNodes.map(node =>
+          treeItem(node.label || node.role || node.targetId, `${node.role || 'derived'} · ${node.provenance} · derived correction`)
+        ));
+        const selected = allTargets.find(node => node.targetId === renameTarget.value);
         renameLabel.value = selected?.label || '';
         nodeRole.value = selected?.role || '';
         nodeState.value = selected?.state || '';
@@ -302,7 +327,7 @@
       }
     });
     renameTarget.addEventListener('change', () => {
-      const selected = latestNodes.find(node => node.targetId === renameTarget.value);
+      const selected = [...latestNodes, ...latestDerived].find(node => node.targetId === renameTarget.value);
       renameLabel.value = selected?.label || '';
       nodeRole.value = selected?.role || '';
       nodeState.value = selected?.state || '';
@@ -364,7 +389,7 @@
       targetId => `Added note to ${targetId}.`,
     ));
     excludeToggle.addEventListener('click', () => {
-      const selected = latestNodes.find(node => node.targetId === renameTarget.value);
+      const selected = [...latestNodes, ...latestDerived].find(node => node.targetId === renameTarget.value);
       return applyNodeEdit(
         excludeToggle, 'set_structure_excluded', { excluded: !selected?.excluded },
         targetId => `Updated exclusion for ${targetId}.`,
@@ -380,6 +405,39 @@
         renameStatus.textContent = `Undo unavailable: ${error}`;
       } finally {
         correctionUndo.disabled = false;
+      }
+    });
+    const parseIds = value => value.split(',').map(item => item.trim()).filter(Boolean);
+    mergeApply.addEventListener('click', async () => {
+      mergeApply.disabled = true;
+      try {
+        await tauri.core.invoke('merge_structure_nodes', {
+          targetIds: parseIds(mergeTargets.value),
+          resultingId: mergeResult.value.trim(),
+          resultingLabel: mergeLabel.value.trim() || null,
+        });
+        await loadStructure();
+        renameStatus.textContent = 'Merged selected targets into a user_provided derived group.';
+      } catch (error) {
+        renameStatus.textContent = `Merge rejected: ${error}`;
+      } finally {
+        mergeApply.disabled = false;
+      }
+    });
+    splitApply.addEventListener('click', async () => {
+      if (!renameTarget.value) return;
+      splitApply.disabled = true;
+      try {
+        await tauri.core.invoke('split_structure_node', {
+          targetId: renameTarget.value,
+          resultingIds: parseIds(splitIds.value),
+        });
+        await loadStructure();
+        renameStatus.textContent = 'Split selected target into user_provided derived targets.';
+      } catch (error) {
+        renameStatus.textContent = `Split rejected: ${error}`;
+      } finally {
+        splitApply.disabled = false;
       }
     });
     maskReset.addEventListener('click', async () => {
