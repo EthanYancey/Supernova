@@ -17,13 +17,14 @@
     #card.paused #dot { background: #ffc857; }
     #state { font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
     #details { margin: 12px 0 0; color: #c8d2e4; }
-    .actions { display: flex; gap: 10px; }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; }
     button { flex: 1; padding: 10px 12px; border: 1px solid #4a5b7a; border-radius: 8px; background: #23304a; color: inherit; font-weight: 650; cursor: pointer; }
     button:hover { background: #2e4062; }
     button:disabled { opacity: .45; cursor: not-allowed; }
     #settings { margin-top: 18px; padding-top: 14px; border-top: 1px solid #34405a; color: #c8d2e4; }
     #settings label { display: flex; gap: 8px; align-items: center; }
     #settings small { display: block; margin: 6px 0 0 24px; color: #8f9cb3; }
+    #freeze-result { min-height: 1.2em; margin: 12px 0 0; color: #c8d2e4; overflow-wrap: anywhere; }
   </style>
 </head>
 <body>
@@ -38,7 +39,9 @@
       <button id="pause" type="button">Pause</button>
       <button id="resume" type="button">Resume</button>
       <button id="clear" type="button">Clear</button>
+      <button id="freeze" type="button">Freeze</button>
     </div>
+    <p id="freeze-result" role="status"></p>
     <section id="settings">
       <label><input id="autostart" type="checkbox" disabled> Start Supernova at login</label>
       <small id="autostart-note">Off by default. Changes only when you toggle this setting.</small>
@@ -52,6 +55,8 @@
     const pause = document.querySelector('#pause');
     const resume = document.querySelector('#resume');
     const clear = document.querySelector('#clear');
+    const freeze = document.querySelector('#freeze');
+    const freezeResult = document.querySelector('#freeze-result');
     const autostart = document.querySelector('#autostart');
     const autostartNote = document.querySelector('#autostart-note');
 
@@ -90,6 +95,17 @@
     pause.addEventListener('click', () => invoke('pause_capture'));
     resume.addEventListener('click', () => invoke('resume_capture'));
     clear.addEventListener('click', () => invoke('clear_capture'));
+    freeze.addEventListener('click', async () => {
+      freeze.disabled = true;
+      try {
+        const result = await tauri.core.invoke('freeze_capture');
+        freezeResult.textContent = `Frozen ${result.evidenceId}: ${result.frames} frame(s). Kept in memory until the next freeze, Clear Buffer, or exit.`;
+      } catch (error) {
+        freezeResult.textContent = `Freeze unavailable: ${error}`;
+      } finally {
+        freeze.disabled = false;
+      }
+    });
     async function loadAutostart() {
       try {
         autostart.checked = await tauri.core.invoke('get_autostart_enabled');

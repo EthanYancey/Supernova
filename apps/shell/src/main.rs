@@ -5,7 +5,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use supernova_capture::{CaptureController, CapturePolicy, CaptureStatus, PrivacyPolicy};
+use supernova_capture::{
+    CaptureController, CapturePolicy, CaptureStatus, FrozenCapture, PrivacyPolicy,
+};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
@@ -13,7 +15,7 @@ use tauri::{App, AppHandle, Emitter, Manager, State, WindowEvent, Wry};
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_autostart::ManagerExt as AutostartExt;
 
-#[derive(Clone, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CaptureView {
     state: String,
@@ -40,6 +42,8 @@ struct ShellState {
     controller: Arc<Mutex<CaptureController>>,
     status: Arc<Mutex<CaptureView>>,
     tray_sync: Arc<Mutex<TraySyncState>>,
+    frozen: Arc<Mutex<Option<FrozenCapture>>>,
+    started: Instant,
 }
 
 #[derive(Default)]
@@ -104,6 +108,13 @@ fn apply_action(
     state: &ShellState,
     action: CaptureAction,
 ) -> Result<CaptureView, String> {
+    if matches!(action, CaptureAction::Clear) {
+        state
+            .frozen
+            .lock()
+            .map_err(|_| "frozen evidence lock poisoned".to_string())?
+            .take();
+    }
     let view = match action {
         CaptureAction::Pause => update_capture(state, CaptureController::pause)?,
         CaptureAction::Resume => update_capture(state, CaptureController::resume)?,
@@ -220,6 +231,32 @@ fn update_capture(
     Ok(CaptureView::from(controller.status()))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FreezeView {
+    evidence_id: String,
+    frames: usize,
+}
+
+fn freeze_current(state: &ShellState) -> Result<(CaptureView, FreezeView), String> {
+    let mut controller = state
+        .controller
+        .lock()
+        .map_err(|_| "capture controller lock poisoned")?;
+    let frozen = controller
+        .freeze(state.started.elapsed().as_millis() as u64)
+        .map_err(|error| error.to_string())?;
+    let view = FreezeView {
+        evidence_id: frozen.evidence.evidence_id().to_string(),
+        frames: frozen.frames.len(),
+    };
+    *state
+        .frozen
+        .lock()
+        .map_err(|_| "frozen evidence lock poisoned".to_string())? = Some(frozen);
+    Ok((CaptureView::from(controller.status()), view))
+}
+
 #[tauri::command]
 fn get_capture_status(state: State<'_, ShellState>) -> Result<CaptureView, String> {
     state
@@ -242,6 +279,13 @@ fn resume_capture(app: AppHandle, state: State<'_, ShellState>) -> Result<Captur
 #[tauri::command]
 fn clear_capture(app: AppHandle, state: State<'_, ShellState>) -> Result<CaptureView, String> {
     apply_action(&app, &state, CaptureAction::Clear)
+}
+
+#[tauri::command]
+fn freeze_capture(app: AppHandle, state: State<'_, ShellState>) -> Result<FreezeView, String> {
+    let (capture, frozen) = freeze_current(&state)?;
+    state.publish(&app, capture)?;
+    Ok(frozen)
 }
 
 #[tauri::command]
@@ -286,14 +330,16 @@ fn main() {
                 controller: Arc::new(Mutex::new(controller)),
                 status: Arc::new(Mutex::new(initial)),
                 tray_sync: Arc::new(Mutex::new(TraySyncState::default())),
+                frozen: Arc::new(Mutex::new(None)),
+                started: Instant::now(),
             };
             app.manage(state.clone());
             let tray = TrayHandles::new(app)?;
             app.manage(tray);
 
             let app_handle = app.handle().clone();
+            let started = state.started;
             thread::spawn(move || {
-                let started = Instant::now();
                 loop {
                     let view = {
                         let Ok(mut controller) = state.controller.lock() else {
@@ -315,6 +361,7 @@ fn main() {
             pause_capture,
             resume_capture,
             clear_capture,
+            freeze_capture,
             get_autostart_enabled,
             set_autostart_enabled
         ])
@@ -333,6 +380,8 @@ mod tests {
             status: Arc::new(Mutex::new(CaptureView::from(controller.status()))),
             controller: Arc::new(Mutex::new(controller)),
             tray_sync: Arc::new(Mutex::new(TraySyncState::default())),
+            frozen: Arc::new(Mutex::new(None)),
+            started: Instant::now(),
         }
     }
 
@@ -364,5 +413,13 @@ mod tests {
             "Supernova Capture: secure input"
         );
         assert_eq!(tray_icon("ready").rgba().len(), 16 * 16 * 4);
+    }
+
+    #[test]
+    fn freeze_with_empty_buffer_returns_an_explicit_error() {
+        let state = state();
+        assert!(freeze_current(&state).unwrap_err().contains("empty"));
+        assert_eq!(state.status.lock().unwrap().buffered_frames, 0);
+        assert!(state.frozen.lock().unwrap().is_none());
     }
 }

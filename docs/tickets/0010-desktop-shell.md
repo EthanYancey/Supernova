@@ -10,8 +10,9 @@
 - 新增 `apps/shell` 可执行应用与 `ui/index.html` 最小状态页。
 - 后台线程每 125 ms 轮询 `CaptureController`，向窗口发送 `capture-status`。
 - 仅当状态、帧数或字节数变化时发送事件，避免 8 Hz 重复重建状态与读屏播报。
-- `get_capture_status`、`pause_capture`、`resume_capture`、`clear_capture` 四个 Tauri 命令。
+- `get_capture_status`、`pause_capture`、`resume_capture`、`clear_capture`、`freeze_capture` 五个采集 Tauri 命令。
 - 页面持续显示状态、内存帧数和字节数，并提供 Pause、Resume、Clear 按钮。
+- Freeze 按钮冻结当前 5 秒缓冲，显示 evidence ID 与帧数，并在 ShellState 中保留最新 `FrozenCapture`；下次冻结替换旧快照，Clear Buffer 或退出释放。像素只在内存，不写磁盘、不生成结构或任务合同。
 - 系统托盘图标按状态变色并显示 tooltip：`ready` 绿、`watching` 灰、`paused` 黄、阻止/错误红。
 - 托盘菜单提供 Pause Capture、Resume Capture、Clear Buffer、Show Supernova、Quit Supernova；状态变化时同步按钮可用性、图标和 tooltip。
 - 关闭主窗口只隐藏窗口，不停止采集或移除托盘；托盘 Show 恢复窗口，托盘 Quit 才正常退出并释放内存。
@@ -20,6 +21,7 @@
 ## 非目标
 
 - 完整结构工作台、项目打开/保存、版本树、任务合同编辑与导出。
+- 冻结证据磁盘持久化、资产导出、多快照列表或跨重启恢复。
 - 打包后登录自启动的完整登录/注销验证与悬浮层。
 - 安装包、代码签名、公证与自动更新。
 
@@ -31,6 +33,7 @@ CaptureController 轮询线程
   → capture-status 事件（内容变化时发送）
   → HTML 状态、帧数、字节数
 窗口按钮/托盘菜单 → Tauri command 或原生菜单事件 → CaptureController → 状态事件与托盘
+Freeze 按钮 → freeze_capture → CaptureController.freeze → 最新 FrozenCapture 留在 ShellState + evidence ID/帧数元数据
 ```
 
 - 控制器或状态锁中毒时命令返回错误，不报告虚假成功。
@@ -41,26 +44,30 @@ CaptureController 轮询线程
 - 托盘更新失败只记录去重错误并每轮重试，不阻断窗口状态事件或采集轮询。
 - `CloseRequested` 被阻止并改为隐藏窗口；只有显式退出才结束轮询和释放控制器。
 - 自启动查询/修改失败时界面恢复原勾选状态并显示错误；启动应用本身不修改登录项。
+- 空缓冲冻结返回显式错误并在页面显示，不替换已有快照；成功冻结共享帧 Arc 并保留最新快照，Clear 释放其引用。
 - 冻结、任务合同和云端能力不在本票范围。
 
 ## 验收
 
 - `cargo check -p supernova-shell`、`cargo run -p supernova-shell` 与 macOS 全工作区测试、Clippy 通过。
 - 应用实际启动并产生前台原生窗口；期间真实 `xcap` 探针能采集 Supernova 自身窗口并冻结非空证据。
-- 页面包含 live region、三个已命名按钮和初始状态读取；托盘提供四态颜色与操作菜单。
+- 页面包含 live region、Pause/Resume/Clear/Freeze 四个已命名按钮和初始状态读取；托盘提供四态颜色与操作菜单。
 - 文档不得把最小状态页描述为完整桌面工作台或已打包产品。
 - 自启动设置默认未勾选；只读启动不创建 LaunchAgent。
+- Freeze 按钮有名称与结果区域；空缓冲错误不伪装成冻结成功。
 
 ## 实现记录
 
 - 已新增 `apps/shell`、`tauri.conf.json`、`capabilities/main.json`、`ui/index.html` 及 32×32 PNG/ICO 图标。
 - 已启用 Tauri `tray-icon`，在 setup 阶段创建托盘并注入应用状态；窗口按钮和托盘菜单复用同一控制器动作与发布路径。
 - 接入 `tauri-plugin-autostart 2.7.0`，macOS 使用 `LaunchAgent`；提供 `get_autostart_enabled` 与 `set_autostart_enabled` 命令并回读实际状态。
+- 新增 `freeze_capture` 命令与页面 Freeze 按钮；最新 `FrozenCapture` 留在 ShellState，IPC 只返回 `evidenceId`、`frames`，不返回像素。
 - macOS 原生窗口与托盘应用实际启动并保持事件循环运行，无启动错误；托盘版本运行期间 `xcap_probe` 输出 `Captured(Accepted)` 并冻结 1 帧，随后停止进程。关闭隐藏与托盘恢复/退出已编译，未通过自动化点击窗口关闭按钮或原生托盘菜单。
 - 带 autostart 插件的版本只读启动并保持运行；启动前后 `~/Library/LaunchAgents` 均无 `*supernova*` 条目。未点击开关，未执行 enable/disable，因此没有改动本机登录项，也未验证打包应用的真实登录恢复路径。
-- 全工作区 163 项测试通过；Rust 单测验证 Pause → Resume → Clear 驱动真实控制器状态，以及四态托盘颜色、tooltip、图标数据。前端启动时自检按钮可用性规则。`supernova-shell` 宿主机严格 Clippy 通过。
+- 带 Freeze 控件的版本实际启动并保持运行。未自动点击 WebView Freeze 按钮；Rust 单测验证空缓冲返回显式错误且不创建快照，真实 `CaptureController.freeze` 已由前面的 `xcap_probe` 运行覆盖。
+- 全工作区 164 项测试通过；Rust 单测验证 Pause → Resume → Clear 驱动真实控制器状态、空缓冲冻结错误，以及四态托盘颜色、tooltip、图标数据。前端启动时自检按钮可用性规则。`supernova-shell` 宿主机严格 Clippy 通过。
 - Windows 交叉 Clippy 在 `tauri-build` 生成 Windows Resource 时被本机缺少 `x86_64-w64-mingw32-windres` 阻断，未宣称 Windows 壳已交叉编译或实机验证。
-- 未通过 WebView 自动点击 Pause/Resume/Clear；Rust 命令与控制器状态转换已有自动化覆盖，DOM 按钮事件和 IPC 的端到端自动化留待后续桌面测试工具。
+- 未通过 WebView 自动点击 Pause/Resume/Clear/Freeze；Rust 命令与控制器状态转换已有自动化覆盖，DOM 按钮事件和 IPC 的端到端自动化留待后续桌面测试工具。
 
 ## 风险
 

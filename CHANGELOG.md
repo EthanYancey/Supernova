@@ -11,6 +11,7 @@ All notable changes use semantic versions. This project is currently pre-1.0 and
 - Added a macOS Seatbelt audit for the capture test binaries. The script proves a writable path and loopback bind outside the sandbox, verifies both are denied inside it, then runs synthetic capture and boundary tests with OS-enforced `file-write*` and `network*` denial.
 - Added the minimal `supernova-shell` Tauri 2 desktop window and system tray. The window binds live status and controls; closing it hides to the tray so capture status stays visible. The tray icon changes color with capture state and exposes Pause, Resume, Clear, Show, and Quit actions.
 - Added an explicit opt-in Start Supernova at login setting. It is default-off and only changes the OS login registration after the user toggles it.
+- Added a Freeze control to the minimal shell. It freezes the current in-memory capture, keeps the latest snapshot until the next freeze, Clear Buffer, or exit, and displays its evidence ID and frame count. Pixels are not persisted.
 
 ### Verified
 
