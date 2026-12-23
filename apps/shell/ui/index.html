@@ -25,6 +25,15 @@
     #settings label { display: flex; gap: 8px; align-items: center; }
     #settings small { display: block; margin: 6px 0 0 24px; color: #8f9cb3; }
     #freeze-result { min-height: 1.2em; margin: 12px 0 0; color: #c8d2e4; overflow-wrap: anywhere; }
+    #structure { margin-top: 16px; padding-top: 14px; border-top: 1px solid #34405a; }
+    #structure[hidden] { display: none; }
+    #structure h2 { margin: 0 0 6px; font-size: 16px; }
+    #structure-summary { margin: 0 0 10px; color: #8f9cb3; font-size: 13px; overflow-wrap: anywhere; }
+    #node-list, #unknown-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+    #unknown-list { margin-top: 10px; }
+    .tree-item { padding: 10px; border: 1px solid #34405a; border-radius: 8px; background: #171d29; }
+    .tree-title { display: block; font-weight: 700; overflow-wrap: anywhere; }
+    .tree-meta { display: block; margin-top: 4px; color: #9eabc1; font-size: 12px; overflow-wrap: anywhere; }
   </style>
 </head>
 <body>
@@ -42,6 +51,12 @@
       <button id="freeze" type="button">Freeze</button>
     </div>
     <p id="freeze-result" role="status"></p>
+    <section id="structure" aria-label="Latest observed structure" hidden>
+      <h2>Observed Structure</h2>
+      <p id="structure-summary"></p>
+      <ul id="node-list"></ul>
+      <ul id="unknown-list" aria-label="Unknown regions"></ul>
+    </section>
     <section id="settings">
       <label><input id="autostart" type="checkbox" disabled> Start Supernova at login</label>
       <small id="autostart-note">Off by default. Changes only when you toggle this setting.</small>
@@ -59,6 +74,10 @@
     const freezeResult = document.querySelector('#freeze-result');
     const autostart = document.querySelector('#autostart');
     const autostartNote = document.querySelector('#autostart-note');
+    const structurePanel = document.querySelector('#structure');
+    const structureSummary = document.querySelector('#structure-summary');
+    const nodeList = document.querySelector('#node-list');
+    const unknownList = document.querySelector('#unknown-list');
 
     function controlsForState(value) {
       const idle = value === 'watching' || value === 'ready';
@@ -92,14 +111,59 @@
       catch (error) { details.textContent = String(error); }
     }
 
+    function treeItem(title, meta) {
+      const item = document.createElement('li');
+      item.className = 'tree-item';
+      const titleNode = document.createElement('span');
+      titleNode.className = 'tree-title';
+      titleNode.textContent = title;
+      const metaNode = document.createElement('span');
+      metaNode.className = 'tree-meta';
+      metaNode.textContent = meta;
+      item.append(titleNode, metaNode);
+      return item;
+    }
+
+    function resetStructure() {
+      structurePanel.hidden = true;
+      structureSummary.textContent = '';
+      nodeList.replaceChildren();
+      unknownList.replaceChildren();
+    }
+
+    async function loadStructure() {
+      try {
+        const structure = await tauri.core.invoke('get_latest_structure');
+        structureSummary.textContent = `${structure.engineVersion} · evidence ${structure.evidenceId}`;
+        nodeList.replaceChildren(...structure.nodes.map(node => {
+          const title = node.label || node.role || node.targetId;
+          const bbox = node.bbox.map(value => `${Math.round(value * 100)}%`).join(', ');
+          return treeItem(title, `${node.role} · ${node.provenance} · ${node.visibility} · confidence ${node.confidence.toFixed(2)} · bbox ${bbox}`);
+        }));
+        unknownList.replaceChildren(...structure.unknowns.map(region => {
+          const bbox = region.bbox.map(value => `${Math.round(value * 100)}%`).join(', ');
+          return treeItem(`Unknown: ${region.reason}`, `${region.provenance} · bbox ${bbox}`);
+        }));
+        structurePanel.hidden = false;
+      } catch (error) {
+        resetStructure();
+        structurePanel.hidden = false;
+        structureSummary.textContent = `Structure unavailable: ${error}`;
+      }
+    }
+
     pause.addEventListener('click', () => invoke('pause_capture'));
     resume.addEventListener('click', () => invoke('resume_capture'));
-    clear.addEventListener('click', () => invoke('clear_capture'));
+    clear.addEventListener('click', async () => {
+      await invoke('clear_capture');
+      resetStructure();
+    });
     freeze.addEventListener('click', async () => {
       freeze.disabled = true;
       try {
         const result = await tauri.core.invoke('freeze_capture');
         freezeResult.textContent = `Frozen ${result.evidenceId}: ${result.frames} frame(s), ${result.nodes} observed object(s), ${result.unknowns} unknown region(s), ${result.assets} asset(s). Kept in memory until the next freeze, Clear Buffer, or exit.`;
+        await loadStructure();
       } catch (error) {
         freezeResult.textContent = `Freeze unavailable: ${error}`;
       } finally {

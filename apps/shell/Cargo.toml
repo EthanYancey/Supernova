@@ -9,7 +9,13 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 serde.workspace = true
 supernova-capture = { path = "../../crates/capture" }
+supernova-evidence = { path = "../../crates/evidence" }
 supernova-inference = { path = "../../crates/inference" }
+supernova-model = { path = "../../crates/model" }
 supernova-observation = { path = "../../crates/observation" }
+supernova-structure = { path = "../../crates/structure" }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-autostart = "2.7.0"
+
+[dev-dependencies]
+serde_json.workspace = true

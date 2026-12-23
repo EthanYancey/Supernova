@@ -11,6 +11,7 @@
 - 后台线程每 125 ms 轮询 `CaptureController`，向窗口发送 `capture-status`。
 - 仅当状态、帧数或字节数变化时发送事件，避免 8 Hz 重复重建状态与读屏播报。
 - `get_capture_status`、`pause_capture`、`resume_capture`、`clear_capture`、`freeze_capture` 五个采集 Tauri 命令。
+- `get_latest_structure` 只读命令返回最新冻结结构；页面显示对象角色、名称、状态、来源、可见性、置信度、bbox 与未知区，不返回像素。
 - 页面持续显示状态、内存帧数和字节数，并提供 Pause、Resume、Clear 按钮。
 - Freeze 按钮调用 `supernova-observation::freeze_and_build`：先抓当前平台无障碍快照，再冻结 5 秒缓冲，生成确定性 `ObservedStructure` 与 crop/mask PNG 资产，显示 evidence ID、帧数、对象数、未知区数与资产数。最新 `ObservedFreeze` 留在 ShellState；下次冻结替换，Clear Buffer 或退出释放。像素只在内存，不写磁盘，不生成任务合同。
 - 系统托盘图标按状态变色并显示 tooltip：`ready` 绿、`watching` 灰、`paused` 黄、阻止/错误红。

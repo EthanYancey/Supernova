@@ -14,6 +14,7 @@ All notable changes use semantic versions. This project is currently pre-1.0 and
 - Added a Freeze control to the minimal shell. It freezes the current capture, builds the deterministic accessibility-first observed structure and PNG assets, keeps the latest snapshot in memory until the next freeze, Clear Buffer, or exit, and displays evidence, frame, object, unknown-region, and asset counts. Pixels are not persisted.
 - Added the `supernova-mask-refinement` core for derived grayscale mask/alpha cleanup. Edits preserve the base alpha, always carry `user_provided` provenance, validate bounds and PNG format, and reject tampered serialized masks.
 - Windows shell cross-check now compiles and passes strict Clippy with the repaired MinGW `windres` toolchain; real Windows-device behavior remains a separate validation task.
+- The shell now displays the latest frozen observed structure as a read-only object list with role, label, state, provenance, visibility, confidence, bbox, and unknown regions.
 
 ### Verified
 

@@ -4033,9 +4033,13 @@ name = "supernova-shell"
 version = "0.1.0-alpha.2"
 dependencies = [
  "serde",
+ "serde_json",
  "supernova-capture",
+ "supernova-evidence",
  "supernova-inference",
+ "supernova-model",
  "supernova-observation",
+ "supernova-structure",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",

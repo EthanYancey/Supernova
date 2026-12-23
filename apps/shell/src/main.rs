@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use supernova_capture::{CaptureController, CapturePolicy, CaptureStatus, PrivacyPolicy};
 use supernova_inference::ObservedStructureEngine;
+use supernova_model::Provenance;
 use supernova_observation::{ObservedFreeze, freeze_and_build};
+use supernova_structure::{ObservedStructure, UnknownReason, Visibility};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
@@ -324,6 +326,136 @@ fn freeze_capture(app: AppHandle, state: State<'_, ShellState>) -> Result<Freeze
     Ok(frozen)
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ObservedStructureView {
+    evidence_id: String,
+    primary_frame_id: String,
+    engine_version: String,
+    nodes: Vec<ObservedNodeView>,
+    unknowns: Vec<UnknownRegionView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ObservedNodeView {
+    target_id: String,
+    parent_id: Option<String>,
+    role: String,
+    label: Option<String>,
+    state: Option<String>,
+    bbox: [f64; 4],
+    visibility: &'static str,
+    visible_ratio: f64,
+    occluded_by: Vec<String>,
+    provenance: &'static str,
+    confidence: f64,
+    crop_ref: String,
+    mask_ref: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UnknownRegionView {
+    unknown_id: String,
+    bbox: [f64; 4],
+    reason: &'static str,
+    related_target_ids: Vec<String>,
+    provenance: &'static str,
+    mask_ref: String,
+}
+
+impl From<&ObservedStructure> for ObservedStructureView {
+    fn from(structure: &ObservedStructure) -> Self {
+        Self {
+            evidence_id: structure.evidence_id.to_string(),
+            primary_frame_id: structure.primary_frame_id.to_string(),
+            engine_version: structure.engine_version.clone(),
+            nodes: structure
+                .nodes
+                .values()
+                .map(|node| ObservedNodeView {
+                    target_id: node.target_id.clone(),
+                    parent_id: node.parent_id.clone(),
+                    role: node.role.clone(),
+                    label: node.label.clone(),
+                    state: node.state.clone(),
+                    bbox: [
+                        node.bbox.x_min,
+                        node.bbox.y_min,
+                        node.bbox.x_max,
+                        node.bbox.y_max,
+                    ],
+                    visibility: visibility_name(node.visibility),
+                    visible_ratio: node.visible_ratio,
+                    occluded_by: node.occluded_by.clone(),
+                    provenance: provenance_name(node.provenance),
+                    confidence: node.confidence,
+                    crop_ref: node.crop_ref.clone(),
+                    mask_ref: node.mask_ref.clone(),
+                })
+                .collect(),
+            unknowns: structure
+                .unknowns
+                .values()
+                .map(|unknown| UnknownRegionView {
+                    unknown_id: unknown.unknown_id.clone(),
+                    bbox: [
+                        unknown.bbox.x_min,
+                        unknown.bbox.y_min,
+                        unknown.bbox.x_max,
+                        unknown.bbox.y_max,
+                    ],
+                    reason: unknown_reason_name(unknown.reason),
+                    related_target_ids: unknown.related_target_ids.clone(),
+                    provenance: provenance_name(unknown.provenance),
+                    mask_ref: unknown.mask_ref.clone(),
+                })
+                .collect(),
+        }
+    }
+}
+
+fn visibility_name(value: Visibility) -> &'static str {
+    match value {
+        Visibility::Visible => "visible",
+        Visibility::PartiallyOccluded => "partially_occluded",
+        Visibility::FullyOccluded => "fully_occluded",
+        Visibility::Unknown => "unknown",
+    }
+}
+
+fn provenance_name(value: Provenance) -> &'static str {
+    match value {
+        Provenance::Observed => "observed",
+        Provenance::UserProvided => "user_provided",
+        Provenance::Inferred => "inferred",
+        Provenance::Generated => "generated",
+        Provenance::Unknown => "unknown",
+    }
+}
+
+fn unknown_reason_name(value: UnknownReason) -> &'static str {
+    match value {
+        UnknownReason::Inaccessible => "inaccessible",
+        UnknownReason::Occluded => "occluded",
+        UnknownReason::NoSemanticSignal => "no_semantic_signal",
+        UnknownReason::EngineLimited => "engine_limited",
+    }
+}
+
+#[tauri::command]
+fn get_latest_structure(state: State<'_, ShellState>) -> Result<ObservedStructureView, String> {
+    let frozen = state
+        .frozen
+        .lock()
+        .map_err(|_| "frozen evidence lock poisoned".to_string())?;
+    let Some(frozen) = frozen.as_ref() else {
+        return Err("no frozen evidence; click Freeze first".into());
+    };
+    Ok((&frozen.artifacts.structure).into())
+}
+
 #[tauri::command]
 fn get_autostart_enabled(app: AppHandle) -> Result<bool, String> {
     app.autolaunch()
@@ -398,6 +530,7 @@ fn main() {
             resume_capture,
             clear_capture,
             freeze_capture,
+            get_latest_structure,
             get_autostart_enabled,
             set_autostart_enabled
         ])
@@ -457,6 +590,65 @@ mod tests {
         assert!(freeze_current(&state).unwrap_err().contains("empty"));
         assert_eq!(state.status.lock().unwrap().buffered_frames, 0);
         assert!(state.frozen.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn structure_view_preserves_identity_provenance_visibility_and_regions() {
+        use std::collections::BTreeMap;
+
+        use supernova_evidence::FrameId;
+        use supernova_structure::{NormalizedRect, ObservedNode, UnknownRegion};
+
+        let frame_id = FrameId::new("frame-1").unwrap();
+        let node = ObservedNode {
+            target_id: "ax:save".into(),
+            frame_id: frame_id.clone(),
+            parent_id: Some("window:1".into()),
+            z_index: 3,
+            role: "button".into(),
+            label: Some("Save".into()),
+            state: Some("enabled".into()),
+            bbox: NormalizedRect::new(0.1, 0.2, 0.4, 0.5).unwrap(),
+            mask_ref: "assets/masks/save.png".into(),
+            crop_ref: "assets/crops/save.png".into(),
+            visibility: Visibility::PartiallyOccluded,
+            visible_ratio: 0.75,
+            occluded_by: vec!["tooltip".into()],
+            provenance: Provenance::Generated,
+            confidence: 0.8,
+        };
+        let unknown = UnknownRegion {
+            unknown_id: "unknown:1".into(),
+            frame_id: frame_id.clone(),
+            bbox: NormalizedRect::new(0.5, 0.5, 0.9, 0.9).unwrap(),
+            mask_ref: "assets/masks/unknown.png".into(),
+            reason: UnknownReason::Occluded,
+            related_target_ids: vec!["ax:save".into()],
+            provenance: Provenance::Unknown,
+        };
+        let structure = ObservedStructure {
+            schema_version: "supernova.structure/v2".into(),
+            evidence_id: serde_json::from_value(serde_json::json!("ev-1")).unwrap(),
+            primary_frame_id: frame_id,
+            engine_version: "test-engine".into(),
+            nodes: BTreeMap::from([(node.target_id.clone(), node)]),
+            unknowns: BTreeMap::from([(unknown.unknown_id.clone(), unknown)]),
+            analyzed_frame_ids: vec![],
+            temporal: Default::default(),
+        };
+
+        let view = ObservedStructureView::from(&structure);
+        assert_eq!(view.evidence_id, "ev-1");
+        assert_eq!(view.nodes.len(), 1);
+        assert_eq!(view.nodes[0].provenance, "generated");
+        assert_eq!(view.nodes[0].visibility, "partially_occluded");
+        assert_eq!(view.nodes[0].occluded_by, ["tooltip"]);
+        assert_eq!(view.unknowns[0].provenance, "unknown");
+        assert_eq!(view.unknowns[0].reason, "occluded");
+        assert_eq!(view.unknowns[0].related_target_ids, ["ax:save"]);
+        let json = serde_json::to_value(&view).unwrap();
+        assert_eq!(json["nodes"][0]["targetId"], "ax:save");
+        assert_eq!(json["nodes"][0]["cropRef"], "assets/crops/save.png");
     }
 
     #[test]

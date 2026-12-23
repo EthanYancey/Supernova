@@ -12,9 +12,9 @@
       {
         "label": "main",
         "title": "Supernova Capture",
-        "width": 440,
-        "height": 280,
-        "resizable": false
+        "width": 480,
+        "height": 680,
+        "resizable": true
       }
     ],
     "security": {
