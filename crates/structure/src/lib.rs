@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Deserializer, Serialize};
 use supernova_evidence::{EvidenceId, FrameId};
-use supernova_model::{Provenance, StructureTree, TargetView};
+use supernova_model::{Provenance, StructureTree, TargetView, normalized_bbox_to_fixed};
 use thiserror::Error;
 
 pub const STRUCTURE_ENGINE_VERSION: &str = "supernova-observed-structure/v1";
@@ -397,6 +397,12 @@ impl ObservedStructure {
                         Visibility::FullyOccluded | Visibility::Unknown
                     ),
                     generated_review: None,
+                    bbox: normalized_bbox_to_fixed([
+                        node.bbox.x_min,
+                        node.bbox.y_min,
+                        node.bbox.x_max,
+                        node.bbox.y_max,
+                    ]),
                 },
             );
         }
@@ -414,6 +420,7 @@ impl ObservedStructure {
                     notes: unknown.related_target_ids.clone(),
                     excluded: false,
                     generated_review: None,
+                    bbox: None,
                 },
             );
         }

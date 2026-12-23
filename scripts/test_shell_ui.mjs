@@ -198,6 +198,17 @@ const tauri = {
           evidenceId: 'ev_test', frames: 1, nodes: 1, unknowns: 0, assets: 2,
         };
         case 'get_latest_structure': return editorStructure;
+        case 'set_structure_node_geometry': {
+          editorStructure = {
+            ...editorStructure,
+            nodes: editorStructure.nodes.map(item => ({
+              ...item,
+              bbox: [args.xMin, args.yMin, args.xMax, args.yMax],
+              provenance: 'user_provided',
+            })),
+          };
+          return editorStructure;
+        }
         case 'load_project_into_editor': {
           editorStructure = {
             ...structureView,
@@ -390,6 +401,16 @@ await new Promise(resolve => setTimeout(resolve, 0));
 check(lastCall('paint_mask_alpha').args.x === 1 && lastCall('paint_mask_alpha').args.y === 1, 'canvas pointer must map to mask pixel');
 check(lastCall('paint_mask_alpha').args.radius === 1 && lastCall('paint_mask_alpha').args.alpha === 255, 'canvas paint must pass brush radius and alpha');
 check(el('mask-status').textContent.includes('painted alpha 255 at (1, 1)'), 'canvas paint result must render');
+
+el('geom-x-min').value = '0.2';
+el('geom-y-min').value = '0.25';
+el('geom-x-max').value = '0.75';
+el('geom-y-max').value = '0.8';
+await el('geometry-apply').trigger('click');
+check(lastCall('set_structure_node_geometry').args.targetId === 'ax:save', 'geometry edit must target selected node');
+check(lastCall('set_structure_node_geometry').args.xMin === 0.2 && lastCall('set_structure_node_geometry').args.yMax === 0.8, 'geometry edit must pass normalized bounds');
+check(el('node-list').children[0].children[1].textContent.includes('bbox 20%, 25%, 75%, 80%'), 'geometry edit must refresh rendered bbox');
+check(el('rename-status').textContent.includes('Updated normalized geometry for ax:save'), 'geometry edit result must render');
 
 await el('save-project').trigger('click');
 check(commandCount('save_project') === 0, 'blank save directory must not invoke backend');

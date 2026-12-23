@@ -2,6 +2,47 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+pub const NORMALIZED_BBOX_SCALE: u32 = 1_000_000;
+
+pub fn normalized_bbox_to_fixed(bounds: [f64; 4]) -> Option<[u32; 4]> {
+    let [x_min, y_min, x_max, y_max] = bounds;
+    if [x_min, y_min, x_max, y_max]
+        .iter()
+        .any(|value| !value.is_finite() || !(0.0..=1.0).contains(value))
+        || x_min >= x_max
+        || y_min >= y_max
+    {
+        return None;
+    }
+    let scale = f64::from(NORMALIZED_BBOX_SCALE);
+    let fixed = [
+        (x_min * scale).round() as u32,
+        (y_min * scale).round() as u32,
+        (x_max * scale).round() as u32,
+        (y_max * scale).round() as u32,
+    ];
+    validate_fixed_bbox(fixed).then_some(fixed)
+}
+
+pub fn validate_fixed_bbox(bounds: [u32; 4]) -> bool {
+    bounds.iter().all(|value| *value <= NORMALIZED_BBOX_SCALE)
+        && bounds[0] < bounds[2]
+        && bounds[1] < bounds[3]
+}
+
+pub fn normalized_bbox_from_fixed(bounds: [u32; 4]) -> Option<[f64; 4]> {
+    if !validate_fixed_bbox(bounds) {
+        return None;
+    }
+    let scale = f64::from(NORMALIZED_BBOX_SCALE);
+    Some([
+        f64::from(bounds[0]) / scale,
+        f64::from(bounds[1]) / scale,
+        f64::from(bounds[2]) / scale,
+        f64::from(bounds[3]) / scale,
+    ])
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Provenance {
@@ -31,6 +72,8 @@ pub struct TargetView {
     pub notes: Vec<String>,
     pub excluded: bool,
     pub generated_review: Option<GeneratedReview>,
+    #[serde(default)]
+    pub bbox: Option<[u32; 4]>,
 }
 
 impl TargetView {
@@ -46,6 +89,7 @@ impl TargetView {
             notes: Vec::new(),
             excluded: false,
             generated_review: None,
+            bbox: None,
         }
     }
 }
@@ -76,5 +120,24 @@ impl StructureTree {
 
     pub fn is_empty(&self) -> bool {
         self.targets.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixed_bbox_roundtrips_and_rejects_degenerate_or_out_of_range_bounds() {
+        let fixed = normalized_bbox_to_fixed([0.1, 0.2, 0.8, 0.9]).unwrap();
+        assert_eq!(fixed, [100_000, 200_000, 800_000, 900_000]);
+        assert_eq!(
+            normalized_bbox_from_fixed(fixed),
+            Some([0.1, 0.2, 0.8, 0.9])
+        );
+        assert_eq!(normalized_bbox_to_fixed([0.5, 0.2, 0.5, 0.9]), None);
+        assert_eq!(normalized_bbox_to_fixed([-0.1, 0.2, 0.8, 0.9]), None);
+        assert_eq!(normalized_bbox_from_fixed([0, 0, 0, 10]), None);
+        assert_eq!(normalized_bbox_from_fixed([0, 0, 1_000_001, 10]), None);
     }
 }

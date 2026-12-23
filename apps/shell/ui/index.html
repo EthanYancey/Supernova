@@ -68,10 +68,10 @@
     #mask-editor[hidden] { display: none; }
     #mask-editor h3 { margin: 0 0 8px; font-size: 14px; }
     #rename-editor { margin: 0 0 8px; padding: 12px; border: 1px solid #34405a; border-radius: 10px; background: #171d29; }
-    #rename-target, #rename-label, #node-role, #node-state, #node-parent, #node-z, #node-note, #merge-targets, #merge-result, #merge-label, #split-ids { box-sizing: border-box; padding: 6px; border: 1px solid #4a5b7a; border-radius: 6px; background: #10131a; color: inherit; }
+    #rename-target, #rename-label, #node-role, #node-state, #node-parent, #node-z, #node-note, #geom-x-min, #geom-y-min, #geom-x-max, #geom-y-max, #merge-targets, #merge-result, #merge-label, #split-ids { box-sizing: border-box; padding: 6px; border: 1px solid #4a5b7a; border-radius: 6px; background: #10131a; color: inherit; }
     #rename-target { width: 100%; margin-bottom: 6px; }
     .node-row { display: flex; gap: 6px; margin-top: 6px; }
-    #rename-label, #node-role, #node-state, #node-parent, #node-z, #node-note, #merge-targets, #merge-result, #merge-label, #split-ids { flex: 1; min-width: 0; }
+    #rename-label, #node-role, #node-state, #node-parent, #node-z, #node-note, #geom-x-min, #geom-y-min, #geom-x-max, #geom-y-max, #merge-targets, #merge-result, #merge-label, #split-ids { flex: 1; min-width: 0; }
     #rename-status { margin: 8px 0 0; font-size: 12px; color: #9eabc1; }
     #mask-select { width: 100%; margin-bottom: 8px; }
     .mask-fields { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
@@ -250,6 +250,15 @@
           <button id="note-apply" type="button">Add Note</button>
         </div>
         <div class="node-row">
+          <input id="geom-x-min" type="number" min="0" max="1" step="0.01" placeholder="X min (0..1)" aria-label="Geometry X min">
+          <input id="geom-y-min" type="number" min="0" max="1" step="0.01" placeholder="Y min (0..1)" aria-label="Geometry Y min">
+        </div>
+        <div class="node-row">
+          <input id="geom-x-max" type="number" min="0" max="1" step="0.01" placeholder="X max (0..1)" aria-label="Geometry X max">
+          <input id="geom-y-max" type="number" min="0" max="1" step="0.01" placeholder="Y max (0..1)" aria-label="Geometry Y max">
+          <button id="geometry-apply" type="button">Set Geometry</button>
+        </div>
+        <div class="node-row">
           <button id="exclude-toggle" type="button">Exclude Node</button>
           <button id="correction-undo" type="button">Undo Last Correction</button>
           <button id="correction-redo" type="button">Redo Correction</button>
@@ -378,6 +387,11 @@
     const zApply = document.querySelector('#z-apply');
     const nodeNote = document.querySelector('#node-note');
     const noteApply = document.querySelector('#note-apply');
+    const geomXMin = document.querySelector('#geom-x-min');
+    const geomYMin = document.querySelector('#geom-y-min');
+    const geomXMax = document.querySelector('#geom-x-max');
+    const geomYMax = document.querySelector('#geom-y-max');
+    const geometryApply = document.querySelector('#geometry-apply');
     const excludeToggle = document.querySelector('#exclude-toggle');
     const correctionUndo = document.querySelector('#correction-undo');
     const correctionRedo = document.querySelector('#correction-redo');
@@ -602,6 +616,10 @@
       nodeParent.value = '';
       nodeZ.value = '';
       nodeNote.value = '';
+      geomXMin.value = '';
+      geomYMin.value = '';
+      geomXMax.value = '';
+      geomYMax.value = '';
       excludeToggle.textContent = 'Exclude Node';
       renameStatus.textContent = '';
     }
@@ -721,9 +739,10 @@
           option.textContent = `${node.label || node.role || node.targetId} · ${node.provenance}`;
           return option;
         }));
-        nodeList.append(...structure.derivedNodes.map(node =>
-          treeItem(node.label || node.role || node.targetId, `${node.role || 'derived'} · ${node.provenance} · derived correction`)
-        ));
+        nodeList.append(...structure.derivedNodes.map(node => {
+          const geometry = node.bbox ? ` · bbox ${node.bbox.map(value => `${Math.round(value * 100)}%`).join(', ')}` : '';
+          return treeItem(node.label || node.role || node.targetId, `${node.role || 'derived'} · ${node.provenance} · derived correction${geometry}`);
+        }));
         const selected = allTargets.find(node => node.targetId === renameTarget.value);
         renameLabel.value = selected?.label || '';
         nodeRole.value = selected?.role || '';
@@ -731,6 +750,10 @@
         nodeParent.value = selected?.parentId || '';
         nodeZ.value = selected?.zIndex ?? '';
         nodeNote.value = '';
+        geomXMin.value = selected?.bbox?.[0] ?? '';
+        geomYMin.value = selected?.bbox?.[1] ?? '';
+        geomXMax.value = selected?.bbox?.[2] ?? '';
+        geomYMax.value = selected?.bbox?.[3] ?? '';
         excludeToggle.textContent = selected?.excluded ? 'Include Node' : 'Exclude Node';
         unknownList.replaceChildren(...structure.unknowns.map(region => {
           const bbox = region.bbox.map(value => `${Math.round(value * 100)}%`).join(', ');
@@ -788,6 +811,10 @@
       nodeState.value = selected?.state || '';
       nodeParent.value = selected?.parentId || '';
       nodeZ.value = selected?.zIndex ?? '';
+      geomXMin.value = selected?.bbox?.[0] ?? '';
+      geomYMin.value = selected?.bbox?.[1] ?? '';
+      geomXMax.value = selected?.bbox?.[2] ?? '';
+      geomYMax.value = selected?.bbox?.[3] ?? '';
       excludeToggle.textContent = selected?.excluded ? 'Include Node' : 'Exclude Node';
     });
     renameApply.addEventListener('click', async () => {
@@ -842,6 +869,17 @@
     noteApply.addEventListener('click', () => applyNodeEdit(
       noteApply, 'add_structure_note', { note: nodeNote.value },
       targetId => `Added note to ${targetId}.`,
+    ));
+    geometryApply.addEventListener('click', () => applyNodeEdit(
+      geometryApply,
+      'set_structure_node_geometry',
+      {
+        xMin: Number(geomXMin.value),
+        yMin: Number(geomYMin.value),
+        xMax: Number(geomXMax.value),
+        yMax: Number(geomYMax.value),
+      },
+      targetId => `Updated normalized geometry for ${targetId} as user_provided.`,
     ));
     excludeToggle.addEventListener('click', () => {
       const selected = [...latestNodes, ...latestDerived].find(node => node.targetId === renameTarget.value);

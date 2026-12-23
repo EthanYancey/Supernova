@@ -22,7 +22,9 @@ use supernova_evidence::EvidenceId;
 use supernova_export_bundle::{ExportRequest, publish as publish_export_bundle, verify_bundle};
 use supernova_inference::{AccessibilitySnapshot, ObservedStructureEngine, StructureArtifacts};
 use supernova_mask_refinement::{MaskRect, RefinedMask};
-use supernova_model::{Provenance, StructureTree, TargetView};
+use supernova_model::{
+    Provenance, StructureTree, TargetView, normalized_bbox_from_fixed, normalized_bbox_to_fixed,
+};
 use supernova_observation::{ObservedFreeze, freeze_and_build};
 use supernova_project_store::{
     LoadedProject, ProjectAsset, ProjectDocument, ProjectId, ProjectStore,
@@ -2178,6 +2180,7 @@ struct DerivedTargetView {
     notes: Vec<String>,
     excluded: bool,
     provenance: &'static str,
+    bbox: Option<[f64; 4]>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2360,6 +2363,9 @@ fn structure_view(
         .retain(|node| effective.targets.contains_key(&node.target_id));
     for node in &mut view.nodes {
         if let Some(target) = effective.targets.get(&node.target_id) {
+            if let Some(bbox) = target.bbox.and_then(normalized_bbox_from_fixed) {
+                node.bbox = bbox;
+            }
             node.label.clone_from(&target.label);
             if let Some(role) = &target.role {
                 node.role.clone_from(role);
@@ -2386,6 +2392,7 @@ fn structure_view(
             notes: target.notes.clone(),
             excluded: target.excluded,
             provenance: provenance_name(target.provenance),
+            bbox: target.bbox.and_then(normalized_bbox_from_fixed),
         })
         .collect();
     view
@@ -2580,6 +2587,28 @@ fn reorder_structure_z(
             target_id: target_id.clone(),
             before_z_index: target.z_index,
             after_z_index,
+        }
+    })
+}
+
+#[tauri::command]
+fn set_structure_node_geometry(
+    state: State<'_, ShellState>,
+    target_id: String,
+    x_min: f64,
+    y_min: f64,
+    x_max: f64,
+    y_max: f64,
+) -> Result<ObservedStructureView, String> {
+    let after_bbox = normalized_bbox_to_fixed([x_min, y_min, x_max, y_max]).ok_or_else(|| {
+        "geometry bounds must satisfy 0 <= x_min < x_max <= 1 and 0 <= y_min < y_max <= 1"
+            .to_string()
+    })?;
+    apply_node_correction(&state, &target_id, "geometry", |target| {
+        CorrectionOperation::SetGeometry {
+            target_id: target_id.clone(),
+            before_bbox: target.bbox,
+            after_bbox,
         }
     })
 }
@@ -2998,6 +3027,7 @@ fn main() {
             set_structure_state,
             reparent_structure_node,
             reorder_structure_z,
+            set_structure_node_geometry,
             add_structure_note,
             set_structure_excluded,
             undo_last_correction,
@@ -4676,6 +4706,75 @@ mod tests {
         assert_eq!(records.len(), 6);
         assert!(redo.is_empty());
         assert!(redone.nodes[0].excluded);
+    }
+
+    #[test]
+    fn geometry_correction_updates_view_and_derived_targets_without_touching_base() {
+        let state = frozen_state();
+        let original_bbox = {
+            let frozen = state.frozen.lock().unwrap();
+            let node = &frozen.as_ref().unwrap().artifacts.structure.nodes["ax:save"];
+            [
+                node.bbox.x_min,
+                node.bbox.y_min,
+                node.bbox.x_max,
+                node.bbox.y_max,
+            ]
+        };
+        let after = normalized_bbox_to_fixed([0.1, 0.2, 0.8, 0.9]).unwrap();
+        let view = apply_node_correction(&state, "ax:save", "geometry", |target| {
+            CorrectionOperation::SetGeometry {
+                target_id: "ax:save".into(),
+                before_bbox: target.bbox,
+                after_bbox: after,
+            }
+        })
+        .unwrap();
+        assert_eq!(view.nodes[0].bbox, [0.1, 0.2, 0.8, 0.9]);
+        assert_eq!(view.nodes[0].provenance, "user_provided");
+        let base = {
+            let frozen = state.frozen.lock().unwrap();
+            let node = &frozen.as_ref().unwrap().artifacts.structure.nodes["ax:save"];
+            [
+                node.bbox.x_min,
+                node.bbox.y_min,
+                node.bbox.x_max,
+                node.bbox.y_max,
+            ]
+        };
+        assert_eq!(base, original_bbox);
+
+        let split = apply_direct_correction(
+            &state,
+            "split",
+            CorrectionOperation::Split {
+                target_id: "ax:save".into(),
+                resulting_ids: vec!["left".into(), "right".into()],
+            },
+        )
+        .unwrap();
+        let left = split
+            .derived_nodes
+            .iter()
+            .find(|node| node.target_id == "left")
+            .unwrap();
+        assert_eq!(left.bbox, None);
+        let derived_geometry = apply_node_correction(&state, "left", "geometry-left", |target| {
+            CorrectionOperation::SetGeometry {
+                target_id: "left".into(),
+                before_bbox: target.bbox,
+                after_bbox: normalized_bbox_to_fixed([0.0, 0.0, 0.4, 0.5]).unwrap(),
+            }
+        })
+        .unwrap();
+        let left = derived_geometry
+            .derived_nodes
+            .iter()
+            .find(|node| node.target_id == "left")
+            .unwrap();
+        assert_eq!(left.bbox, Some([0.0, 0.0, 0.4, 0.5]));
+        assert_eq!(left.provenance, "user_provided");
+        assert!(normalized_bbox_to_fixed([f64::NAN, 0.0, 0.5, 0.5]).is_none());
     }
 
     #[test]

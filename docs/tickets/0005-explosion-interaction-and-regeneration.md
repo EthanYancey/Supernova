@@ -40,6 +40,7 @@
 - 冲突逐项列出，当前仅提供“确认不应用到新树”；每次确认单独记账，其他冲突继续保留。
 - 原生视觉壳、系统剪贴板写入和真实鼠标/键盘交互由 0001 运行时决策后的桌面壳接线；本票已提供其所需命令、状态和序列化记录。
 - 原生 `supernova-shell` 已接入反馈驱动的子版本分支：用户先把父版本载入编辑器，填写必填反馈摘要和可选详情后创建子版本；系统保留同一 evidence 与原始 `ObservedStructure` 基础载荷，把当前编辑器修正完整复制为子版本独立修正层，记录父版本、generation 与反馈。该路径不冒充生成模型输出（`model_version=local-correction-branch`）；真正模型驱动的树合成仍待模型运行时接入。成功后释放内存编辑目标并返回新子版本。
+- 几何修正已进入同一独立修正层：`TargetView` 使用可选 1e-6 定点 bbox 覆盖，`CorrectionOperation::SetGeometry` 校验基线、范围和来源；壳可编辑观察节点或 Split/Merge 后派生节点的归一化 bbox，基础 `ObservedStructure` 不被改写。
 
 ## 风险
 

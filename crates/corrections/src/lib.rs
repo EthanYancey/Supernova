@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Display, Formatter};
 
 use serde::{Deserialize, Deserializer, Serialize};
+use supernova_model::validate_fixed_bbox;
 pub use supernova_model::{GeneratedReview, Provenance, StructureTree, TargetView};
 use supernova_versioning::VersionId;
 use thiserror::Error;
@@ -84,6 +85,11 @@ pub enum CorrectionOperation {
         target_id: String,
         before_z_index: Option<i64>,
         after_z_index: i64,
+    },
+    SetGeometry {
+        target_id: String,
+        before_bbox: Option<[u32; 4]>,
+        after_bbox: [u32; 4],
     },
     AddNote {
         target_id: String,
@@ -305,6 +311,7 @@ fn validate_and_apply(
                     notes: Vec::new(),
                     excluded: false,
                     generated_review: None,
+                    bbox: None,
                 },
             );
             Ok(())
@@ -348,6 +355,7 @@ fn validate_and_apply(
                         notes: Vec::new(),
                         excluded: false,
                         generated_review: None,
+                        bbox: None,
                     },
                 );
             }
@@ -472,6 +480,31 @@ fn validate_and_apply(
                 return Err(mismatch(expected, target.z_index.unwrap_or(-1).to_string()));
             }
             target.z_index = Some(*after_z_index);
+            target.provenance = Provenance::UserProvided;
+            Ok(())
+        }
+        CorrectionOperation::SetGeometry {
+            target_id,
+            before_bbox,
+            after_bbox,
+        } => {
+            if !validate_fixed_bbox(*after_bbox) {
+                return Err(invalid(
+                    "geometry bounds must be normalized with x_min<x_max and y_min<y_max at 1e-6 precision",
+                ));
+            }
+            let target = require_target_mut(targets, target_id)?;
+            if target.bbox != *before_bbox {
+                let expected = before_bbox
+                    .map(|bbox| format!("{bbox:?}"))
+                    .unwrap_or_else(|| "<none>".into());
+                let actual = target
+                    .bbox
+                    .map(|bbox| format!("{bbox:?}"))
+                    .unwrap_or_else(|| "<none>".into());
+                return Err(mismatch(expected, actual));
+            }
+            target.bbox = Some(*after_bbox);
             target.provenance = Provenance::UserProvided;
             Ok(())
         }
@@ -602,6 +635,7 @@ mod tests {
             notes: Vec::new(),
             excluded: false,
             generated_review: None,
+            bbox: None,
         }
     }
 
@@ -610,6 +644,61 @@ mod tests {
             operation_id: id.into(),
             operation,
         }
+    }
+
+    #[test]
+    fn geometry_override_is_baseline_checked_and_marks_user_provided() {
+        let mut button = target("button", Some("Save"), None, Provenance::Observed);
+        button.bbox = Some([0, 0, 500_000, 1_000_000]);
+        let context = InheritanceContext::new(vec![button]);
+        let source = CorrectionLayer::new(
+            PatchId::new("geometry-patch").unwrap(),
+            VersionId::new("v1").unwrap(),
+            vec![
+                record(
+                    "geometry-ok",
+                    CorrectionOperation::SetGeometry {
+                        target_id: "button".into(),
+                        before_bbox: Some([0, 0, 500_000, 1_000_000]),
+                        after_bbox: [100_000, 200_000, 700_000, 900_000],
+                    },
+                ),
+                record(
+                    "geometry-mismatch",
+                    CorrectionOperation::SetGeometry {
+                        target_id: "button".into(),
+                        before_bbox: Some([1, 2, 3, 4]),
+                        after_bbox: [100_000, 200_000, 700_000, 900_000],
+                    },
+                ),
+                record(
+                    "geometry-invalid",
+                    CorrectionOperation::SetGeometry {
+                        target_id: "button".into(),
+                        before_bbox: Some([0, 0, 500_000, 1_000_000]),
+                        after_bbox: [800_000, 200_000, 300_000, 900_000],
+                    },
+                ),
+            ],
+            CorrectionSource::User,
+            2,
+            None,
+        )
+        .unwrap();
+        let result = inherit_corrections(
+            &source,
+            VersionId::new("v2").unwrap(),
+            PatchId::new("geometry-patch-v2").unwrap(),
+            3,
+            &context,
+        )
+        .unwrap();
+        assert_eq!(result.layer.operations.len(), 1);
+        assert_eq!(result.layer.operations[0].operation_id, "geometry-ok");
+        assert_eq!(result.conflicts.len(), 2);
+        let effective = result.effective_tree.target("button").unwrap();
+        assert_eq!(effective.bbox, Some([100_000, 200_000, 700_000, 900_000]));
+        assert_eq!(effective.provenance, Provenance::UserProvided);
     }
 
     #[test]

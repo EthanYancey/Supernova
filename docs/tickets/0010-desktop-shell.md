@@ -17,6 +17,7 @@
 - `rename_structure_node` 通过独立修正层重命名观察节点；有效视图显示 `user_provided`，冻结证据不变，新 Freeze 或 Clear 清空修正。
 - `set_structure_role`、`set_structure_state` 使用同一修正层更新有效角色/状态，冻结结构保持不变。
 - `reparent_structure_node`、`reorder_structure_z`、`add_structure_note`、`set_structure_excluded` 扩展父级/Z/备注/排除编辑，全部写入独立修正层。
+- `set_structure_node_geometry` 写入 `SetGeometry` 修正：输入归一化 `xMin/yMin/xMax/yMax`，以 1e-6 精度检查基线、范围与 `xMin<xMax/yMin<yMax`；观察节点和派生节点均可覆盖 bbox，基础 observed 树保持不变。
 - `undo_last_correction` 按 LIFO 弹出最后一条修正记录并重放剩余层；空修正返回显式错误。
 - `merge_structure_nodes` 与 `split_structure_node` 生成 `user_provided` 派生目标；页面将 `derivedNodes` 与保留几何的冻结节点分开显示。
 - `redo_last_correction` 重放最近撤销记录；新修正或新 Freeze/Clear 清空 Redo 历史。
