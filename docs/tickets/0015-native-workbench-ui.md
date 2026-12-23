@@ -20,6 +20,7 @@
 - 已增加 Load Into Editor：回放区把当前证据/版本显式载入内存编辑器，恢复 raw RGBA 帧、观察结构、引用资产和已持久化修正；命名空间化 mask 也可继续精修。保存追加新修正层并生成 revision，重开后有效视图保持；Clear/新 Freeze 丢弃编辑目标。回归覆盖命名空间版本载入、继续 Rename/Note/派生 mask、保存后重开、再次载入与继续追加。
 - 已增加 revision 历史选择与恢复：回放区列出全部 revision，旧 revision 可恢复为新的最新 revision；历史文件保留且校验不变。当前/未知 revision 显式拒绝。回归验证恢复旧快照不包含后来修正、历史 revision 文件仍保留原修正、revision 列表追加且失败不写盘。
 - 已增加反馈驱动子版本创建：只有匹配版本已载入编辑器后按钮才可用，反馈摘要必填；子版本保持相同 evidence/observed 基础载荷，复制当前修正为独立层并记录反馈，成功后释放编辑器。回归验证父子版本、反馈、修正层复制、基础 provenance 保持 observed，以及纯 Note 修正也可随层传递。
+- 已增加导出后 Verify Export：按钮仅在成功导出后出现，调用后端重新核对 manifest 哈希、大小与资产类型并显示校验结果。回归覆盖按钮显示、导出目录参数、校验结果与失败路径由核心哈希回归覆盖。
 - 已增加只读项目打开/回放：Open Project 读取最新 revision 并显示证据、版本生成元数据、计数、冻结节点/未知区以及应用修正层后的有效树；`open_project` 不依赖 `ShellState`，不会重新触发采集。回归验证保存后重开能恢复 `user_provided` 有效标签，空目录、缺失项目和损坏 revision 显式失败并清空旧回放。
 - 已增加版本切换与比较：回放区列出全部版本 ID、深度、状态与存储的 current 标记；切换版本只读重放该版本的生成元数据、修正层与有效树，并保留显示存储 current 指针。Compare 展示两版本的证据/载荷一致性、祖先关系以及目标/未知区差异。回归用双版本项目验证 v1 修正层重放、v2 新载荷、unknown version 拒绝与 revision 不变。
 - 已增加显式 Make Current：查看旧版本时按钮可用，点击后调用 `set_current_project_version` 生成新 revision 并移动 current 指针；历史树、修正与资产保持，当前版本按钮禁用重复切换。回归验证 current 持久化、revision 追加与未知版本失败不写盘。
@@ -28,7 +29,7 @@
 - 已增加合同草稿持久化：Save Draft 将不完整或完整但未批准的合同写入新 revision，接着可以同一 task ID 继续更新或批准；批准后合同不可再被草稿覆盖。回归验证 `requires_clarification` 落盘、批准原地替换同一 ID、已批准合同拒绝替换、未知草稿拒绝及 revision 序列。
 - 已增加显式剪贴板写入：导出成功后显示 Copy Task Markdown 按钮；命令拒绝空白文本并经官方 Tauri clipboard manager 写入系统剪贴板，返回复制字符数。回归验证空内容拒绝且 Markdown 原样保留；真实按钮点击与系统剪贴板端到端交互仍归桌面 UI 自动化任务。
 - 已通过视图映射与 camelCase 序列化单测；页面使用 `textContent` 构建节点，避免注入。
-- 已增加 `scripts/test_shell_ui.mjs` 前端交互回归：在 Node `vm` 中执行真实内联脚本并注入最小 DOM/Tauri IPC 桩，75 项断言覆盖初始状态、Freeze、Save/Open、revision 恢复、证据选择、版本重放/比较/设为当前/状态更新/载入编辑器/反馈子版本、合同预览/草稿持久化/批准、便携导出、Markdown 复制和失败打开清空旧回放。
+- 已增加 `scripts/test_shell_ui.mjs` 前端交互回归：在 Node `vm` 中执行真实内联脚本并注入最小 DOM/Tauri IPC 桩，79 项断言覆盖初始状态、Freeze、Save/Open、revision 恢复、证据选择、版本重放/比较/设为当前/状态更新/载入编辑器/反馈子版本、合同预览/草稿持久化/批准、便携导出/校验、Markdown 复制和失败打开清空旧回放。
 - 未完成：交互式几何选择/穿透、派生节点几何编辑、重新生成/反馈界面与 OS 级导出/剪贴板交互自动化。
 
 ## 风险

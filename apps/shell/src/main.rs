@@ -17,7 +17,7 @@ use supernova_corrections::{
     inherit_corrections,
 };
 use supernova_evidence::EvidenceId;
-use supernova_export_bundle::{ExportRequest, publish as publish_export_bundle};
+use supernova_export_bundle::{ExportRequest, publish as publish_export_bundle, verify_bundle};
 use supernova_inference::{AccessibilitySnapshot, ObservedStructureEngine, StructureArtifacts};
 use supernova_mask_refinement::RefinedMask;
 use supernova_model::{Provenance, StructureTree, TargetView};
@@ -497,6 +497,16 @@ struct ProjectExportView {
     output_dir: String,
     manifest_path: String,
     clipboard_text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectExportVerificationView {
+    manifest_path: String,
+    task_id: String,
+    evidence_id: String,
+    generated_at_ms: i64,
+    files: usize,
 }
 
 struct ContractDraftParams<'a> {
@@ -2072,6 +2082,31 @@ fn export_project_bundle(
     )
 }
 
+#[tauri::command]
+fn verify_project_export(output_dir: String) -> Result<ProjectExportVerificationView, String> {
+    verify_project_export_snapshot(output_dir_from_input(&output_dir)?)
+}
+
+fn verify_project_export_snapshot(
+    output_dir: &Path,
+) -> Result<ProjectExportVerificationView, String> {
+    let manifest = verify_bundle(output_dir)
+        .map_err(|error| format!("project export verification failed: {error}"))?;
+    let task_id = manifest
+        .task_id
+        .ok_or_else(|| "verified bundle has no resolved task id".to_string())?;
+    Ok(ProjectExportVerificationView {
+        manifest_path: output_dir
+            .join("manifest.json")
+            .to_string_lossy()
+            .into_owned(),
+        task_id: task_id.to_string(),
+        evidence_id: manifest.evidence_id.to_string(),
+        generated_at_ms: manifest.generated_at_ms,
+        files: manifest.files.len(),
+    })
+}
+
 fn clipboard_text_payload(text: &str) -> Result<&str, String> {
     if text.trim().is_empty() {
         return Err("clipboard text must not be empty".into());
@@ -2850,6 +2885,7 @@ fn main() {
             save_project_contract_draft,
             approve_project_contract,
             export_project_bundle,
+            verify_project_export,
             copy_export_markdown,
             get_autostart_enabled,
             set_autostart_enabled
@@ -3649,6 +3685,23 @@ mod tests {
                 .any(|file| file.path == primary.asset_ref)
         );
         assert!(manifest.files.iter().any(|file| file.path == derived_ref));
+
+        let verified = verify_project_export_snapshot(&output_dir).unwrap();
+        assert_eq!(verified.task_id, "task_save");
+        assert_eq!(
+            verified.evidence_id,
+            archived.snapshot().evidence_id().to_string()
+        );
+        assert_eq!(verified.files, manifest.files.len());
+        assert!(Path::new(&verified.manifest_path).exists());
+        let annotated_path = output_dir.join("annotated.png");
+        let original_annotated = std::fs::read(&annotated_path).unwrap();
+        let mut tampered = original_annotated.clone();
+        tampered[0] ^= 0xff;
+        std::fs::write(&annotated_path, tampered).unwrap();
+        let error = verify_project_export_snapshot(&output_dir).unwrap_err();
+        assert!(error.contains("hash does not match manifest"), "{error}");
+        std::fs::write(&annotated_path, original_annotated).unwrap();
 
         let error = export_project_bundle_snapshot(&project_dir, &output_dir, None, None, None, 7)
             .unwrap_err();

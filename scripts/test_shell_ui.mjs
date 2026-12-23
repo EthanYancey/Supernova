@@ -285,6 +285,13 @@ const tauri = {
           manifestPath: `${args.outputDir}/manifest.json`,
           clipboardText: '# Task task_save\n\nActivate Save\n',
         };
+        case 'verify_project_export': return {
+          manifestPath: `${args.outputDir}/manifest.json`,
+          taskId: 'task_save',
+          evidenceId: 'ev_test',
+          generatedAtMs: 10,
+          files: 5,
+        };
         case 'copy_export_markdown': return `Copied ${args.text.length} character(s) to the system clipboard.`;
         default: throw new Error(`unexpected command: ${command}`);
       }
@@ -418,6 +425,11 @@ await el('export-bundle').trigger('click');
 check(lastCall('export_project_bundle').args.evidenceId === 'ev_test', 'export must target selected evidence');
 check(lastCall('export_project_bundle').args.taskId === 'task_save', 'approved task id must pass to export');
 check(el('export-clipboard').hidden === false, 'exported Markdown must be visible');
+check(el('verify-export-bundle').hidden === false, 'verify button must appear after export');
+await el('verify-export-bundle').trigger('click');
+check(lastCall('verify_project_export').args.outputDir === '/tmp/export', 'verify must target exported directory');
+check(el('export-status').textContent.includes('Verified 5 file(s) for task_save'), 'verification result must render');
+check(el('verify-export-bundle').disabled === false, 'verification button must remain usable');
 check(el('copy-export-markdown').hidden === false, 'copy button must appear after export');
 await el('copy-export-markdown').trigger('click');
 check(lastCall('copy_export_markdown').args.text === el('export-clipboard').textContent, 'copy must use exported Markdown');

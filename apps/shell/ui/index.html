@@ -52,6 +52,7 @@
     #project-contract-list { display: grid; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; }
     #export-clipboard { margin: 8px 0 0; padding: 10px; max-height: 180px; overflow: auto; border: 1px solid #34405a; border-radius: 8px; background: #171d29; color: #c8d2e4; font-size: 12px; white-space: pre-wrap; }
     #export-clipboard[hidden] { display: none; }
+    #verify-export-bundle[hidden] { display: none; }
     #copy-export-markdown[hidden] { display: none; }
     #structure { margin-top: 16px; padding-top: 14px; border-top: 1px solid #34405a; }
     #structure[hidden] { display: none; }
@@ -205,6 +206,7 @@
         </div>
         <div class="actions" id="export-actions">
           <button id="export-bundle" type="button">Export Bundle</button>
+          <button id="verify-export-bundle" type="button" hidden>Verify Export</button>
           <button id="copy-export-markdown" type="button" hidden>Copy Task Markdown</button>
         </div>
         <p id="export-status" role="status"></p>
@@ -333,6 +335,7 @@
     const exportContract = document.querySelector('#export-contract');
     const exportOutput = document.querySelector('#export-output');
     const exportBundle = document.querySelector('#export-bundle');
+    const verifyExportBundle = document.querySelector('#verify-export-bundle');
     const copyExportMarkdown = document.querySelector('#copy-export-markdown');
     const exportStatus = document.querySelector('#export-status');
     const exportClipboard = document.querySelector('#export-clipboard');
@@ -378,6 +381,7 @@
     let latestReplay = null;
     let openedProjectDir = '';
     let editorLoaded = false;
+    let lastExportOutputDir = '';
 
     function syncChildVersionAction() {
       createChildVersion.disabled = !editorLoaded || !openedProjectDir;
@@ -457,8 +461,11 @@
       exportPanel.hidden = true;
       exportContract.replaceChildren();
       exportBundle.disabled = true;
+      verifyExportBundle.hidden = true;
+      verifyExportBundle.disabled = true;
       copyExportMarkdown.hidden = true;
       copyExportMarkdown.disabled = true;
+      lastExportOutputDir = '';
       exportStatus.textContent = '';
       exportClipboard.hidden = true;
       exportClipboard.textContent = '';
@@ -536,8 +543,11 @@
         : `Loaded revision ${view.revision}; export writes a new directory.`;
       exportClipboard.hidden = true;
       exportClipboard.textContent = '';
+      verifyExportBundle.hidden = true;
+      verifyExportBundle.disabled = true;
       copyExportMarkdown.hidden = true;
       copyExportMarkdown.disabled = true;
+      lastExportOutputDir = '';
       projectNodeList.replaceChildren(
         ...view.structure.nodes.map(node => treeItem(
           node.label || node.role || node.targetId,
@@ -1103,12 +1113,29 @@
         exportStatus.textContent = `Exported ${result.taskId} from revision ${result.revision} to ${result.outputDir}. Manifest: ${result.manifestPath}`;
         exportClipboard.textContent = result.clipboardText;
         exportClipboard.hidden = false;
+        lastExportOutputDir = result.outputDir;
+        verifyExportBundle.hidden = false;
+        verifyExportBundle.disabled = false;
         copyExportMarkdown.hidden = false;
         copyExportMarkdown.disabled = false;
       } catch (error) {
         exportStatus.textContent = `Export rejected: ${error}`;
       } finally {
         exportBundle.disabled = !latestReplay?.contracts.some(contract => contract.status === 'approved');
+      }
+    });
+    verifyExportBundle.addEventListener('click', async () => {
+      if (!lastExportOutputDir) return;
+      verifyExportBundle.disabled = true;
+      try {
+        const result = await tauri.core.invoke('verify_project_export', {
+          outputDir: lastExportOutputDir,
+        });
+        exportStatus.textContent = `Verified ${result.files} file(s) for ${result.taskId} · ${result.evidenceId} · ${result.manifestPath}`;
+      } catch (error) {
+        exportStatus.textContent = `Export verification rejected: ${error}`;
+      } finally {
+        verifyExportBundle.disabled = false;
       }
     });
     copyExportMarkdown.addEventListener('click', async () => {

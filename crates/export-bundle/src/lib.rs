@@ -485,6 +485,10 @@ pub enum ExportError {
     MissingManifestTask,
     #[error("manifest is missing required bundle file: {0}")]
     MissingManifestFile(String),
+    #[error("bundle file size does not match manifest: {0}")]
+    BundleFileSizeMismatch(String),
+    #[error("bundle file hash does not match manifest: {0}")]
+    BundleFileHashMismatch(String),
     #[error("export failed: {original}; cleanup also failed: {cleanup}")]
     CleanupFailed { original: String, cleanup: String },
     #[error(transparent)]
@@ -521,6 +525,28 @@ pub fn validate_manifest(manifest: &StructureBundleManifest) -> Result<(), Expor
         }
     }
     Ok(())
+}
+
+pub fn verify_bundle(output_dir: &Path) -> Result<StructureBundleManifest, ExportError> {
+    let manifest_bytes = fs::read(output_dir.join("manifest.json"))?;
+    let manifest: StructureBundleManifest = serde_json::from_slice(&manifest_bytes)
+        .map_err(|error| ExportError::Serialization(error.to_string()))?;
+    validate_manifest(&manifest)?;
+    for file in &manifest.files {
+        let path = output_dir.join(&file.path);
+        let bytes =
+            fs::read(&path).map_err(|_| ExportError::MissingRequiredAsset(file.path.clone()))?;
+        if bytes.len() as u64 != file.bytes {
+            return Err(ExportError::BundleFileSizeMismatch(file.path.clone()));
+        }
+        if sha256(&bytes) != file.sha256 {
+            return Err(ExportError::BundleFileHashMismatch(file.path.clone()));
+        }
+        if !RESERVED_PATHS.contains(&file.path.as_str()) {
+            validate_bundle_asset(&file.path, &bytes)?;
+        }
+    }
+    Ok(manifest)
 }
 
 #[cfg(test)]
@@ -891,6 +917,46 @@ mod tests {
         assert!(matches!(
             validate_image_asset("frames/capture.rgba", &[0; 16]),
             Err(ExportError::UnsupportedAssetType(_))
+        ));
+    }
+
+    #[test]
+    fn verifies_bundle_and_detects_tampering_or_missing_files() {
+        let (loaded, evidence_id, task_id, _) = base_project();
+        let root = tempfile::tempdir().unwrap();
+        let output = root.path().join("verified-bundle");
+        publish(
+            &loaded,
+            &ExportRequest {
+                evidence_id,
+                task_id: Some(task_id.clone()),
+                annotated_asset_ref: "annotated.png".into(),
+            },
+            &output,
+            20,
+        )
+        .unwrap();
+        let verified = verify_bundle(&output).unwrap();
+        assert_eq!(verified.task_id, Some(task_id));
+        assert!(
+            verified
+                .files
+                .iter()
+                .any(|file| file.path == "annotated.png")
+        );
+
+        let annotated = output.join("annotated.png");
+        let mut bytes = fs::read(&annotated).unwrap();
+        bytes[0] ^= 0xff;
+        fs::write(&annotated, bytes).unwrap();
+        assert!(matches!(
+            verify_bundle(&output),
+            Err(ExportError::BundleFileHashMismatch(path)) if path == "annotated.png"
+        ));
+        fs::remove_file(&annotated).unwrap();
+        assert!(matches!(
+            verify_bundle(&output),
+            Err(ExportError::MissingRequiredAsset(path)) if path == "annotated.png"
         ));
     }
 
