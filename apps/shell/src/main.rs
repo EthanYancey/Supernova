@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -7,6 +8,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use supernova_capture::{CaptureController, CapturePolicy, CaptureStatus, PrivacyPolicy};
 use supernova_inference::ObservedStructureEngine;
+use supernova_mask_refinement::RefinedMask;
 use supernova_model::Provenance;
 use supernova_observation::{ObservedFreeze, freeze_and_build};
 use supernova_structure::{ObservedStructure, UnknownReason, Visibility};
@@ -45,6 +47,7 @@ struct ShellState {
     status: Arc<Mutex<CaptureView>>,
     tray_sync: Arc<Mutex<TraySyncState>>,
     frozen: Arc<Mutex<Option<ObservedFreeze>>>,
+    refined_masks: Arc<Mutex<BTreeMap<String, RefinedMask>>>,
     started: Instant,
 }
 
@@ -124,6 +127,11 @@ fn apply_action(
             .lock()
             .map_err(|_| "frozen evidence lock poisoned".to_string())?
             .take();
+        state
+            .refined_masks
+            .lock()
+            .map_err(|_| "refined mask lock poisoned".to_string())?
+            .clear();
     }
     let view = match action {
         CaptureAction::Pause => update_capture(state, CaptureController::pause)?,
@@ -292,6 +300,11 @@ fn freeze_current(state: &ShellState) -> Result<(CaptureView, FreezeView), Strin
         .frozen
         .lock()
         .map_err(|_| "frozen evidence lock poisoned".to_string())? = Some(frozen);
+    state
+        .refined_masks
+        .lock()
+        .map_err(|_| "refined mask lock poisoned".to_string())?
+        .clear();
     Ok((CaptureView::from(controller.status()), view))
 }
 
@@ -456,6 +469,120 @@ fn get_latest_structure(state: State<'_, ShellState>) -> Result<ObservedStructur
     Ok((&frozen.artifacts.structure).into())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MaskRefinementView {
+    source_ref: String,
+    width: u32,
+    height: u32,
+    changed_pixels: usize,
+    provenance: &'static str,
+}
+
+impl From<&RefinedMask> for MaskRefinementView {
+    fn from(mask: &RefinedMask) -> Self {
+        let (width, height) = mask.dimensions();
+        Self {
+            source_ref: mask.source_ref().to_owned(),
+            width,
+            height,
+            changed_pixels: mask.changed_pixels(),
+            provenance: "user_provided",
+        }
+    }
+}
+
+fn original_mask(state: &ShellState, mask_ref: &str) -> Result<RefinedMask, String> {
+    if !mask_ref.starts_with("assets/masks/") {
+        return Err("only derived mask assets can be refined".into());
+    }
+    let frozen = state
+        .frozen
+        .lock()
+        .map_err(|_| "frozen evidence lock poisoned".to_string())?;
+    let Some(frozen) = frozen.as_ref() else {
+        return Err("no frozen evidence; click Freeze first".into());
+    };
+    let bytes = frozen
+        .artifacts
+        .assets
+        .get(mask_ref)
+        .ok_or_else(|| "mask asset is not in the latest frozen evidence".to_string())?;
+    RefinedMask::from_grayscale_png(mask_ref, bytes).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn list_refinable_masks(state: State<'_, ShellState>) -> Result<Vec<MaskRefinementView>, String> {
+    let frozen = state
+        .frozen
+        .lock()
+        .map_err(|_| "frozen evidence lock poisoned".to_string())?;
+    let Some(frozen) = frozen.as_ref() else {
+        return Ok(Vec::new());
+    };
+    let refined = state
+        .refined_masks
+        .lock()
+        .map_err(|_| "refined mask lock poisoned".to_string())?;
+    let mut views = Vec::new();
+    for (mask_ref, bytes) in &frozen.artifacts.assets {
+        if !mask_ref.starts_with("assets/masks/") {
+            continue;
+        }
+        if let Some(mask) = refined.get(mask_ref) {
+            views.push(mask.into());
+        } else if let Ok(mask) = RefinedMask::from_grayscale_png(mask_ref, bytes) {
+            views.push((&mask).into());
+        }
+    }
+    Ok(views)
+}
+
+#[tauri::command]
+fn refine_mask_alpha(
+    state: State<'_, ShellState>,
+    mask_ref: String,
+    x: u32,
+    y: u32,
+    alpha: u8,
+) -> Result<MaskRefinementView, String> {
+    {
+        let mut refined = state
+            .refined_masks
+            .lock()
+            .map_err(|_| "refined mask lock poisoned".to_string())?;
+        if let Some(mask) = refined.get_mut(&mask_ref) {
+            mask.set_alpha(x, y, alpha)
+                .map_err(|error| error.to_string())?;
+            return Ok((&*mask).into());
+        }
+    }
+    let mut mask = original_mask(&state, &mask_ref)?;
+    mask.set_alpha(x, y, alpha)
+        .map_err(|error| error.to_string())?;
+    let view = (&mask).into();
+    let mut refined = state
+        .refined_masks
+        .lock()
+        .map_err(|_| "refined mask lock poisoned".to_string())?;
+    refined.insert(mask_ref, mask);
+    Ok(view)
+}
+
+#[tauri::command]
+fn reset_mask_refinement(
+    state: State<'_, ShellState>,
+    mask_ref: String,
+) -> Result<MaskRefinementView, String> {
+    let original = original_mask(&state, &mask_ref)?;
+    let mut refined = state
+        .refined_masks
+        .lock()
+        .map_err(|_| "refined mask lock poisoned".to_string())?;
+    refined.remove(&mask_ref);
+    Ok((&original).into())
+}
+
 #[tauri::command]
 fn get_autostart_enabled(app: AppHandle) -> Result<bool, String> {
     app.autolaunch()
@@ -499,6 +626,7 @@ fn main() {
                 status: Arc::new(Mutex::new(initial)),
                 tray_sync: Arc::new(Mutex::new(TraySyncState::default())),
                 frozen: Arc::new(Mutex::new(None)),
+                refined_masks: Arc::new(Mutex::new(BTreeMap::new())),
                 started: Instant::now(),
             };
             app.manage(state.clone());
@@ -531,6 +659,9 @@ fn main() {
             clear_capture,
             freeze_capture,
             get_latest_structure,
+            list_refinable_masks,
+            refine_mask_alpha,
+            reset_mask_refinement,
             get_autostart_enabled,
             set_autostart_enabled
         ])
@@ -550,6 +681,7 @@ mod tests {
             controller: Arc::new(Mutex::new(controller)),
             tray_sync: Arc::new(Mutex::new(TraySyncState::default())),
             frozen: Arc::new(Mutex::new(None)),
+            refined_masks: Arc::new(Mutex::new(BTreeMap::new())),
             started: Instant::now(),
         }
     }

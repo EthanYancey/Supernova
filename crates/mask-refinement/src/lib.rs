@@ -142,6 +142,14 @@ impl RefinedMask {
         self.provenance
     }
 
+    pub fn changed_pixels(&self) -> usize {
+        self.alpha
+            .iter()
+            .zip(&self.base_alpha)
+            .filter(|(edited, base)| edited != base)
+            .count()
+    }
+
     pub fn set_alpha(&mut self, x: u32, y: u32, value: u8) -> Result<(), MaskRefinementError> {
         if x >= self.width || y >= self.height {
             return Err(MaskRefinementError::OutOfBounds);
@@ -233,6 +241,7 @@ mod tests {
         .unwrap();
         assert_eq!(mask.base_alpha(), base);
         assert_eq!(mask.alpha(), &[255, 255, 255, 0, 0, 0]);
+        assert_eq!(mask.changed_pixels(), 2);
         assert_eq!(mask.provenance(), Provenance::UserProvided);
     }
 

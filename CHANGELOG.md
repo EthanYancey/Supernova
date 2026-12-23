@@ -15,6 +15,7 @@ All notable changes use semantic versions. This project is currently pre-1.0 and
 - Added the `supernova-mask-refinement` core for derived grayscale mask/alpha cleanup. Edits preserve the base alpha, always carry `user_provided` provenance, validate bounds and PNG format, and reject tampered serialized masks.
 - Windows shell cross-check now compiles and passes strict Clippy with the repaired MinGW `windres` toolchain; real Windows-device behavior remains a separate validation task.
 - The shell now displays the latest frozen observed structure as a read-only object list with role, label, state, provenance, visibility, confidence, bbox, and unknown regions.
+- The shell now exposes derived mask alpha refinement: list refinable masks, set one alpha pixel, and reset to the original. Edits remain in a separate in-memory map with `user_provided` provenance and never modify frozen assets.
 
 ### Verified
 

@@ -4037,6 +4037,7 @@ dependencies = [
  "supernova-capture",
  "supernova-evidence",
  "supernova-inference",
+ "supernova-mask-refinement",
  "supernova-model",
  "supernova-observation",
  "supernova-structure",

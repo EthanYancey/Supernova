@@ -24,7 +24,8 @@
 
 ## 实现记录
 
-- 核心模块与 3 项测试已完成；T16 在桌面画布中接入原 mask 选择、编辑手势、派生资产保存和导出仍为后续工作，因此工单保持 `in_progress`。
+- 核心模块与 4 项测试已完成；Tauri 壳新增 `list_refinable_masks`、`refine_mask_alpha`、`reset_mask_refinement` 命令与派生 mask 编辑区，可列出最新冻结资产生成的灰度 mask、按坐标设置 alpha、显示变更像素数并重置。派生编辑保存在独立内存映射；新 Freeze 或 Clear 清空，不修改冻结原资产，也不返回像素给 IPC。
+- 当前限制：采用坐标/alpha 数值编辑，尚无图像预览或画布手势；派生 PNG 的持久化保存与导出接线仍待后续。
 
 ## 风险
 

@@ -34,6 +34,13 @@
     .tree-item { padding: 10px; border: 1px solid #34405a; border-radius: 8px; background: #171d29; }
     .tree-title { display: block; font-weight: 700; overflow-wrap: anywhere; }
     .tree-meta { display: block; margin-top: 4px; color: #9eabc1; font-size: 12px; overflow-wrap: anywhere; }
+    #mask-editor { margin-top: 14px; padding: 12px; border: 1px solid #34405a; border-radius: 10px; background: #171d29; }
+    #mask-editor[hidden] { display: none; }
+    #mask-editor h3 { margin: 0 0 8px; font-size: 14px; }
+    #mask-select { width: 100%; margin-bottom: 8px; }
+    .mask-fields { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+    .mask-fields input, #mask-select { box-sizing: border-box; padding: 6px; border: 1px solid #4a5b7a; border-radius: 6px; background: #10131a; color: inherit; }
+    #mask-status { margin: 8px 0 0; font-size: 12px; color: #9eabc1; overflow-wrap: anywhere; }
   </style>
 </head>
 <body>
@@ -56,6 +63,20 @@
       <p id="structure-summary"></p>
       <ul id="node-list"></ul>
       <ul id="unknown-list" aria-label="Unknown regions"></ul>
+      <div id="mask-editor" hidden>
+        <h3>Derived Mask Alpha Edit</h3>
+        <select id="mask-select" aria-label="Mask asset"></select>
+        <div class="mask-fields">
+          <input id="mask-x" type="number" min="0" step="1" placeholder="X" aria-label="Mask X">
+          <input id="mask-y" type="number" min="0" step="1" placeholder="Y" aria-label="Mask Y">
+          <input id="mask-alpha" type="number" min="0" max="255" step="1" value="0" aria-label="Alpha 0 to 255">
+        </div>
+        <div class="actions" style="margin-top: 8px">
+          <button id="mask-apply" type="button">Apply Alpha</button>
+          <button id="mask-reset" type="button">Reset Mask</button>
+        </div>
+        <p id="mask-status" role="status"></p>
+      </div>
     </section>
     <section id="settings">
       <label><input id="autostart" type="checkbox" disabled> Start Supernova at login</label>
@@ -78,6 +99,14 @@
     const structureSummary = document.querySelector('#structure-summary');
     const nodeList = document.querySelector('#node-list');
     const unknownList = document.querySelector('#unknown-list');
+    const maskEditor = document.querySelector('#mask-editor');
+    const maskSelect = document.querySelector('#mask-select');
+    const maskX = document.querySelector('#mask-x');
+    const maskY = document.querySelector('#mask-y');
+    const maskAlpha = document.querySelector('#mask-alpha');
+    const maskApply = document.querySelector('#mask-apply');
+    const maskReset = document.querySelector('#mask-reset');
+    const maskStatus = document.querySelector('#mask-status');
 
     function controlsForState(value) {
       const idle = value === 'watching' || value === 'ready';
@@ -129,6 +158,21 @@
       structureSummary.textContent = '';
       nodeList.replaceChildren();
       unknownList.replaceChildren();
+      maskEditor.hidden = true;
+      maskSelect.replaceChildren();
+      maskStatus.textContent = '';
+    }
+
+    async function loadMasks() {
+      const masks = await tauri.core.invoke('list_refinable_masks');
+      maskSelect.replaceChildren(...masks.map(mask => {
+        const option = document.createElement('option');
+        option.value = mask.sourceRef;
+        option.textContent = `${mask.sourceRef} (${mask.width}×${mask.height}, ${mask.changedPixels} changed)`;
+        return option;
+      }));
+      maskEditor.hidden = masks.length === 0;
+      maskStatus.textContent = masks.length ? 'Alpha edits affect only derived masks; the frozen mask stays unchanged.' : '';
     }
 
     async function loadStructure() {
@@ -145,6 +189,7 @@
           return treeItem(`Unknown: ${region.reason}`, `${region.provenance} · bbox ${bbox}`);
         }));
         structurePanel.hidden = false;
+        await loadMasks();
       } catch (error) {
         resetStructure();
         structurePanel.hidden = false;
@@ -157,6 +202,37 @@
     clear.addEventListener('click', async () => {
       await invoke('clear_capture');
       resetStructure();
+    });
+    maskApply.addEventListener('click', async () => {
+      if (!maskSelect.value) return;
+      maskApply.disabled = true;
+      try {
+        const result = await tauri.core.invoke('refine_mask_alpha', {
+          maskRef: maskSelect.value,
+          x: Number(maskX.value),
+          y: Number(maskY.value),
+          alpha: Number(maskAlpha.value),
+        });
+        await loadMasks();
+        maskStatus.textContent = `${result.sourceRef}: ${result.changedPixels} derived pixel(s) changed; provenance ${result.provenance}.`;
+      } catch (error) {
+        maskStatus.textContent = `Alpha edit rejected: ${error}`;
+      } finally {
+        maskApply.disabled = false;
+      }
+    });
+    maskReset.addEventListener('click', async () => {
+      if (!maskSelect.value) return;
+      maskReset.disabled = true;
+      try {
+        const result = await tauri.core.invoke('reset_mask_refinement', { maskRef: maskSelect.value });
+        await loadMasks();
+        maskStatus.textContent = `${result.sourceRef}: reset to original mask.`;
+      } catch (error) {
+        maskStatus.textContent = `Mask reset failed: ${error}`;
+      } finally {
+        maskReset.disabled = false;
+      }
     });
     freeze.addEventListener('click', async () => {
       freeze.disabled = true;
