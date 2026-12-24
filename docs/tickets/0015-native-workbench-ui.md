@@ -36,7 +36,7 @@
 - 已增加合同草稿持久化：Save Draft 将不完整或完整但未批准的合同写入新 revision，接着可以同一 task ID 继续更新或批准；批准后合同不可再被草稿覆盖。回归验证 `requires_clarification` 落盘、批准原地替换同一 ID、已批准合同拒绝替换、未知草稿拒绝及 revision 序列。
 - 已增加显式剪贴板写入：导出成功后显示 Copy Task Markdown 按钮；命令拒绝空白文本并经官方 Tauri clipboard manager 写入系统剪贴板，返回复制字符数。回归验证空内容拒绝且 Markdown 原样保留；真实按钮点击与系统剪贴板端到端交互仍归桌面 UI 自动化任务。
 - 已通过视图映射与 camelCase 序列化单测；页面使用 `textContent` 构建节点，避免注入。
-- 已增加 `scripts/test_shell_ui.mjs` 前端交互回归：在 Node `vm` 中执行真实内联脚本并注入最小 DOM/Tauri IPC 桩，139 项断言覆盖初始状态、Freeze、派生 mask 预览/画刷、几何 bbox 编辑、层级展开/收起/选择/多选 Merge、候选生成/审核/模型 JSON 导入、Save/Open/Import Bundle、revision 恢复/项目历史校验、证据选择、版本重放/比较/设为当前/状态更新/载入编辑器/反馈子版本、合同预览/草稿持久化/批准、便携导出/显式 annotated 选择/校验、Markdown 复制和失败打开清空旧回放。
+- 已增加 `scripts/test_shell_ui.mjs` 前端交互回归：在 Node `vm` 中执行真实内联脚本并注入最小 DOM/Tauri IPC 桩，146 项断言覆盖初始状态、自启动持久化/失败回滚、Freeze、派生 mask 预览/画刷、几何 bbox 编辑、层级展开/收起/选择/多选 Merge、候选生成/审核/模型 JSON 导入、Save/Open/Import Bundle、revision 恢复/项目历史校验、证据选择、版本重放/比较/设为当前/状态更新/载入编辑器/反馈子版本、合同预览/草稿持久化/批准、便携导出/显式 annotated 选择/校验、Markdown 复制和失败打开清空旧回放。
 - 未完成：截图叠加层的几何选区/穿透、真正模型驱动的重新生成树、OS 级导出文件选择器与托盘菜单自动化。
 
 ## 风险

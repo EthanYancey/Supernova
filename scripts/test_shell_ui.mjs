@@ -195,13 +195,20 @@ const calls = [];
 let nextOpenError = false;
 let candidateLayers = [];
 let importProposalError = '';
+let autostartEnabled = true;
+let autostartError = '';
 const tauri = {
   core: {
     async invoke(command, args = {}) {
       calls.push({ command, args });
       switch (command) {
         case 'get_capture_status': return captureView;
-        case 'get_autostart_enabled': return false;
+        case 'get_autostart_enabled': return autostartEnabled;
+        case 'set_autostart_enabled': {
+          if (autostartError) throw new Error(autostartError);
+          autostartEnabled = args.enabled;
+          return autostartEnabled;
+        }
         case 'freeze_capture': return {
           evidenceId: 'ev_test', frames: 1, nodes: 1, unknowns: 0, assets: 2,
         };
@@ -478,6 +485,21 @@ const check = (condition, message) => {
 check(el('state').textContent === 'watching', 'initial capture status must render');
 check(el('pause').disabled === false && el('resume').disabled === true, 'watching controls must match state');
 check(el('import-candidates').disabled === true, 'model proposal import must wait for an opened project');
+check(el('autostart').checked === true && el('autostart').disabled === false, 'persisted autostart state must load into the checkbox');
+check(el('autostart-note').textContent === 'Enabled for this login account.', 'persisted autostart note must match enabled state');
+el('autostart').checked = false;
+await el('autostart').trigger('change');
+check(lastCall('set_autostart_enabled').args.enabled === false && el('autostart').checked === false, 'disabling autostart must persist false');
+check(el('autostart-note').textContent === 'Off. Supernova will not start at login.', 'disabled autostart note must render');
+autostartError = 'login item locked';
+el('autostart').checked = true;
+await el('autostart').trigger('change');
+check(el('autostart').checked === false && el('autostart').disabled === false, 'failed autostart change must restore prior value and re-enable');
+check(el('autostart-note').textContent === 'Autostart change failed: Error: login item locked', 'failed autostart change must render error');
+autostartError = '';
+el('autostart').checked = true;
+await el('autostart').trigger('change');
+check(el('autostart').checked === true && el('autostart-note').textContent === 'Enabled for this login account.', 'successful autostart enable must render persisted state');
 
 await el('freeze').trigger('click');
 check(el('freeze-result').textContent.includes('Frozen ev_test'), 'freeze result must render');

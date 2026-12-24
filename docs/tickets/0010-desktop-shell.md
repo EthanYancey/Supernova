@@ -47,6 +47,7 @@
 - 本地开发打包脚本：`scripts/package_macos_adhoc.sh` 生成并验证 ad-hoc `Supernova.app`/ZIP/DMG；`scripts/package_windows_cross_zip.sh` 生成 Windows 交叉目标 ZIP；产物写入被忽略的 `target/package/`，不代表正式签名或公证。
 - 原生启动烟测：`SUPERNOVA_SHELL_DISABLE_CAPTURE=1` 跳过采集轮询线程，`scripts/smoke_native_shell_no_capture.sh` 启动 release 原生窗口 2 秒，确认进程存活、Launch Services ASN 注册且无 fatal/panic；该测试不读取屏幕像素。`System Events` 查询因缺少 Automation 权限被阻塞，后续改用 native AX/UI 自动化完成窗口按钮烟测。
 - 最新 ad-hoc `.app` 已在禁用采集环境下通过原生 AX/UI 自动化真实点击：初始 `WATCHING/0 frame/0 byte`，Pause 后 `PAUSED` 且 Pause 禁用/Resume 启用，Resume 回到 `WATCHING`，Clear 保持空，Freeze 显示 `capture buffer is empty`，无效 Open 显示 `project has no revisions`，未冻结 Save 显示 `no frozen evidence`。随后打开有效夹具项目 rev1，Load Into Editor，Save 成 rev2，重新 Open rev2，Verify Project 显示 1/2，生成 9 个 inferred candidates 成 rev3，Accept 一项成 rev4，Verify Project 显示 1/2/3/4；全程 0 frame/0 byte，测试后已退出。托盘菜单自动化仍待完成。
+- 打包应用自启动生命周期已实机验证：禁用采集启动时初始复选框 `0`、说明为 Off、`~/Library/LaunchAgents` 无 Supernova 条目；原生点击后为 `1`/`Enabled for this login account.`，生成 `Supernova.plist`（`Label=Supernova`、`RunAtLoad=true`、指向该打包二进制）。终止并重新启动后复现旧 UI 缺陷：复选框持久为 `1` 但说明仍为默认 Off；修复说明从读取结果派生后重新打包，原生重启显示 `1` 与 Enabled 一致。再次点击关闭后回到 `0`/Off，并确认 `Supernova.plist` 已删除。真实注销/登录自动拉起仍未执行，因此 T12 保留进行中。
 
 ## 非目标
 

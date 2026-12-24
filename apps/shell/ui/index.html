@@ -1605,9 +1605,14 @@
         copyExportMarkdown.disabled = false;
       }
     });
+    function autostartDescription(enabled) {
+      return enabled ? 'Enabled for this login account.' : 'Off. Supernova will not start at login.';
+    }
     async function loadAutostart() {
       try {
-        autostart.checked = await tauri.core.invoke('get_autostart_enabled');
+        const enabled = await tauri.core.invoke('get_autostart_enabled');
+        autostart.checked = enabled;
+        autostartNote.textContent = autostartDescription(enabled);
         autostart.disabled = false;
       } catch (error) {
         autostartNote.textContent = `Autostart status unavailable: ${error}`;
@@ -1617,8 +1622,9 @@
       const requested = autostart.checked;
       autostart.disabled = true;
       try {
-        autostart.checked = await tauri.core.invoke('set_autostart_enabled', { enabled: requested });
-        autostartNote.textContent = requested ? 'Enabled for this login account.' : 'Off. Supernova will not start at login.';
+        const persisted = await tauri.core.invoke('set_autostart_enabled', { enabled: requested });
+        autostart.checked = persisted;
+        autostartNote.textContent = autostartDescription(persisted);
       } catch (error) {
         autostart.checked = !requested;
         autostartNote.textContent = `Autostart change failed: ${error}`;
