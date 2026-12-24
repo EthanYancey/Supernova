@@ -1951,6 +1951,7 @@
       }
       try { window.localStorage.setItem('supernova.ui.language', selected); } catch (_) {}
       document.title = selected === 'zh-CN' ? 'Supernova 捕获' : 'Supernova Capture';
+      try { void tauri.core.invoke('set_ui_language', { language: selected }); } catch (_) {}
     }
     uiLanguage.addEventListener('change', () => applyLanguage(uiLanguage.value));
     function initialLanguage() {

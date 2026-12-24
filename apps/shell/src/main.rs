@@ -4044,6 +4044,23 @@ fn verify_release_update(
     )
 }
 
+fn localized_window_title(language: &str) -> Result<&'static str, String> {
+    match language {
+        "zh-CN" => Ok("Supernova 捕获"),
+        "en" => Ok("Supernova Capture"),
+        _ => Err(format!("unsupported UI language: {language}")),
+    }
+}
+
+#[tauri::command]
+fn set_ui_language(app: AppHandle, language: String) -> Result<(), String> {
+    let title = localized_window_title(&language)?;
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "main window is unavailable".to_string())?;
+    window.set_title(title).map_err(|error| error.to_string())
+}
+
 #[tauri::command]
 fn get_autostart_enabled(app: AppHandle) -> Result<bool, String> {
     app.autolaunch()
@@ -4170,6 +4187,7 @@ fn main() {
             copy_export_markdown,
             pick_native_path,
             verify_release_update,
+            set_ui_language,
             get_autostart_enabled,
             set_autostart_enabled
         ])
@@ -6503,6 +6521,17 @@ mod tests {
             verify_release_update(String::new(), String::new(), String::new())
                 .unwrap_err()
                 .contains("paths are required")
+        );
+    }
+
+    #[test]
+    fn ui_language_maps_native_window_titles() {
+        assert_eq!(localized_window_title("zh-CN").unwrap(), "Supernova 捕获");
+        assert_eq!(localized_window_title("en").unwrap(), "Supernova Capture");
+        assert!(
+            localized_window_title("fr")
+                .unwrap_err()
+                .contains("unsupported UI language")
         );
     }
 
