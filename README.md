@@ -23,10 +23,11 @@ Offline operation still uses deterministic adapters by default. Runtime environm
 
 ## Not Yet Complete
 
-- OS clipboard wiring.
-- Complete workbench UI beyond the minimal capture-status window, verified packaged autostart registration, packaging, signing, and updates.
+- Real external model service/weights; current candidate boundary accepts audited local JSON only.
+- Native tray-menu click automation and actual logout/login auto-launch recovery; packaged autostart enable, relaunch persistence, and removal are verified.
+- Developer ID/Authenticode signatures, notarization, production key custody, and a live HTTPS updater; offline Ed25519 manifests and packaging hooks are implemented.
 - 300-task independent benchmark and SPEC accuracy targets.
-- Real macOS-authorized-window and Windows-device end-to-end validation.
+- Real macOS-authorized-window tray validation and Windows-device end-to-end validation.
 - Cold-start and dual-platform P95 release measurements.
 - Complex semantic/alpha/transparent shape masks.
 - Full live Aliyun integration: a sign-capable KMS key and second CMK or an approved paid KMS plan, DLC template/image and compute, EAS service/image and compute, asymmetric verification, and live rollout promote/rollback validation.
@@ -51,6 +52,7 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 node scripts/test_shell_ui.mjs
+node scripts/test_release_update.mjs
 ```
 
 On macOS, audit the capture core with OS-enforced file-write and network denial:
@@ -99,6 +101,8 @@ node scripts/release_update.mjs status --state-dir target/release-drill
 ```
 
 The tool verifies Ed25519 signatures, semantic versions, channel/target binding, artifact size/SHA-256, content-addressed staging, and rollback integrity with ephemeral keys in tests. It is an offline release drill; the packaged app still has no live updater, production key custody, Developer ID/Authenticode signature, or notarization. Never commit real release private keys.
+
+Set `SUPERNOVA_RELEASE_PRIVATE_KEY` when running either packaging script to emit matching `.manifest.json` files next to the artifacts. `SUPERNOVA_RELEASE_CHANNEL` defaults to `internal`; macOS signs ZIP and DMG for `macos-arm64`, and Windows cross packaging signs the ZIP for `windows-x86_64`. Without the variable, packaging keeps the unsigned SHA-256 output and prints that signing was skipped.
 
 `scripts/smoke_native_shell_no_capture.sh` verifies the release binary registers as a native macOS application without polling screen capture. The rebuilt ad-hoc `.app` was also exercised through native AX/UI automation with capture disabled: Pause, Resume, Clear, empty Freeze, invalid Open, and Save-without-freeze clicks produced expected states. A valid fixture project was then opened, loaded into the editor, saved as revision 2, reopened, verified, generated 9 inferred candidates in revision 3, accepted one in revision 4, and verified all four revisions while buffered frames stayed at zero. Tray-menu automation remains pending.
 

@@ -17,10 +17,11 @@ for tool in cargo codesign plutil ditto hdiutil shasum; do
 done
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+version="0.1.0-alpha.2"
 package_dir="$repo_root/target/package"
 app_dir="$package_dir/Supernova.app"
-zip_path="$package_dir/Supernova-0.1.0-alpha.2-macos-arm64-adhoc.zip"
-dmg_path="$package_dir/Supernova-0.1.0-alpha.2-macos-arm64-adhoc.dmg"
+zip_path="$package_dir/Supernova-$version-macos-arm64-adhoc.zip"
+dmg_path="$package_dir/Supernova-$version-macos-arm64-adhoc.dmg"
 
 (
   cd "$repo_root"
@@ -53,3 +54,20 @@ echo "Packaged ad-hoc app: $app_dir"
 echo "ZIP: $zip_path"
 echo "DMG: $dmg_path"
 cat "$package_dir/SHA256SUMS.txt"
+
+private_key="${SUPERNOVA_RELEASE_PRIVATE_KEY:-}"
+if [[ -n "$private_key" ]]; then
+  if ! command -v node >/dev/null 2>&1; then
+    echo "node is required when SUPERNOVA_RELEASE_PRIVATE_KEY is set" >&2
+    exit 2
+  fi
+  channel="${SUPERNOVA_RELEASE_CHANNEL:-internal}"
+  signer="$repo_root/scripts/release_update.mjs"
+  zip_manifest="$package_dir/Supernova-$version-macos-arm64-adhoc.zip.manifest.json"
+  dmg_manifest="$package_dir/Supernova-$version-macos-arm64-adhoc.dmg.manifest.json"
+  node "$signer" sign --artifact "$zip_path" --private-key "$private_key" --version "$version" --channel "$channel" --target macos-arm64 --out "$zip_manifest" >/dev/null
+  node "$signer" sign --artifact "$dmg_path" --private-key "$private_key" --version "$version" --channel "$channel" --target macos-arm64 --out "$dmg_manifest" >/dev/null
+  echo "Release manifests: $zip_manifest $dmg_manifest"
+else
+  echo "Release signing skipped: set SUPERNOVA_RELEASE_PRIVATE_KEY to sign update manifests"
+fi
