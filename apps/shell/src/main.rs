@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as Base64Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use supernova_archive::{ArchivedEvidence, RegenerationRequest};
 use supernova_candidate_engine::{
@@ -484,6 +484,24 @@ struct CandidateLayerView {
     evidence_id: String,
     base_version_id: String,
     nodes: Vec<CandidateNodeView>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CandidateProposalFile {
+    model_version: String,
+    proposals: Vec<CandidateProposal>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CandidateProposal {
+    target_id: String,
+    parent_id: Option<String>,
+    role: String,
+    label: Option<String>,
+    bbox: [f64; 4],
+    provenance: String,
+    confidence: f64,
+    evidence_refs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1140,6 +1158,126 @@ fn generate_project_candidates_snapshot(
         .collect();
     ProjectStore::save(project_dir, &mut project.document, assets, now_ms)
         .map_err(|error| format!("candidate layer persistence failed: {error}"))?;
+    replay_project_snapshot(
+        project_dir,
+        Some(evidence_id.as_str()),
+        Some(version_id.as_str()),
+    )
+}
+
+fn import_project_candidate_proposals_snapshot(
+    project_dir: &Path,
+    proposals_path: &Path,
+    requested_evidence_id: Option<&str>,
+    requested_version_id: Option<&str>,
+    now_ms: i64,
+) -> Result<ProjectReplayView, String> {
+    const MAX_PROPOSALS_BYTES: u64 = 1024 * 1024;
+    let metadata = std::fs::metadata(proposals_path)
+        .map_err(|error| format!("candidate proposal file is unavailable: {error}"))?;
+    if metadata.len() > MAX_PROPOSALS_BYTES {
+        return Err("candidate proposal file exceeds 1 MiB limit".into());
+    }
+    let bytes = std::fs::read(proposals_path)
+        .map_err(|error| format!("candidate proposal file read failed: {error}"))?;
+    if bytes.len() as u64 > MAX_PROPOSALS_BYTES {
+        return Err("candidate proposal file exceeds 1 MiB limit".into());
+    }
+    let proposal_file: CandidateProposalFile = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("candidate proposal JSON is invalid: {error}"))?;
+    if proposal_file.model_version.trim().is_empty() {
+        return Err("candidate proposal model_version must not be empty".into());
+    }
+    if proposal_file.proposals.is_empty() {
+        return Err("candidate proposal list must not be empty".into());
+    }
+    let mut project = load_project_for_edit(project_dir)?;
+    let (evidence_id, version_id, base, reserved) = {
+        let archived = selected_archived_evidence(&project, requested_evidence_id)?;
+        let evidence_id = archived.snapshot().evidence_id().clone();
+        let version_id = match requested_version_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            Some(version_id) => VersionId::new(version_id).map_err(|error| error.to_string())?,
+            None => archived
+                .versions()
+                .current_version_id()
+                .cloned()
+                .ok_or_else(|| "opened project evidence has no current version".to_string())?,
+        };
+        let base = archived
+            .versions()
+            .get(&version_id)
+            .cloned()
+            .ok_or_else(|| format!("project replay failed: unknown version: {version_id}"))?;
+        let reserved = reserved_user_ids(archived, &version_id);
+        (evidence_id, version_id, base, reserved)
+    };
+    let mut nodes = Vec::with_capacity(proposal_file.proposals.len());
+    for proposal in proposal_file.proposals {
+        let provenance = match proposal.provenance.trim() {
+            "generated" => CandidateProvenance::Generated,
+            "inferred" => CandidateProvenance::Inferred,
+            other => {
+                return Err(format!(
+                    "unsupported candidate provenance for {}: {other}",
+                    proposal.target_id
+                ));
+            }
+        };
+        nodes.push(CandidateNode {
+            target_id: proposal.target_id,
+            parent_id: proposal.parent_id,
+            role: proposal.role,
+            label: proposal.label,
+            bbox: NormalizedRect::new(
+                proposal.bbox[0],
+                proposal.bbox[1],
+                proposal.bbox[2],
+                proposal.bbox[3],
+            )
+            .map_err(|error| error.to_string())?,
+            provenance,
+            confidence: proposal.confidence,
+            evidence_refs: proposal.evidence_refs,
+            review: CandidateReview::Pending,
+        });
+    }
+    let layer = CandidateLayer::new(&base, nodes, &reserved)
+        .map_err(|error| format!("candidate proposal rejected: {error}"))?;
+    let model_component: String = proposal_file
+        .model_version
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || matches!(character, '-' | '_') {
+                character
+            } else {
+                '_'
+            }
+        })
+        .take(32)
+        .collect();
+    let layer_id = format!(
+        "model-{}-r{}",
+        if model_component.is_empty() {
+            "candidate"
+        } else {
+            &model_component
+        },
+        project.revision + 1
+    );
+    project
+        .document
+        .add_candidate_layer(layer_id, layer)
+        .map_err(|error| format!("candidate proposal persistence failed: {error}"))?;
+    let assets = project
+        .assets
+        .into_iter()
+        .map(|(path, bytes)| ProjectAsset { path, bytes })
+        .collect();
+    ProjectStore::save(project_dir, &mut project.document, assets, now_ms)
+        .map_err(|error| format!("candidate proposal save failed: {error}"))?;
     replay_project_snapshot(
         project_dir,
         Some(evidence_id.as_str()),
@@ -2356,6 +2494,26 @@ fn generate_project_candidates(
 }
 
 #[tauri::command]
+fn import_candidate_proposals(
+    project_dir: String,
+    proposals_path: String,
+    evidence_id: String,
+    version_id: String,
+) -> Result<ProjectReplayView, String> {
+    let proposals_path = proposals_path.trim();
+    if proposals_path.is_empty() {
+        return Err("candidate proposal file path must not be empty".into());
+    }
+    import_project_candidate_proposals_snapshot(
+        project_dir_from_input(&project_dir)?,
+        Path::new(proposals_path),
+        (!evidence_id.trim().is_empty()).then_some(evidence_id.as_str()),
+        (!version_id.trim().is_empty()).then_some(version_id.as_str()),
+        current_unix_ms()?,
+    )
+}
+
+#[tauri::command]
 fn review_project_candidate(
     project_dir: String,
     layer_id: String,
@@ -3339,6 +3497,7 @@ fn main() {
             verify_project_history,
             import_project_bundle,
             generate_project_candidates,
+            import_candidate_proposals,
             review_project_candidate,
             copy_export_markdown,
             get_autostart_enabled,
@@ -4472,6 +4631,143 @@ mod tests {
             ProjectStore::list_revisions(&project_dir).unwrap(),
             [1, 2, 3]
         );
+    }
+
+    #[test]
+    fn imports_external_candidate_proposals_and_rejects_collisions() {
+        let state = frozen_state();
+        let temp = tempfile::tempdir().unwrap();
+        let project_dir = temp.path().join("proposal-project");
+        save_project_snapshot(&state, &project_dir, 1_700_000_006_000).unwrap();
+        let proposals_path = temp.path().join("proposals.json");
+        std::fs::write(
+            &proposals_path,
+            serde_json::to_vec(&serde_json::json!({
+                "model_version": "external/model-v1",
+                "proposals": [{
+                    "target_id": "model:candidate:save",
+                    "parent_id": "ax:save",
+                    "role": "generated_action",
+                    "label": "Model proposed action",
+                    "bbox": [0.2, 0.2, 0.4, 0.4],
+                    "provenance": "generated",
+                    "confidence": 0.7,
+                    "evidence_refs": ["ax:save"],
+                    "review": "accepted"
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let imported = import_project_candidate_proposals_snapshot(
+            &project_dir,
+            &proposals_path,
+            None,
+            None,
+            1_700_000_006_100,
+        )
+        .unwrap();
+        assert_eq!(imported.revision, 2);
+        assert_eq!(imported.candidates.len(), 1);
+        assert_eq!(
+            imported.candidates[0].layer_id,
+            "model-external_model-v1-r2"
+        );
+        let candidate = &imported.candidates[0].nodes[0];
+        assert_eq!(candidate.target_id, "model:candidate:save");
+        assert_eq!(candidate.provenance, "generated");
+        assert_eq!(candidate.review, "pending");
+        assert_eq!(candidate.confidence, 0.7);
+        assert_eq!(candidate.bbox, [0.2, 0.2, 0.4, 0.4]);
+        assert_eq!(imported.structure.nodes.len(), 1);
+
+        let collision_path = temp.path().join("collision.json");
+        std::fs::write(
+            &collision_path,
+            serde_json::to_vec(&serde_json::json!({
+                "model_version": "external/model-v1",
+                "proposals": [{
+                    "target_id": "ax:save",
+                    "parent_id": null,
+                    "role": "button",
+                    "label": "Overwrite attempt",
+                    "bbox": [0.0, 0.0, 1.0, 1.0],
+                    "provenance": "generated",
+                    "confidence": 0.9,
+                    "evidence_refs": ["ax:save"]
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let error = import_project_candidate_proposals_snapshot(
+            &project_dir,
+            &collision_path,
+            None,
+            None,
+            1_700_000_006_200,
+        )
+        .unwrap_err();
+        assert!(error.contains("cannot overwrite base node"), "{error}");
+        assert_eq!(ProjectStore::list_revisions(&project_dir).unwrap(), [1, 2]);
+
+        let duplicate_path = temp.path().join("duplicate.json");
+        std::fs::write(
+            &duplicate_path,
+            serde_json::to_vec(&serde_json::json!({
+                "model_version": "external/model-v1",
+                "proposals": [
+                    {
+                        "target_id": "model:candidate:save",
+                        "parent_id": "ax:save",
+                        "role": "generated_action",
+                        "label": "First proposal",
+                        "bbox": [0.2, 0.2, 0.4, 0.4],
+                        "provenance": "generated",
+                        "confidence": 0.7,
+                        "evidence_refs": ["ax:save"]
+                    },
+                    {
+                        "target_id": "model:candidate:save",
+                        "parent_id": null,
+                        "role": "generated_action",
+                        "label": "Duplicate overwrite attempt",
+                        "bbox": [0.0, 0.0, 1.0, 1.0],
+                        "provenance": "inferred",
+                        "confidence": 0.9,
+                        "evidence_refs": ["ax:save"]
+                    }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let error = import_project_candidate_proposals_snapshot(
+            &project_dir,
+            &duplicate_path,
+            None,
+            None,
+            1_700_000_006_300,
+        )
+        .unwrap_err();
+        assert!(error.contains("candidate node id is duplicated"), "{error}");
+        assert_eq!(ProjectStore::list_revisions(&project_dir).unwrap(), [1, 2]);
+
+        let oversized_path = temp.path().join("oversized.json");
+        let mut oversized = vec![b' '; 1024 * 1024 + 1];
+        oversized[0] = b'{';
+        oversized[1] = b'}';
+        std::fs::write(&oversized_path, oversized).unwrap();
+        let error = import_project_candidate_proposals_snapshot(
+            &project_dir,
+            &oversized_path,
+            None,
+            None,
+            1_700_000_006_400,
+        )
+        .unwrap_err();
+        assert!(error.contains("exceeds 1 MiB limit"), "{error}");
+        assert_eq!(ProjectStore::list_revisions(&project_dir).unwrap(), [1, 2]);
     }
 
     #[test]

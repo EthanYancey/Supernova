@@ -9,6 +9,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 base64 = "0.22"
 serde.workspace = true
+serde_json.workspace = true
 supernova-archive = { path = "../../crates/archive" }
 supernova-candidate-engine = { path = "../../crates/candidate-engine" }
 supernova-capture = { path = "../../crates/capture" }
@@ -29,5 +30,4 @@ tauri-plugin-autostart = "2.7.0"
 tauri-plugin-clipboard-manager = "2.5.0"
 
 [dev-dependencies]
-serde_json.workspace = true
 tempfile.workspace = true

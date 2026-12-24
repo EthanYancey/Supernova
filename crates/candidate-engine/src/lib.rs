@@ -75,14 +75,17 @@ impl CandidateLayer {
         nodes: impl IntoIterator<Item = CandidateNode>,
         reserved_user_ids: &BTreeSet<String>,
     ) -> Result<Self, CandidateError> {
-        let nodes: BTreeMap<_, _> = nodes
-            .into_iter()
-            .map(|node| (node.target_id.clone(), node))
-            .collect();
+        let mut layer_nodes = BTreeMap::new();
+        for node in nodes {
+            let target_id = node.target_id.clone();
+            if layer_nodes.insert(target_id.clone(), node).is_some() {
+                return Err(CandidateError::DuplicateNode(target_id));
+            }
+        }
         let layer = Self {
             evidence_id: base.evidence_id.clone(),
             base_version_id: base.version_id.clone(),
-            nodes,
+            nodes: layer_nodes,
         };
         layer.validate_against(base, reserved_user_ids)?;
         Ok(layer)
@@ -342,6 +345,8 @@ pub enum CandidateError {
     InvalidBase,
     #[error("candidate node is invalid: {0}")]
     InvalidNode(String),
+    #[error("candidate node id is duplicated: {0}")]
+    DuplicateNode(String),
     #[error("candidate cannot overwrite base node or unknown: {0}")]
     BaseCollision(String),
     #[error("candidate hierarchy contains a cycle: {0}")]
@@ -480,6 +485,14 @@ mod tests {
         assert_eq!(
             CandidateLayer::new(&base, [candidate("merged-by-user")], &reserved),
             Err(CandidateError::BaseCollision("merged-by-user".into()))
+        );
+        assert_eq!(
+            CandidateLayer::new(
+                &base,
+                [candidate("duplicate-action"), candidate("duplicate-action")],
+                &BTreeSet::new(),
+            ),
+            Err(CandidateError::DuplicateNode("duplicate-action".into()))
         );
     }
 

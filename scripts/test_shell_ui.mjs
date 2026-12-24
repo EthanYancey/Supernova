@@ -189,6 +189,7 @@ const approvedReplay = {
 const calls = [];
 let nextOpenError = false;
 let candidateLayers = [];
+let importProposalError = '';
 const tauri = {
   core: {
     async invoke(command, args = {}) {
@@ -353,6 +354,39 @@ const tauri = {
           }];
           return { ...replayView(args.versionId), revision: 7, candidates: candidateLayers };
         }
+        case 'import_candidate_proposals': {
+          if (importProposalError) throw new Error(importProposalError);
+          candidateLayers = [{
+            layerId: 'model-external_model-v1-r9',
+            evidenceId: args.evidenceId,
+            baseVersionId: args.versionId,
+            nodes: [
+              {
+                targetId: 'model:candidate:save',
+                parentId: 'ax:save',
+                role: 'generated_action',
+                label: 'Model proposed action',
+                bbox: [0.2, 0.2, 0.4, 0.4],
+                provenance: 'generated',
+                confidence: 0.7,
+                evidenceRefs: ['ax:save'],
+                review: 'pending',
+              },
+              {
+                targetId: 'model:candidate:unknown',
+                parentId: null,
+                role: 'inferred_region',
+                label: 'Inferred region',
+                bbox: [0.5, 0.5, 0.7, 0.7],
+                provenance: 'inferred',
+                confidence: 0.4,
+                evidenceRefs: ['ax:save'],
+                review: 'pending',
+              },
+            ],
+          }];
+          return { ...replayView(args.versionId), revision: 9, candidates: candidateLayers };
+        }
         case 'review_project_candidate': {
           candidateLayers = candidateLayers.map(layer => layer.layerId !== args.layerId ? layer : {
             ...layer,
@@ -421,6 +455,7 @@ const check = (condition, message) => {
 
 check(el('state').textContent === 'watching', 'initial capture status must render');
 check(el('pause').disabled === false && el('resume').disabled === true, 'watching controls must match state');
+check(el('import-candidates').disabled === true, 'model proposal import must wait for an opened project');
 
 await el('freeze').trigger('click');
 check(el('freeze-result').textContent.includes('Frozen ev_test'), 'freeze result must render');
@@ -465,6 +500,7 @@ check(el('project-version').children.length === 2, 'version selector must list s
 check(el('set-current-version').disabled === true, 'stored current version must not offer a redundant switch');
 check(el('project-contract-list').children.length === 0, 'contract list must initially be empty');
 check(el('export-bundle').disabled === true, 'export must be disabled without an approved contract');
+check(el('import-candidates').disabled === false, 'opened project must enable model proposal import');
 
 el('project-revision').value = '1';
 await el('project-revision').trigger('change');
@@ -490,6 +526,25 @@ await acceptCandidate.trigger('click');
 await new Promise(resolve => setTimeout(resolve, 0));
 check(lastCall('review_project_candidate').args.decision === 'accepted', 'candidate accept must pass decision');
 check(el('candidate-list').children[0].children[1].textContent.includes('accepted'), 'candidate review must refresh state');
+
+await el('import-candidates').trigger('click');
+check(commandCount('import_candidate_proposals') === 0, 'blank proposal path must not invoke backend');
+check(el('candidate-status').textContent.includes('Enter a candidate proposals JSON file path.'), 'blank proposal path must show validation');
+el('candidate-file').value = '/tmp/candidates.json';
+await el('import-candidates').trigger('click');
+check(lastCall('import_candidate_proposals').args.projectDir === '/tmp/project', 'model proposal import must target opened project');
+check(lastCall('import_candidate_proposals').args.proposalsPath === '/tmp/candidates.json', 'model proposal import must pass selected JSON path');
+check(lastCall('import_candidate_proposals').args.evidenceId === 'ev_test', 'model proposal import must target selected evidence');
+check(lastCall('import_candidate_proposals').args.versionId === 'v2', 'model proposal import must target selected version');
+check(el('candidate-list').children.length === 2, 'imported model proposals must render in the candidate list');
+check(el('candidate-list').children[0].children[1].textContent.includes('generated') && el('candidate-list').children[0].children[1].textContent.includes('pending'), 'imported proposals must keep provenance and pending state visible');
+check(el('candidate-status').textContent.includes('Imported model candidate proposals (2 total candidate(s)) in revision 9.'), 'model proposal import result must render');
+check(el('project-status').textContent.includes('Saved imported model candidates in revision 9.'), 'model proposal import must report saved revision');
+importProposalError = 'candidate node id is duplicated: model:candidate:save';
+await el('import-candidates').trigger('click');
+check(el('candidate-status').textContent.includes('Candidate proposal import rejected:') && el('candidate-status').textContent.includes('duplicated'), 'rejected model proposals must render explicit backend error');
+check(el('import-candidates').disabled === false, 'rejected model proposal import must re-enable retry');
+importProposalError = '';
 
 el('project-evidence').value = 'ev_old';
 await el('project-evidence').trigger('change');
