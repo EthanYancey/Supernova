@@ -165,6 +165,27 @@ impl ProjectDocument {
         }
     }
 
+    pub fn from_imported_parts(
+        project_id: ProjectId,
+        created_at_ms: i64,
+        archive: EvidenceArchive,
+        contracts: BTreeMap<TaskId, TaskContract>,
+        candidate_layers: BTreeMap<String, CandidateLayer>,
+    ) -> Result<Self, ProjectError> {
+        let document = Self {
+            schema_version: PROJECT_SCHEMA_VERSION.into(),
+            project_id,
+            created_at_ms,
+            updated_at_ms: created_at_ms,
+            archive,
+            contracts,
+            candidate_layers,
+            asset_manifest: BTreeMap::new(),
+        };
+        document.validate_metadata()?;
+        Ok(document)
+    }
+
     pub fn schema_version(&self) -> &str {
         &self.schema_version
     }

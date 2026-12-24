@@ -6,12 +6,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use supernova_archive::EvidenceArchive;
 use supernova_candidate_engine::CandidateLayer;
 use supernova_context_bridge::render_markdown;
 use supernova_corrections::{CorrectionConflict, CorrectionLayer, CorrectionOperation};
 use supernova_evidence::EvidenceId;
-use supernova_project_store::LoadedProject;
-use supernova_task_contract::{ContractStatus, TaskId};
+use supernova_project_store::{
+    LoadedProject, ProjectAsset, ProjectDocument, ProjectId, ProjectStore,
+};
+use supernova_task_contract::{ContractStatus, TaskContract, TaskId};
 use supernova_versioning::{VersionId, VersionTree};
 use thiserror::Error;
 
@@ -38,6 +41,16 @@ pub struct ExportReceipt {
     pub output_dir: PathBuf,
     pub manifest_path: PathBuf,
     pub clipboard_text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportReceipt {
+    pub project_dir: PathBuf,
+    pub revision: u64,
+    pub evidence_id: EvidenceId,
+    pub task_id: TaskId,
+    pub candidate_layers: usize,
+    pub assets: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -522,6 +535,8 @@ pub enum ExportError {
     BundleFileHashMismatch(String),
     #[error("invalid candidate export: {0}")]
     InvalidCandidateExport(String),
+    #[error("invalid bundle import: {0}")]
+    InvalidImport(String),
     #[error("export failed: {original}; cleanup also failed: {cleanup}")]
     CleanupFailed { original: String, cleanup: String },
     #[error(transparent)]
@@ -633,6 +648,94 @@ pub fn verify_bundle(output_dir: &Path) -> Result<StructureBundleManifest, Expor
         }
     }
     Ok(manifest)
+}
+
+pub fn import_bundle(
+    bundle_dir: &Path,
+    project_dir: &Path,
+    now_ms: i64,
+) -> Result<ImportReceipt, ExportError> {
+    if project_dir.exists() {
+        return Err(ExportError::OutputAlreadyExists(project_dir.to_path_buf()));
+    }
+    let manifest = verify_bundle(bundle_dir)?;
+    let structure_bytes = fs::read(bundle_dir.join("structure.json"))
+        .map_err(|_| ExportError::MissingRequiredAsset("structure.json".into()))?;
+    let structure: StructureExport = serde_json::from_slice(&structure_bytes)
+        .map_err(|error| ExportError::Serialization(error.to_string()))?;
+    if structure.evidence_id != manifest.evidence_id {
+        return Err(ExportError::InvalidImport(
+            "manifest and structure evidence ids differ".into(),
+        ));
+    }
+    let task_id = manifest
+        .task_id
+        .clone()
+        .ok_or(ExportError::MissingManifestTask)?;
+    let task_bytes = fs::read(bundle_dir.join("task.json"))
+        .map_err(|_| ExportError::MissingRequiredAsset("task.json".into()))?;
+    let contract: TaskContract = serde_json::from_slice(&task_bytes)
+        .map_err(|error| ExportError::Serialization(error.to_string()))?;
+    if contract.contract_id() != &task_id {
+        return Err(ExportError::InvalidImport(
+            "task.json contract id does not match manifest".into(),
+        ));
+    }
+    let candidate_layers = if bundle_dir.join("candidates.json").exists() {
+        let bytes = fs::read(bundle_dir.join("candidates.json"))?;
+        let export: CandidateExport = serde_json::from_slice(&bytes)
+            .map_err(|error| ExportError::Serialization(error.to_string()))?;
+        if export.schema_version != CANDIDATE_SCHEMA_VERSION
+            || export.evidence_id != manifest.evidence_id
+        {
+            return Err(ExportError::InvalidCandidateExport(
+                "candidate schema or evidence binding mismatch".into(),
+            ));
+        }
+        export.layers
+    } else {
+        BTreeMap::new()
+    };
+    let archive = EvidenceArchive::from_imported_parts(
+        structure.snapshot,
+        structure.versions,
+        structure.corrections,
+        structure.pending_conflicts,
+    )
+    .map_err(|error| ExportError::InvalidImport(error.to_string()))?;
+    let mut document = ProjectDocument::from_imported_parts(
+        ProjectId::new("supernova")
+            .map_err(|error| ExportError::InvalidImport(error.to_string()))?,
+        now_ms,
+        archive,
+        BTreeMap::from([(task_id.clone(), contract)]),
+        candidate_layers,
+    )
+    .map_err(|error| ExportError::InvalidImport(error.to_string()))?;
+    let candidate_layer_count = document.candidate_layers().len();
+    let mut assets = Vec::new();
+    for file in &manifest.files {
+        if RESERVED_PATHS.contains(&file.path.as_str()) || file.path == "annotated.png" {
+            continue;
+        }
+        let bytes = fs::read(bundle_dir.join(&file.path))
+            .map_err(|_| ExportError::MissingRequiredAsset(file.path.clone()))?;
+        assets.push(ProjectAsset {
+            path: file.path.clone(),
+            bytes,
+        });
+    }
+    let asset_count = assets.len();
+    let receipt = ProjectStore::save(project_dir, &mut document, assets, now_ms)
+        .map_err(|error| ExportError::InvalidImport(error.to_string()))?;
+    Ok(ImportReceipt {
+        project_dir: project_dir.to_path_buf(),
+        revision: receipt.revision,
+        evidence_id: manifest.evidence_id,
+        task_id,
+        candidate_layers: candidate_layer_count,
+        assets: asset_count,
+    })
 }
 
 #[cfg(test)]
@@ -1002,6 +1105,57 @@ mod tests {
         std::fs::rename(&output, &moved).unwrap();
         assert!(moved.join("manifest.json").exists());
         assert!(moved.join("task.md").exists());
+    }
+
+    #[test]
+    fn imports_bundle_into_a_new_project_revision() {
+        let (loaded, evidence_id, task_id, evidence_bytes) = base_project();
+        let bundle_root = tempfile::tempdir().unwrap();
+        let output = bundle_root.path().join("export.supernova-bundle");
+        publish(
+            &loaded,
+            &ExportRequest {
+                evidence_id: evidence_id.clone(),
+                task_id: Some(task_id.clone()),
+                annotated_asset_ref: "annotated.png".into(),
+            },
+            &output,
+            20,
+        )
+        .unwrap();
+
+        let project_root = tempfile::tempdir().unwrap();
+        let project_dir = project_root.path().join("imported.supernova");
+        let receipt = import_bundle(&output, &project_dir, 30).unwrap();
+        assert_eq!(receipt.revision, 1);
+        assert_eq!(receipt.evidence_id, evidence_id);
+        assert_eq!(receipt.task_id, task_id);
+        assert_eq!(receipt.candidate_layers, 1);
+        assert!(receipt.assets >= 4);
+
+        let imported = ProjectStore::load(&project_dir).unwrap();
+        assert_eq!(imported.revision, 1);
+        assert_eq!(imported.assets["evidence.png"], evidence_bytes);
+        let replay = imported.document.replay_evidence(&evidence_id).unwrap();
+        assert_eq!(
+            replay.evidence.snapshot(),
+            loaded
+                .document
+                .archive()
+                .get(&evidence_id)
+                .unwrap()
+                .snapshot()
+        );
+        assert_eq!(
+            replay.contracts[&task_id].status(),
+            ContractStatus::Approved
+        );
+        let candidate = imported.document.candidate_layers()["candidates-v1"]
+            .get("candidate:button")
+            .unwrap();
+        assert_eq!(candidate.review, CandidateReview::Accepted);
+        assert_eq!(candidate.provenance, CandidateProvenance::Inferred);
+        assert!(!imported.assets.contains_key("annotated.png"));
     }
 
     #[test]

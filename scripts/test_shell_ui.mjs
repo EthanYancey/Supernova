@@ -247,6 +247,12 @@ const tauri = {
           corrections: 1,
           refinedMasks: 1,
         };
+        case 'import_project_bundle': return {
+          ...replayView('v2'),
+          revision: 1,
+          contracts: [],
+          candidates: [],
+        };
         case 'open_project':
           if (nextOpenError) throw new Error('revision hash mismatch');
           return replayView('v2');
@@ -569,6 +575,14 @@ check(el('copy-export-markdown').hidden === false, 'copy button must appear afte
 await el('copy-export-markdown').trigger('click');
 check(lastCall('copy_export_markdown').args.text === el('export-clipboard').textContent, 'copy must use exported Markdown');
 check(el('export-status').textContent.includes('Copied'), 'clipboard result must render');
+
+el('import-bundle-dir').value = '/tmp/bundle';
+await el('import-project-bundle').trigger('click');
+check(lastCall('import_project_bundle').args.bundleDir === '/tmp/bundle', 'import must target selected bundle directory');
+check(lastCall('import_project_bundle').args.projectDir === '/tmp/project', 'import must target destination project directory');
+check(el('project-status').textContent.includes('Imported bundle as revision 1'), 'import result must render');
+check(el('project-replay').hidden === false, 'imported project must open in replay view');
+check(el('project-summary').textContent.includes('evidence ev_test'), 'imported project summary must render');
 
 await el('load-project-editor').trigger('click');
 check(el('create-child-version').disabled === false, 'loaded editor must enable child version creation');

@@ -22,7 +22,9 @@ use supernova_corrections::{
     inherit_corrections,
 };
 use supernova_evidence::EvidenceId;
-use supernova_export_bundle::{ExportRequest, publish as publish_export_bundle, verify_bundle};
+use supernova_export_bundle::{
+    ExportRequest, import_bundle, publish as publish_export_bundle, verify_bundle,
+};
 use supernova_inference::{AccessibilitySnapshot, ObservedStructureEngine, StructureArtifacts};
 use supernova_mask_refinement::{MaskRect, RefinedMask};
 use supernova_model::{
@@ -2328,6 +2330,18 @@ fn verify_project_history(project_dir: String) -> Result<ProjectHistoryVerificat
 }
 
 #[tauri::command]
+fn import_project_bundle(
+    bundle_dir: String,
+    project_dir: String,
+) -> Result<ProjectReplayView, String> {
+    import_project_bundle_snapshot(
+        project_dir_from_input(&bundle_dir)?,
+        project_dir_from_input(&project_dir)?,
+        current_unix_ms()?,
+    )
+}
+
+#[tauri::command]
 fn generate_project_candidates(
     project_dir: String,
     evidence_id: String,
@@ -2390,6 +2404,16 @@ fn verify_project_history_snapshot(
         revisions,
         latest_revision,
     })
+}
+
+fn import_project_bundle_snapshot(
+    bundle_dir: &Path,
+    project_dir: &Path,
+    now_ms: i64,
+) -> Result<ProjectReplayView, String> {
+    import_bundle(bundle_dir, project_dir, now_ms)
+        .map_err(|error| format!("project bundle import failed: {error}"))?;
+    open_project_snapshot(project_dir)
 }
 
 fn clipboard_text_payload(text: &str) -> Result<&str, String> {
@@ -3313,6 +3337,7 @@ fn main() {
             export_project_bundle,
             verify_project_export,
             verify_project_history,
+            import_project_bundle,
             generate_project_candidates,
             review_project_candidate,
             copy_export_markdown,
@@ -4233,6 +4258,27 @@ mod tests {
         assert_eq!(
             std::fs::read(explicit_output.join("annotated.png")).unwrap(),
             saved.assets[&annotated_mask_ref]
+        );
+
+        let imported_dir = temp.path().join("imported-project");
+        let imported =
+            import_project_bundle_snapshot(&output_dir, &imported_dir, 1_700_000_000_100).unwrap();
+        assert_eq!(imported.revision, 1);
+        assert_eq!(
+            imported.evidence_id,
+            archived.snapshot().evidence_id().to_string()
+        );
+        assert_eq!(imported.contracts.len(), 1);
+        assert_eq!(imported.contracts[0].task_id, "task_save");
+        assert_eq!(imported.contracts[0].status, "approved");
+        assert_eq!(imported.corrections, 0);
+        assert_eq!(imported.refined_masks, 1);
+        assert_eq!(imported.available_revisions, [1]);
+        assert_eq!(
+            verify_project_history_snapshot(&imported_dir)
+                .unwrap()
+                .revisions,
+            [1]
         );
 
         let error = export_project_bundle_snapshot(&project_dir, &output_dir, None, None, None, 7)

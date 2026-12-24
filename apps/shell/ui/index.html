@@ -28,7 +28,7 @@
     #project-save { margin-top: 14px; padding: 12px; border: 1px solid #34405a; border-radius: 10px; background: #171d29; }
     #project-save h2 { margin: 0 0 6px; font-size: 16px; }
     #project-save p { margin: 0 0 8px; font-size: 13px; }
-    #project-dir { box-sizing: border-box; flex: 1; width: 100%; min-width: 0; padding: 6px; border: 1px solid #4a5b7a; border-radius: 6px; background: #10131a; color: inherit; }
+    #project-dir, #import-bundle-dir { box-sizing: border-box; flex: 1; width: 100%; min-width: 0; padding: 6px; border: 1px solid #4a5b7a; border-radius: 6px; background: #10131a; color: inherit; }
     #project-status { min-height: 1.2em; margin: 8px 0 0; color: #c8d2e4; font-size: 12px; overflow-wrap: anywhere; }
     #project-actions { margin-top: 8px; }
     #project-replay { margin-top: 14px; padding: 12px; border: 1px solid #34405a; border-radius: 10px; background: #171d29; }
@@ -107,9 +107,13 @@
       <div class="node-row">
         <input id="project-dir" type="text" placeholder="/path/to/supernova-project" aria-label="Local project directory">
       </div>
+      <div class="node-row">
+        <input id="import-bundle-dir" type="text" placeholder="Existing Supernova bundle directory" aria-label="Portable bundle directory to import">
+      </div>
       <div class="actions" id="project-actions">
         <button id="save-project" type="button">Save Project</button>
         <button id="open-project" type="button">Open Project</button>
+        <button id="import-project-bundle" type="button">Import Bundle</button>
       </div>
       <p id="project-status" role="status"></p>
     </section>
@@ -332,8 +336,10 @@
     const freeze = document.querySelector('#freeze');
     const freezeResult = document.querySelector('#freeze-result');
     const projectDir = document.querySelector('#project-dir');
+    const importBundleDir = document.querySelector('#import-bundle-dir');
     const saveProject = document.querySelector('#save-project');
     const openProject = document.querySelector('#open-project');
+    const importProjectBundle = document.querySelector('#import-project-bundle');
     const projectStatus = document.querySelector('#project-status');
     const projectReplay = document.querySelector('#project-replay');
     const projectRevision = document.querySelector('#project-revision');
@@ -1103,6 +1109,30 @@
         projectStatus.textContent = `Open rejected: ${error}`;
       } finally {
         openProject.disabled = false;
+      }
+    });
+    importProjectBundle.addEventListener('click', async () => {
+      const bundleDirectory = importBundleDir.value.trim();
+      const projectDirectory = projectDir.value.trim();
+      if (!bundleDirectory || !projectDirectory) {
+        projectStatus.textContent = 'Enter both a bundle directory and a new project directory before importing.';
+        return;
+      }
+      importProjectBundle.disabled = true;
+      try {
+        const result = await tauri.core.invoke('import_project_bundle', {
+          bundleDir: bundleDirectory,
+          projectDir: projectDirectory,
+        });
+        openedProjectDir = projectDirectory;
+        editorLoaded = false;
+        syncChildVersionAction();
+        renderProjectReplay(result);
+        projectStatus.textContent = `Imported bundle as revision ${result.revision}: ${result.evidenceId}.`;
+      } catch (error) {
+        projectStatus.textContent = `Import rejected: ${error}`;
+      } finally {
+        importProjectBundle.disabled = false;
       }
     });
     projectVersion.addEventListener('change', async () => {

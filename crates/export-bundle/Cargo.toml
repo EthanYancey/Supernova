@@ -8,6 +8,7 @@ hex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+supernova-archive = { path = "../archive" }
 supernova-candidate-engine = { path = "../candidate-engine" }
 supernova-context-bridge = { path = "../context-bridge" }
 supernova-corrections = { path = "../corrections" }
@@ -19,7 +20,6 @@ supernova-versioning = { path = "../versioning" }
 thiserror.workspace = true
 
 [dev-dependencies]
-supernova-archive = { path = "../archive" }
 supernova-model = { path = "../model" }
 supernova-structure = { path = "../structure" }
 tempfile.workspace = true

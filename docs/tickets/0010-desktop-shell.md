@@ -34,6 +34,7 @@
 - `verify_project_export` 对已导出目录调用 `export-bundle::verify_bundle`，返回 manifest 路径、task/evidence ID、生成时间与校验文件数；篡改或缺失文件显式失败。
 - 导出器与 verify 路径覆盖 `candidates.json`：候选层保持独立 provenance/review 状态，校验失败不改写包或原项目。
 - `verify_project_history` 调用 `ProjectStore::verify_all_revisions` 逐 revision 校验并返回完整 revision 列表与最新 revision；任一历史文件/资产损坏显式失败。
+- `import_project_bundle` 接收 bundle 与新项目目录，校验后重建项目并返回 replay view；空路径或已存在目标目录显式拒绝。
 - `generate_project_candidates` 生成并保存本地 `inferred` 候选层；`review_project_candidate` 只接受一次 `accepted/rejected` 决策并写入新 revision，基础 observed 树不变。
 - `copy_export_markdown` 仅在用户显式点击后，把已导出合同 Markdown 经官方 Tauri clipboard manager 写入系统剪贴板；空文本拒绝，不自动覆盖剪贴板。
 - 页面持续显示状态、内存帧数和字节数，并提供 Pause、Resume、Clear 按钮。

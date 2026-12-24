@@ -166,6 +166,27 @@ pub struct RegenerationRequest {
 }
 
 impl EvidenceArchive {
+    pub fn from_imported_parts(
+        snapshot: EvidenceSnapshot,
+        versions: VersionTree,
+        corrections: BTreeMap<VersionId, Vec<CorrectionLayer>>,
+        pending_conflicts: BTreeMap<VersionId, Vec<CorrectionConflict>>,
+    ) -> Result<Self, ArchiveError> {
+        let evidence_id = snapshot.evidence_id().clone();
+        let record = ArchivedEvidence {
+            snapshot,
+            versions,
+            corrections,
+            pending_conflicts,
+        };
+        record.validate()?;
+        let archive = Self {
+            records: BTreeMap::from([(evidence_id, record)]),
+        };
+        archive.validate()?;
+        Ok(archive)
+    }
+
     pub fn insert_snapshot(
         &mut self,
         snapshot: EvidenceSnapshot,

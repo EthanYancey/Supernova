@@ -26,6 +26,7 @@
 - 导出 UI 提供 annotated PNG 来源选择：默认首个目标的 crop，也可显式选择观察节点的 crop/mask 资产；所选资产必须是有效图片并被复制为包内 `annotated.png`。
 - 项目文档 v2 新增可选 `candidate_layers` 映射（旧文档缺省为空），加载时按 base version 与保留的 user-derived IDs 重新校验；候选审核产生新 revision，不修改证据、版本树或修正层。
 - 便携包新增 `candidates.json`（`supernova.candidates/v1`），包含目标 evidence 的候选层及 Pending/Accepted/Rejected 状态；`verify_bundle` 重新校验 schema、evidence/base-version 绑定、base 冲突和保留 user-derived IDs。
+- 新增 `import_bundle`：先完整 verify 包，再重建 `EvidenceArchive`、approved `TaskContract` 与 candidate layers，复制非保留 bundle 资产到新 `ProjectStore` revision；目标目录已存在时拒绝，不覆盖项目或包。
 - 项目历史可整体校验：`ProjectStore::verify_all_revisions` 逐 revision 加载并验证文档、资产与哈希，Verify Project 返回校验过的 revision 序列；旧 revision 损坏显式失败但最新仍可独立加载。
 
 ## 验收
