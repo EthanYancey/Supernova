@@ -60,7 +60,18 @@ do {
     request.recognitionLevel = .accurate
     request.usesLanguageCorrection = true
     let handler = VNImageRequestHandler(cgImage: image, options: [:])
-    try handler.perform([request])
+    var lastError: Error?
+    for attempt in 1...3 {
+        do {
+            try handler.perform([request])
+            lastError = nil
+            break
+        } catch {
+            lastError = error
+            if attempt < 3 { Thread.sleep(forTimeInterval: Double(attempt)) }
+        }
+    }
+    if let lastError { throw lastError }
 
     var results: [[String: Any]] = []
     for observation in request.results ?? [] {
@@ -83,5 +94,5 @@ do {
     guard output.count <= 1_048_576 else { fail("Vision OCR output exceeds 1 MiB limit") }
     FileHandle.standardOutput.write(output)
 } catch {
-    fail("Vision OCR failed: \(error.localizedDescription)")
+    fail("Vision OCR failed: \(String(describing: error))")
 }
