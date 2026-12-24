@@ -42,7 +42,7 @@
 - 原生 `supernova-shell` 已接入反馈驱动的子版本分支：用户先把父版本载入编辑器，填写必填反馈摘要和可选详情后创建子版本；系统保留同一 evidence 与原始 `ObservedStructure` 基础载荷，把当前编辑器修正完整复制为子版本独立修正层，记录父版本、generation 与反馈。该路径不冒充生成模型输出（`model_version=local-correction-branch`）；真正模型驱动的树合成仍待模型运行时接入。成功后释放内存编辑目标并返回新子版本。
 - 几何修正已进入同一独立修正层：`TargetView` 使用可选 1e-6 定点 bbox 覆盖，`CorrectionOperation::SetGeometry` 校验基线、范围和来源；壳可编辑观察节点或 Split/Merge 后派生节点的归一化 bbox，基础 `ObservedStructure` 不被改写。
 - 候选层已持久化并接入壳：本地启发式生成器从观察节点/未知区生成 `inferred` 候选，`CandidateLayer` 单独存储于项目 revision；Pending 候选只能接受或拒绝一次，审核状态重载保持，候选永不覆盖 base/unknown/user-derived ID。该本地候选路径不冒充外部生成模型。
-- 外部或本地模型 JSON 现可作为候选来源：`model_version` 与 `proposals` 经 1 MiB 上限的受控文件导入，每项只允许 `generated`/`inferred` provenance 且强制为 Pending。`CandidateLayer::new` 显式拒绝重复 target ID；base/unknown/user-derived ID 冲突、非法 bbox/confidence/evidence_refs/parent 也全部拒绝且不写 revision。该入口只验证协议与隔离边界，不代表已接入真实模型服务或权重。
+- 外部或本地模型 JSON 现可作为候选来源：`model_version` 与 `proposals` 经 1 MiB 上限的受控文件导入，每项只允许 `generated`/`inferred` provenance 且强制为 Pending。`CandidateLayer::new` 显式拒绝重复 target ID；base/unknown/user-derived ID 冲突、非法 bbox/confidence/parent、空引用或未绑定当前冻结帧/基础目标/未知区的 `evidence_refs` 也全部拒绝且不写 revision。该入口只验证协议与隔离边界，不代表已接入真实模型服务或权重。
 - 原生树已实现默认展开、逐节点展开/收起、点选目标与多选 Merge：观察节点和派生节点按 `parentId` 深度优先渲染并缩进，折叠会隐藏完整后代子树，展开/收起/点选不调用后端、不写版本或操作日志；节点行提供 Merge 复选框并按树顺序回填多目标输入。回归覆盖三级层级折叠/恢复、选择回填、勾选/取消和 Merge 参数。
 
 ## 风险

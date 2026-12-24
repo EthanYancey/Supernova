@@ -1192,7 +1192,7 @@ fn import_project_candidate_proposals_snapshot(
         return Err("candidate proposal list must not be empty".into());
     }
     let mut project = load_project_for_edit(project_dir)?;
-    let (evidence_id, version_id, base, reserved) = {
+    let (evidence_id, version_id, base, reserved, valid_evidence_refs) = {
         let archived = selected_archived_evidence(&project, requested_evidence_id)?;
         let evidence_id = archived.snapshot().evidence_id().clone();
         let version_id = match requested_version_id
@@ -1212,7 +1212,21 @@ fn import_project_candidate_proposals_snapshot(
             .cloned()
             .ok_or_else(|| format!("project replay failed: unknown version: {version_id}"))?;
         let reserved = reserved_user_ids(archived, &version_id);
-        (evidence_id, version_id, base, reserved)
+        let mut valid_evidence_refs: BTreeSet<String> = base
+            .tree_payload
+            .nodes
+            .keys()
+            .chain(base.tree_payload.unknowns.keys())
+            .cloned()
+            .collect();
+        valid_evidence_refs.extend(
+            archived
+                .snapshot()
+                .frames()
+                .iter()
+                .map(|frame| frame.frame_id.as_str().to_owned()),
+        );
+        (evidence_id, version_id, base, reserved, valid_evidence_refs)
     };
     let mut nodes = Vec::with_capacity(proposal_file.proposals.len());
     for proposal in proposal_file.proposals {
@@ -1226,6 +1240,15 @@ fn import_project_candidate_proposals_snapshot(
                 ));
             }
         };
+        if let Some(reference) = proposal
+            .evidence_refs
+            .iter()
+            .find(|reference| !valid_evidence_refs.contains(reference.as_str()))
+        {
+            return Err(format!(
+                "candidate evidence_ref is not bound to selected evidence/version: {reference}"
+            ));
+        }
         nodes.push(CandidateNode {
             target_id: proposal.target_id,
             parent_id: proposal.parent_id,
@@ -4767,6 +4790,36 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("exceeds 1 MiB limit"), "{error}");
+        assert_eq!(ProjectStore::list_revisions(&project_dir).unwrap(), [1, 2]);
+
+        let unbound_reference_path = temp.path().join("unbound-reference.json");
+        std::fs::write(
+            &unbound_reference_path,
+            serde_json::to_vec(&serde_json::json!({
+                "model_version": "external/model-v1",
+                "proposals": [{
+                    "target_id": "model:candidate:unbound",
+                    "parent_id": null,
+                    "role": "generated_action",
+                    "label": "Unbound reference attempt",
+                    "bbox": [0.2, 0.2, 0.4, 0.4],
+                    "provenance": "inferred",
+                    "confidence": 0.5,
+                    "evidence_refs": ["missing:evidence"]
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let error = import_project_candidate_proposals_snapshot(
+            &project_dir,
+            &unbound_reference_path,
+            None,
+            None,
+            1_700_000_006_500,
+        )
+        .unwrap_err();
+        assert!(error.contains("evidence_ref is not bound"), "{error}");
         assert_eq!(ProjectStore::list_revisions(&project_dir).unwrap(), [1, 2]);
     }
 
