@@ -24,6 +24,11 @@
     #settings { margin-top: 18px; padding-top: 14px; border-top: 1px solid #34405a; color: #c8d2e4; }
     #settings label { display: flex; gap: 8px; align-items: center; }
     #settings small { display: block; margin: 6px 0 0 24px; color: #8f9cb3; }
+    #release-verification { margin-top: 16px; padding: 12px; border: 1px solid #34405a; border-radius: 10px; background: #171d29; }
+    #release-verification h2 { margin: 0 0 6px; font-size: 16px; }
+    #release-verification p { margin: 0 0 8px; font-size: 13px; }
+    #release-manifest, #release-public-key, #release-artifact { box-sizing: border-box; flex: 1; min-width: 0; padding: 6px; border: 1px solid #4a5b7a; border-radius: 6px; background: #10131a; color: inherit; }
+    #release-verification-status { min-height: 1.2em; margin: 8px 0 0; color: #c8d2e4; font-size: 12px; overflow-wrap: anywhere; }
     #freeze-result { min-height: 1.2em; margin: 12px 0 0; color: #c8d2e4; overflow-wrap: anywhere; }
     #project-save { margin-top: 14px; padding: 12px; border: 1px solid #34405a; border-radius: 10px; background: #171d29; }
     #project-save h2 { margin: 0 0 6px; font-size: 16px; }
@@ -337,6 +342,26 @@
       <label><input id="autostart" type="checkbox" disabled> Start Supernova at login</label>
       <small id="autostart-note">Off by default. Changes only when you toggle this setting.</small>
     </section>
+    <section id="release-verification" aria-label="Offline update verification">
+      <h2>Offline Update Verification</h2>
+      <p>Verify a signed release manifest and artifact locally. This does not download or install anything.</p>
+      <div class="node-row">
+        <input id="release-manifest" type="text" placeholder="Release manifest JSON" aria-label="Release manifest JSON path">
+        <button id="browse-release-manifest" type="button">Browse</button>
+      </div>
+      <div class="node-row">
+        <input id="release-public-key" type="text" placeholder="Ed25519 public key PEM" aria-label="Release public key path">
+        <button id="browse-release-public-key" type="button">Browse</button>
+      </div>
+      <div class="node-row">
+        <input id="release-artifact" type="text" placeholder="Update artifact file" aria-label="Release artifact path">
+        <button id="browse-release-artifact" type="button">Browse</button>
+      </div>
+      <div class="actions" style="margin-top: 8px">
+        <button id="verify-release-update" type="button">Verify Release</button>
+      </div>
+      <p id="release-verification-status" role="status"></p>
+    </section>
   </main>
   <script>
     const tauri = window.__TAURI__;
@@ -409,6 +434,14 @@
     const exportClipboard = document.querySelector('#export-clipboard');
     const autostart = document.querySelector('#autostart');
     const autostartNote = document.querySelector('#autostart-note');
+    const releaseManifest = document.querySelector('#release-manifest');
+    const browseReleaseManifest = document.querySelector('#browse-release-manifest');
+    const releasePublicKey = document.querySelector('#release-public-key');
+    const browseReleasePublicKey = document.querySelector('#browse-release-public-key');
+    const releaseArtifact = document.querySelector('#release-artifact');
+    const browseReleaseArtifact = document.querySelector('#browse-release-artifact');
+    const verifyReleaseUpdateButton = document.querySelector('#verify-release-update');
+    const releaseVerificationStatus = document.querySelector('#release-verification-status');
     const structurePanel = document.querySelector('#structure');
     const structureSummary = document.querySelector('#structure-summary');
     const nodeList = document.querySelector('#node-list');
@@ -511,7 +544,13 @@
           return;
         }
         input.value = selected;
-        status.textContent = `Selected ${kind === 'directory' ? 'directory' : 'JSON file'}: ${selected}`;
+        const kindLabel = {
+          directory: 'directory',
+          json_file: 'JSON file',
+          public_key_file: 'public key',
+          artifact_file: 'artifact',
+        }[kind] || kind;
+        status.textContent = `Selected ${kindLabel}: ${selected}`;
       } catch (error) {
         status.textContent = `Path picker unavailable: ${error}`;
       } finally {
@@ -1636,6 +1675,34 @@
     browseBundleDir.addEventListener('click', () => pickNativePath(browseBundleDir, 'directory', 'Select Supernova bundle directory', importBundleDir, projectStatus));
     browseCandidateFile.addEventListener('click', () => pickNativePath(browseCandidateFile, 'json_file', 'Select candidate proposals JSON', candidateFile, candidateStatus));
     browseExportOutput.addEventListener('click', () => pickNativePath(browseExportOutput, 'directory', 'Select portable export directory', exportOutput, exportStatus));
+    browseReleaseManifest.addEventListener('click', () => pickNativePath(browseReleaseManifest, 'json_file', 'Select signed release manifest JSON', releaseManifest, releaseVerificationStatus));
+    browseReleasePublicKey.addEventListener('click', () => pickNativePath(browseReleasePublicKey, 'public_key_file', 'Select release public key PEM', releasePublicKey, releaseVerificationStatus));
+    browseReleaseArtifact.addEventListener('click', () => pickNativePath(browseReleaseArtifact, 'artifact_file', 'Select release artifact', releaseArtifact, releaseVerificationStatus));
+    verifyReleaseUpdateButton.addEventListener('click', async () => {
+      const manifestPath = releaseManifest.value.trim();
+      const publicKeyPath = releasePublicKey.value.trim();
+      const artifactPath = releaseArtifact.value.trim();
+      if (!manifestPath || !publicKeyPath || !artifactPath) {
+        releaseVerificationStatus.textContent = 'Enter release manifest, public key, and artifact paths before verifying.';
+        return;
+      }
+      verifyReleaseUpdateButton.disabled = true;
+      try {
+        const result = await tauri.core.invoke('verify_release_update', {
+          manifestPath,
+          publicKeyPath,
+          artifactPath,
+        });
+        const versionStatus = result.available
+          ? `update ${result.version} is newer than current ${result.currentVersion}`
+          : `no newer version is available for current ${result.currentVersion}`;
+        releaseVerificationStatus.textContent = `Verified Supernova ${result.version} for ${result.target} (${result.channel}); ${versionStatus}. Artifact ${result.artifactSize} bytes · SHA-256 ${result.artifactSha256} · key ${result.keyId}.`;
+      } catch (error) {
+        releaseVerificationStatus.textContent = `Release verification rejected: ${error}`;
+      } finally {
+        verifyReleaseUpdateButton.disabled = false;
+      }
+    });
     function autostartDescription(enabled) {
       return enabled ? 'Enabled for this login account.' : 'Off. Supernova will not start at login.';
     }

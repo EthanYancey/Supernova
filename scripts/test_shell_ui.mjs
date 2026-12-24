@@ -199,6 +199,8 @@ let autostartEnabled = true;
 let autostartError = '';
 let pickedNativePath = null;
 let nativePickerError = '';
+let releaseVerificationAvailable = true;
+let releaseVerificationError = '';
 const tauri = {
   core: {
     async invoke(command, args = {}) {
@@ -214,6 +216,19 @@ const tauri = {
         case 'pick_native_path': {
           if (nativePickerError) throw new Error(nativePickerError);
           return pickedNativePath;
+        }
+        case 'verify_release_update': {
+          if (releaseVerificationError) throw new Error(releaseVerificationError);
+          return {
+            version: releaseVerificationAvailable ? '0.1.0-alpha.3' : '0.1.0-alpha.1',
+            currentVersion: '0.1.0-alpha.2',
+            channel: 'internal',
+            target: 'macos-arm64',
+            available: releaseVerificationAvailable,
+            artifactSha256: 'a'.repeat(64),
+            artifactSize: 123,
+            keyId: `sha256:${'b'.repeat(64)}`,
+          };
         }
         case 'freeze_capture': return {
           evidenceId: 'ev_test', frames: 1, nodes: 1, unknowns: 0, assets: 2,
@@ -543,6 +558,48 @@ pickedNativePath = '/selected/export';
 await el('browse-export-output').trigger('click');
 check(el('export-output').value === '/selected/export' && el('export-status').textContent.includes('Selected directory: /selected/export'), 'export browse must fill the selected directory');
 check(commandCount('save_project') === 0 && commandCount('open_project') === 0 && commandCount('import_project_bundle') === 0 && commandCount('import_candidate_proposals') === 0 && commandCount('export_project_bundle') === 0, 'path browsing must never execute project operations');
+
+el('release-manifest').value = '/existing/release.json';
+pickedNativePath = null;
+await el('browse-release-manifest').trigger('click');
+check(el('release-manifest').value === '/existing/release.json', 'canceled release manifest browse must preserve the input');
+pickedNativePath = '/selected/release.json';
+await el('browse-release-manifest').trigger('click');
+check(el('release-manifest').value === '/selected/release.json' && lastCall('pick_native_path').args.kind === 'json_file', 'release manifest browse must select a JSON manifest');
+el('release-public-key').value = '/existing/public.pem';
+pickedNativePath = null;
+await el('browse-release-public-key').trigger('click');
+check(el('release-public-key').value === '/existing/public.pem', 'canceled public key browse must preserve the input');
+pickedNativePath = '/selected/public.pem';
+await el('browse-release-public-key').trigger('click');
+check(el('release-public-key').value === '/selected/public.pem' && lastCall('pick_native_path').args.kind === 'public_key_file', 'release public key browse must select a PEM key');
+check(el('release-verification-status').textContent.includes('Selected public key: /selected/public.pem'), 'public key browse must render its kind');
+el('release-artifact').value = '/existing/Supernova.zip';
+pickedNativePath = null;
+await el('browse-release-artifact').trigger('click');
+check(el('release-artifact').value === '/existing/Supernova.zip', 'canceled artifact browse must preserve the input');
+pickedNativePath = '/selected/Supernova.zip';
+await el('browse-release-artifact').trigger('click');
+check(el('release-artifact').value === '/selected/Supernova.zip' && lastCall('pick_native_path').args.kind === 'artifact_file', 'release artifact browse must select an artifact');
+check(el('release-verification-status').textContent.includes('Selected artifact: /selected/Supernova.zip'), 'artifact browse must render its kind');
+
+el('release-artifact').value = '';
+await el('verify-release-update').trigger('click');
+check(commandCount('verify_release_update') === 0 && el('release-verification-status').textContent.includes('Enter release manifest, public key, and artifact paths'), 'blank release paths must not invoke verification');
+el('release-artifact').value = '/selected/Supernova.zip';
+await el('verify-release-update').trigger('click');
+check(lastCall('verify_release_update').args.manifestPath === '/selected/release.json' && lastCall('verify_release_update').args.publicKeyPath === '/selected/public.pem' && lastCall('verify_release_update').args.artifactPath === '/selected/Supernova.zip', 'release verification must pass all three paths');
+check(el('release-verification-status').textContent.includes('Verified Supernova 0.1.0-alpha.3 for macos-arm64 (internal); update 0.1.0-alpha.3 is newer than current 0.1.0-alpha.2.'), 'newer verified release must render availability');
+check(el('release-verification-status').textContent.includes(`Artifact 123 bytes · SHA-256 ${'a'.repeat(64)} · key sha256:${'b'.repeat(64)}`), 'verified release must render artifact digest and key id');
+releaseVerificationAvailable = false;
+await el('verify-release-update').trigger('click');
+check(el('release-verification-status').textContent.includes('no newer version is available for current 0.1.0-alpha.2'), 'older verified release must not offer an update');
+releaseVerificationError = 'release manifest signature is invalid';
+await el('verify-release-update').trigger('click');
+check(el('release-verification-status').textContent.includes('Release verification rejected: Error: release manifest signature is invalid'), 'rejected release must render the verifier error');
+check(el('verify-release-update').disabled === false, 'rejected release must re-enable verification');
+releaseVerificationError = '';
+releaseVerificationAvailable = true;
 el('project-dir').value = '';
 el('import-bundle-dir').value = '';
 el('candidate-file').value = '';

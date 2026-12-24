@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -8,6 +10,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as Base64Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use ed25519_dalek::pkcs8::{DecodePublicKey, EncodePublicKey};
+use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use supernova_archive::{ArchivedEvidence, RegenerationRequest};
@@ -3407,6 +3411,8 @@ fn reset_mask_refinement(
 enum NativePathPickerKind {
     Directory,
     JsonFile,
+    PublicKeyFile,
+    ArtifactFile,
 }
 
 fn dialog_title(title: &str) -> Result<String, String> {
@@ -3448,12 +3454,328 @@ async fn pick_native_path(
                 let _ = sender.send(path);
             })
         }
+        NativePathPickerKind::PublicKeyFile => dialog
+            .add_filter("Public key", &["pem", "pub", "key"])
+            .pick_file(move |path| {
+                let _ = sender.send(path);
+            }),
+        NativePathPickerKind::ArtifactFile => dialog.pick_file(move |path| {
+            let _ = sender.send(path);
+        }),
     }
     let selected = tauri::async_runtime::spawn_blocking(move || receiver.recv())
         .await
         .map_err(|error| format!("path picker task failed: {error}"))?
         .map_err(|_| "path picker closed without a result".to_string())?;
     selected.map(selected_path_string).transpose()
+}
+
+const RELEASE_MANIFEST_SCHEMA: &str = "supernova.release-manifest/v1";
+const RELEASE_PRODUCT: &str = "Supernova";
+const RELEASE_CHANNELS: [&str; 3] = ["internal", "beta", "stable"];
+const RELEASE_TARGETS: [&str; 3] = ["macos-arm64", "windows-x86_64", "windows-arm64"];
+const MAX_RELEASE_MANIFEST_BYTES: u64 = 1024 * 1024;
+const MAX_RELEASE_PUBLIC_KEY_BYTES: u64 = 16 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReleaseManifestArtifact {
+    file_name: String,
+    size: u64,
+    sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReleaseManifestSignature {
+    algorithm: String,
+    key_id: String,
+    value: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReleaseManifest {
+    schema_version: String,
+    product: String,
+    channel: String,
+    target: String,
+    version: String,
+    published_at_ms: i64,
+    artifact: ReleaseManifestArtifact,
+    signature: ReleaseManifestSignature,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    notes: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UnsignedReleaseArtifact<'a> {
+    file_name: &'a str,
+    size: u64,
+    sha256: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UnsignedReleasePayload<'a> {
+    schema_version: &'a str,
+    product: &'a str,
+    channel: &'a str,
+    target: &'a str,
+    version: &'a str,
+    published_at_ms: i64,
+    artifact: UnsignedReleaseArtifact<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notes: Option<&'a str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReleaseVerificationView {
+    version: String,
+    current_version: String,
+    channel: String,
+    target: String,
+    available: bool,
+    artifact_sha256: String,
+    artifact_size: u64,
+    key_id: String,
+}
+
+fn current_release_target() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "macos-arm64"
+    }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        "windows-x86_64"
+    }
+    #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+    {
+        "windows-arm64"
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        "unsupported"
+    }
+}
+
+fn is_lower_hex_sha256(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn validate_release_manifest(manifest: &ReleaseManifest) -> Result<(), String> {
+    if manifest.schema_version != RELEASE_MANIFEST_SCHEMA {
+        return Err("unsupported release manifest schema".into());
+    }
+    if manifest.product != RELEASE_PRODUCT {
+        return Err("release manifest product must be Supernova".into());
+    }
+    if !RELEASE_CHANNELS.contains(&manifest.channel.as_str()) {
+        return Err(format!("unsupported release channel: {}", manifest.channel));
+    }
+    if !RELEASE_TARGETS.contains(&manifest.target.as_str()) {
+        return Err(format!("unsupported release target: {}", manifest.target));
+    }
+    semver::Version::parse(&manifest.version)
+        .map_err(|_| format!("invalid semantic version: {}", manifest.version))?;
+    if manifest.published_at_ms <= 0 {
+        return Err("release publishedAtMs must be positive".into());
+    }
+    let file_name = &manifest.artifact.file_name;
+    if file_name.is_empty()
+        || file_name.chars().count() > 255
+        || file_name.contains('/')
+        || file_name.contains('\\')
+        || file_name == "."
+        || file_name == ".."
+    {
+        return Err("release artifact fileName must be a plain basename".into());
+    }
+    if manifest.artifact.size == 0 || manifest.artifact.size > 9_007_199_254_740_991 {
+        return Err("release artifact size must be a positive safe integer".into());
+    }
+    if !is_lower_hex_sha256(&manifest.artifact.sha256) {
+        return Err("release artifact sha256 must be 64 lowercase hex characters".into());
+    }
+    if manifest
+        .notes
+        .as_deref()
+        .is_some_and(|notes| notes.chars().count() > 10_000)
+    {
+        return Err("release notes exceed 10000 characters".into());
+    }
+    if manifest.signature.algorithm != "ed25519" {
+        return Err("release signature algorithm must be Ed25519".into());
+    }
+    if !manifest.signature.key_id.starts_with("sha256:")
+        || !is_lower_hex_sha256(&manifest.signature.key_id[7..])
+    {
+        return Err("invalid release signing keyId".into());
+    }
+    if manifest.signature.value.is_empty() || manifest.signature.value.len() > 256 {
+        return Err("invalid release signature value".into());
+    }
+    Ok(())
+}
+
+fn unsigned_release_payload(manifest: &ReleaseManifest) -> UnsignedReleasePayload<'_> {
+    UnsignedReleasePayload {
+        schema_version: &manifest.schema_version,
+        product: &manifest.product,
+        channel: &manifest.channel,
+        target: &manifest.target,
+        version: &manifest.version,
+        published_at_ms: manifest.published_at_ms,
+        artifact: UnsignedReleaseArtifact {
+            file_name: &manifest.artifact.file_name,
+            size: manifest.artifact.size,
+            sha256: &manifest.artifact.sha256,
+        },
+        notes: manifest.notes.as_deref(),
+    }
+}
+
+fn release_key_id(public_key: &VerifyingKey) -> Result<String, String> {
+    let der = public_key
+        .to_public_key_der()
+        .map_err(|error| format!("release public key encoding failed: {error}"))?;
+    Ok(format!(
+        "sha256:{}",
+        hex::encode(Sha256::digest(der.as_bytes()))
+    ))
+}
+
+fn release_artifact_digest(path: &Path) -> Result<(u64, String), String> {
+    let mut file =
+        File::open(path).map_err(|error| format!("release artifact is unavailable: {error}"))?;
+    let mut digest = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    let mut size = 0u64;
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|error| format!("release artifact read failed: {error}"))?;
+        if read == 0 {
+            break;
+        }
+        size = size
+            .checked_add(read as u64)
+            .ok_or_else(|| "release artifact size overflow".to_string())?;
+        digest.update(&buffer[..read]);
+    }
+    Ok((size, hex::encode(digest.finalize())))
+}
+
+fn read_bounded_file(path: &Path, limit: u64, label: &str) -> Result<Vec<u8>, String> {
+    let metadata =
+        std::fs::metadata(path).map_err(|error| format!("{label} is unavailable: {error}"))?;
+    if metadata.len() > limit {
+        return Err(format!("{label} exceeds {limit} byte limit"));
+    }
+    let bytes = std::fs::read(path).map_err(|error| format!("{label} read failed: {error}"))?;
+    if bytes.len() as u64 > limit {
+        return Err(format!("{label} exceeds {limit} byte limit"));
+    }
+    Ok(bytes)
+}
+
+fn verify_release_update_snapshot(
+    manifest_path: &Path,
+    public_key_path: &Path,
+    artifact_path: &Path,
+) -> Result<ReleaseVerificationView, String> {
+    let manifest_bytes = read_bounded_file(
+        manifest_path,
+        MAX_RELEASE_MANIFEST_BYTES,
+        "release manifest",
+    )?;
+    let manifest: ReleaseManifest = serde_json::from_slice(&manifest_bytes)
+        .map_err(|error| format!("release manifest JSON is invalid: {error}"))?;
+    validate_release_manifest(&manifest)?;
+    if manifest.target != current_release_target() {
+        return Err(format!(
+            "release target mismatch: manifest {}, current {}",
+            manifest.target,
+            current_release_target()
+        ));
+    }
+    let public_key_bytes = read_bounded_file(
+        public_key_path,
+        MAX_RELEASE_PUBLIC_KEY_BYTES,
+        "release public key",
+    )?;
+    let public_key_pem = std::str::from_utf8(&public_key_bytes)
+        .map_err(|_| "release public key must be UTF-8 PEM".to_string())?;
+    let verifying_key = VerifyingKey::from_public_key_pem(public_key_pem.trim())
+        .map_err(|_| "release public key is not valid Ed25519 SPKI PEM".to_string())?;
+    let expected_key_id = release_key_id(&verifying_key)?;
+    if manifest.signature.key_id != expected_key_id {
+        return Err("release signing keyId does not match public key".into());
+    }
+    let signature_bytes = BASE64_STANDARD
+        .decode(&manifest.signature.value)
+        .map_err(|_| "release signature is not valid base64".to_string())?;
+    let signature = Signature::from_slice(&signature_bytes)
+        .map_err(|_| "release signature must contain 64 Ed25519 bytes".to_string())?;
+    let canonical = serde_json::to_vec(&unsigned_release_payload(&manifest))
+        .map_err(|error| format!("release payload serialization failed: {error}"))?;
+    verifying_key
+        .verify_strict(&canonical, &signature)
+        .map_err(|_| "release manifest signature is invalid".to_string())?;
+
+    let (artifact_size, artifact_sha256) = release_artifact_digest(artifact_path)?;
+    if artifact_size != manifest.artifact.size {
+        return Err(format!(
+            "artifact size mismatch: expected {}, got {artifact_size}",
+            manifest.artifact.size
+        ));
+    }
+    if artifact_sha256 != manifest.artifact.sha256 {
+        return Err(format!(
+            "artifact sha256 mismatch: expected {}, got {artifact_sha256}",
+            manifest.artifact.sha256
+        ));
+    }
+    let current_version = env!("CARGO_PKG_VERSION").to_owned();
+    let current = semver::Version::parse(&current_version)
+        .map_err(|error| format!("current application version is invalid: {error}"))?;
+    let candidate = semver::Version::parse(&manifest.version)
+        .map_err(|error| format!("release version is invalid: {error}"))?;
+    Ok(ReleaseVerificationView {
+        version: manifest.version,
+        current_version,
+        channel: manifest.channel,
+        target: manifest.target,
+        available: candidate > current,
+        artifact_sha256,
+        artifact_size,
+        key_id: expected_key_id,
+    })
+}
+
+#[tauri::command]
+fn verify_release_update(
+    manifest_path: String,
+    public_key_path: String,
+    artifact_path: String,
+) -> Result<ReleaseVerificationView, String> {
+    let manifest_path = manifest_path.trim();
+    let public_key_path = public_key_path.trim();
+    let artifact_path = artifact_path.trim();
+    if manifest_path.is_empty() || public_key_path.is_empty() || artifact_path.is_empty() {
+        return Err("release manifest, public key, and artifact paths are required".into());
+    }
+    verify_release_update_snapshot(
+        Path::new(manifest_path),
+        Path::new(public_key_path),
+        Path::new(artifact_path),
+    )
 }
 
 #[tauri::command]
@@ -3580,6 +3902,7 @@ fn main() {
             review_project_candidate,
             copy_export_markdown,
             pick_native_path,
+            verify_release_update,
             get_autostart_enabled,
             set_autostart_enabled
         ])
@@ -5698,6 +6021,156 @@ mod tests {
             structure.nodes.len(),
             2,
             "frozen source nodes remain unchanged"
+        );
+    }
+
+    fn release_test_public_key_pem(public_key: &VerifyingKey) -> String {
+        let der = public_key.to_public_key_der().unwrap();
+        format!(
+            "-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",
+            BASE64_STANDARD.encode(der.as_bytes())
+        )
+    }
+
+    fn signed_release_fixture(
+        temp: &tempfile::TempDir,
+        version: &str,
+        target: &str,
+    ) -> (PathBuf, PathBuf, PathBuf, ReleaseManifest) {
+        use ed25519_dalek::{Signer, SigningKey};
+
+        let signing_key = SigningKey::from_bytes(&[7u8; 32]);
+        let public_key_pem = release_test_public_key_pem(&signing_key.verifying_key());
+        let artifact_bytes = b"release-artifact-payload";
+        let artifact_path = temp.path().join("Supernova-test.zip");
+        std::fs::write(&artifact_path, artifact_bytes).unwrap();
+        let mut manifest = ReleaseManifest {
+            schema_version: RELEASE_MANIFEST_SCHEMA.into(),
+            product: RELEASE_PRODUCT.into(),
+            channel: "internal".into(),
+            target: target.into(),
+            version: version.into(),
+            published_at_ms: 1_234,
+            artifact: ReleaseManifestArtifact {
+                file_name: "Supernova-test.zip".into(),
+                size: artifact_bytes.len() as u64,
+                sha256: hex::encode(Sha256::digest(artifact_bytes)),
+            },
+            signature: ReleaseManifestSignature {
+                algorithm: "ed25519".into(),
+                key_id: release_key_id(&signing_key.verifying_key()).unwrap(),
+                value: String::new(),
+            },
+            notes: Some("internal drill".into()),
+        };
+        let canonical = serde_json::to_vec(&unsigned_release_payload(&manifest)).unwrap();
+        let signature: Signature = signing_key.sign(&canonical);
+        manifest.signature.value = BASE64_STANDARD.encode(signature.to_bytes());
+        let manifest_path = temp.path().join(format!("release-{version}.json"));
+        let public_key_path = temp.path().join(format!("public-{version}.pem"));
+        std::fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        std::fs::write(&public_key_path, public_key_pem).unwrap();
+        (manifest_path, public_key_path, artifact_path, manifest)
+    }
+
+    #[test]
+    fn verifies_signed_release_updates_and_version_order() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = current_release_target();
+        let (manifest_path, public_key_path, artifact_path, manifest) =
+            signed_release_fixture(&temp, "0.1.0-alpha.3", target);
+        let expected_payload = format!(
+            "{{\"schemaVersion\":\"supernova.release-manifest/v1\",\"product\":\"Supernova\",\"channel\":\"internal\",\"target\":\"{target}\",\"version\":\"0.1.0-alpha.3\",\"publishedAtMs\":1234,\"artifact\":{{\"fileName\":\"Supernova-test.zip\",\"size\":24,\"sha256\":\"{}\"}},\"notes\":\"internal drill\"}}",
+            manifest.artifact.sha256
+        );
+        assert_eq!(
+            String::from_utf8(serde_json::to_vec(&unsigned_release_payload(&manifest)).unwrap())
+                .unwrap(),
+            expected_payload
+        );
+        let verified =
+            verify_release_update_snapshot(&manifest_path, &public_key_path, &artifact_path)
+                .unwrap();
+        assert_eq!(verified.version, "0.1.0-alpha.3");
+        assert_eq!(verified.current_version, env!("CARGO_PKG_VERSION"));
+        assert!(verified.available);
+        assert_eq!(verified.artifact_size, 24);
+        assert_eq!(verified.artifact_sha256, manifest.artifact.sha256);
+        assert_eq!(verified.key_id, manifest.signature.key_id);
+
+        let older = signed_release_fixture(&temp, "0.1.0-alpha.1", target);
+        let older_verified = verify_release_update_snapshot(&older.0, &older.1, &older.2).unwrap();
+        assert!(!older_verified.available);
+        let current = signed_release_fixture(&temp, env!("CARGO_PKG_VERSION"), target);
+        assert!(
+            !verify_release_update_snapshot(&current.0, &current.1, &current.2)
+                .unwrap()
+                .available
+        );
+    }
+
+    #[test]
+    fn rejects_tampered_release_updates_and_wrong_targets() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = current_release_target();
+        let (manifest_path, public_key_path, artifact_path, manifest) =
+            signed_release_fixture(&temp, "0.1.0-alpha.3", target);
+
+        let mut tampered = manifest.clone();
+        tampered.version = "0.1.0-alpha.4".into();
+        let tampered_path = temp.path().join("tampered-version.json");
+        std::fs::write(&tampered_path, serde_json::to_vec(&tampered).unwrap()).unwrap();
+        assert!(
+            verify_release_update_snapshot(&tampered_path, &public_key_path, &artifact_path)
+                .unwrap_err()
+                .contains("signature is invalid")
+        );
+
+        let wrong_key = temp.path().join("wrong-public.pem");
+        use ed25519_dalek::SigningKey;
+        let wrong_pem =
+            release_test_public_key_pem(&SigningKey::from_bytes(&[8u8; 32]).verifying_key());
+        std::fs::write(&wrong_key, wrong_pem).unwrap();
+        assert!(
+            verify_release_update_snapshot(&manifest_path, &wrong_key, &artifact_path)
+                .unwrap_err()
+                .contains("keyId does not match")
+        );
+
+        let mut artifact_bytes = std::fs::read(&artifact_path).unwrap();
+        artifact_bytes[0] = b'X';
+        std::fs::write(&artifact_path, artifact_bytes).unwrap();
+        assert!(
+            verify_release_update_snapshot(&manifest_path, &public_key_path, &artifact_path)
+                .unwrap_err()
+                .contains("artifact sha256 mismatch")
+        );
+
+        let mismatched_target = if target == "macos-arm64" {
+            "windows-x86_64"
+        } else {
+            "macos-arm64"
+        };
+        let mismatched = signed_release_fixture(&temp, "0.1.0-alpha.3", mismatched_target);
+        assert!(
+            verify_release_update_snapshot(&mismatched.0, &mismatched.1, &mismatched.2)
+                .unwrap_err()
+                .contains("release target mismatch")
+        );
+
+        let mut unknown = serde_json::to_value(&manifest).unwrap();
+        unknown["extra"] = serde_json::json!(true);
+        let unknown_path = temp.path().join("unknown-field.json");
+        std::fs::write(&unknown_path, serde_json::to_vec(&unknown).unwrap()).unwrap();
+        assert!(
+            verify_release_update_snapshot(&unknown_path, &public_key_path, &artifact_path)
+                .unwrap_err()
+                .contains("unknown field")
+        );
+        assert!(
+            verify_release_update(String::new(), String::new(), String::new())
+                .unwrap_err()
+                .contains("paths are required")
         );
     }
 
