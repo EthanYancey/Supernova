@@ -26,11 +26,13 @@ dmg_path="$package_dir/Supernova-$version-macos-arm64-adhoc.dmg"
 (
   cd "$repo_root"
   cargo build --release -p supernova-shell
+  scripts/build_vision_ocr_helper.sh
 )
 
 rm -rf "$app_dir"
 mkdir -p "$app_dir/Contents/MacOS"
 install -m 755 "$repo_root/target/release/supernova-shell" "$app_dir/Contents/MacOS/supernova-shell"
+install -m 755 "$repo_root/target/vision-ocr/supernova-vision-ocr" "$app_dir/Contents/MacOS/supernova-vision-ocr"
 install -m 644 "$repo_root/packaging/macos/Info.plist" "$app_dir/Contents/Info.plist"
 plutil -lint "$app_dir/Contents/Info.plist"
 

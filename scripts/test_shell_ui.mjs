@@ -201,6 +201,7 @@ let pickedNativePath = null;
 let nativePickerError = '';
 let releaseVerificationAvailable = true;
 let releaseVerificationError = '';
+let modelCandidateError = '';
 const tauri = {
   core: {
     async invoke(command, args = {}) {
@@ -404,6 +405,26 @@ const tauri = {
           }];
           return { ...replayView(args.versionId), revision: 7, candidates: candidateLayers };
         }
+        case 'generate_model_candidates': {
+          if (modelCandidateError) throw new Error(modelCandidateError);
+          candidateLayers = [{
+            layerId: 'model-vision-ocr-r11',
+            evidenceId: args.evidenceId,
+            baseVersionId: args.versionId,
+            nodes: [{
+              targetId: 'model:vision-ocr:1',
+              parentId: null,
+              role: 'ocr_text',
+              label: 'Save Project',
+              bbox: [0.1, 0.2, 0.5, 0.3],
+              provenance: 'inferred',
+              confidence: 0.91,
+              evidenceRefs: ['frame-1'],
+              review: 'pending',
+            }],
+          }];
+          return { ...replayView(args.versionId), revision: 11, candidates: candidateLayers };
+        }
         case 'import_candidate_proposals': {
           if (importProposalError) throw new Error(importProposalError);
           candidateLayers = [{
@@ -506,6 +527,7 @@ const check = (condition, message) => {
 check(el('state').textContent === 'watching', 'initial capture status must render');
 check(el('pause').disabled === false && el('resume').disabled === true, 'watching controls must match state');
 check(el('import-candidates').disabled === true, 'model proposal import must wait for an opened project');
+check(el('generate-model-candidates').disabled === true, 'local model generation must wait for an opened project');
 check(el('autostart').checked === true && el('autostart').disabled === false, 'persisted autostart state must load into the checkbox');
 check(el('autostart-note').textContent === 'Enabled for this login account.', 'persisted autostart note must match enabled state');
 el('autostart').checked = false;
@@ -704,6 +726,7 @@ check(el('set-current-version').disabled === true, 'stored current version must 
 check(el('project-contract-list').children.length === 0, 'contract list must initially be empty');
 check(el('export-bundle').disabled === true, 'export must be disabled without an approved contract');
 check(el('import-candidates').disabled === false, 'opened project must enable model proposal import');
+check(el('generate-model-candidates').disabled === false, 'opened project must enable local model generation');
 
 el('project-revision').value = '1';
 await el('project-revision').trigger('change');
@@ -729,6 +752,17 @@ await acceptCandidate.trigger('click');
 await new Promise(resolve => setTimeout(resolve, 0));
 check(lastCall('review_project_candidate').args.decision === 'accepted', 'candidate accept must pass decision');
 check(el('candidate-list').children[0].children[1].textContent.includes('accepted'), 'candidate review must refresh state');
+
+await el('generate-model-candidates').trigger('click');
+check(lastCall('generate_model_candidates').args.evidenceId === 'ev_test' && lastCall('generate_model_candidates').args.versionId === 'v2', 'model generation must target selected evidence and version');
+check(el('candidate-status').textContent.includes('Generated 1 Vision OCR candidate(s) in revision 11; inferred provenance only.'), 'model generation must render inferred-only status');
+check(el('project-status').textContent.includes('Saved local model candidates in revision 11.'), 'model generation must report saved revision');
+check(el('candidate-list').children[0].children[1].textContent.includes('ocr_text') && el('candidate-list').children[0].children[1].textContent.includes('inferred') && el('candidate-list').children[0].children[1].textContent.includes('pending'), 'model output must render as pending inferred OCR candidate');
+modelCandidateError = 'local Vision OCR found no text candidates';
+await el('generate-model-candidates').trigger('click');
+check(el('candidate-status').textContent.includes('Model candidate generation rejected: Error: local Vision OCR found no text candidates'), 'model generation failure must render explicit error');
+check(el('generate-model-candidates').disabled === false, 'model generation failure must re-enable retry');
+modelCandidateError = '';
 
 await el('import-candidates').trigger('click');
 check(commandCount('import_candidate_proposals') === 0, 'blank proposal path must not invoke backend');

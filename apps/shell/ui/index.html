@@ -184,6 +184,7 @@
         <p>Local heuristic proposals stay separate from the observed base. Accept or reject each candidate explicitly.</p>
         <div class="actions" id="candidate-actions">
           <button id="generate-candidates" type="button" disabled>Generate Candidates</button>
+          <button id="generate-model-candidates" type="button" disabled>Generate Model Candidates</button>
         </div>
         <div class="node-row">
           <input id="candidate-file" type="text" placeholder="/path/to/candidate-proposals.json" aria-label="Candidate proposal JSON path">
@@ -403,6 +404,7 @@
     const createChildVersion = document.querySelector('#create-child-version');
     const feedbackStatus = document.querySelector('#feedback-status');
     const generateCandidates = document.querySelector('#generate-candidates');
+    const generateModelCandidates = document.querySelector('#generate-model-candidates');
     const candidateFile = document.querySelector('#candidate-file');
     const browseCandidateFile = document.querySelector('#browse-candidate-file');
     const importCandidates = document.querySelector('#import-candidates');
@@ -654,6 +656,7 @@
       feedbackDetails.value = '';
       feedbackStatus.textContent = '';
       generateCandidates.disabled = true;
+      generateModelCandidates.disabled = true;
       importCandidates.disabled = true;
       candidateFile.value = '';
       candidateStatus.textContent = '';
@@ -730,6 +733,7 @@
         `${contract.operation || 'no operation'} · target(s) ${contract.targetIds.join(', ') || 'none'}${contract.approvedBy ? ` · approved by ${contract.approvedBy}` : ''}`,
       )));
       generateCandidates.disabled = false;
+      generateModelCandidates.disabled = false;
       importCandidates.disabled = false;
       candidateStatus.textContent = '';
       renderProjectCandidates(view);
@@ -1495,6 +1499,25 @@
         candidateStatus.textContent = `Candidate generation rejected: ${error}`;
       } finally {
         generateCandidates.disabled = false;
+      }
+    });
+    generateModelCandidates.addEventListener('click', async () => {
+      if (!openedProjectDir || !latestReplay) return;
+      generateModelCandidates.disabled = true;
+      try {
+        const result = await tauri.core.invoke('generate_model_candidates', {
+          projectDir: openedProjectDir,
+          evidenceId: latestReplay.evidenceId,
+          versionId: latestReplay.selectedVersionId,
+        });
+        renderProjectReplay(result);
+        const count = result.candidates.reduce((total, layer) => total + layer.nodes.length, 0);
+        candidateStatus.textContent = `Generated ${count} Vision OCR candidate(s) in revision ${result.revision}; inferred provenance only.`;
+        projectStatus.textContent = `Saved local model candidates in revision ${result.revision}.`;
+      } catch (error) {
+        candidateStatus.textContent = `Model candidate generation rejected: ${error}`;
+      } finally {
+        generateModelCandidates.disabled = !openedProjectDir || !latestReplay;
       }
     });
     importCandidates.addEventListener('click', async () => {

@@ -2,8 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -1163,6 +1164,255 @@ fn generate_project_candidates_snapshot(
         .collect();
     ProjectStore::save(project_dir, &mut project.document, assets, now_ms)
         .map_err(|error| format!("candidate layer persistence failed: {error}"))?;
+    replay_project_snapshot(
+        project_dir,
+        Some(evidence_id.as_str()),
+        Some(version_id.as_str()),
+    )
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VisionOcrObservation {
+    text: String,
+    confidence: f64,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+fn vision_ocr_helper_path() -> Result<PathBuf, String> {
+    if let Some(override_path) = std::env::var_os("SUPERNOVA_VISION_OCR_HELPER")
+        && !override_path.is_empty()
+    {
+        return Ok(PathBuf::from(override_path));
+    }
+    let executable = std::env::current_exe()
+        .map_err(|error| format!("current executable path unavailable: {error}"))?;
+    let parent = executable
+        .parent()
+        .ok_or_else(|| "current executable has no parent directory".to_string())?;
+    Ok(parent.join("supernova-vision-ocr"))
+}
+
+fn read_helper_pipe(
+    mut pipe: impl Read + Send + 'static,
+) -> thread::JoinHandle<std::io::Result<Vec<u8>>> {
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        pipe.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    })
+}
+
+fn run_vision_ocr_helper(
+    helper_path: &Path,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<Vec<VisionOcrObservation>, String> {
+    if !helper_path.is_file() {
+        return Err(format!(
+            "local Vision OCR helper is unavailable: {}",
+            helper_path.display()
+        ));
+    }
+    let mut child = Command::new(helper_path)
+        .args([
+            "--rgba",
+            "-",
+            "--width",
+            &width.to_string(),
+            "--height",
+            &height.to_string(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("local Vision OCR helper failed to start: {error}"))?;
+    child
+        .stdin
+        .take()
+        .ok_or_else(|| "local Vision OCR helper stdin unavailable".to_string())?
+        .write_all(rgba)
+        .map_err(|error| format!("local Vision OCR helper input failed: {error}"))?;
+    let stdout = read_helper_pipe(
+        child
+            .stdout
+            .take()
+            .ok_or_else(|| "local Vision OCR helper stdout unavailable".to_string())?,
+    );
+    let stderr = read_helper_pipe(
+        child
+            .stderr
+            .take()
+            .ok_or_else(|| "local Vision OCR helper stderr unavailable".to_string())?,
+    );
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let status = loop {
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|error| format!("local Vision OCR helper wait failed: {error}"))?
+        {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("local Vision OCR helper timed out after 60 seconds".into());
+        }
+        thread::sleep(Duration::from_millis(25));
+    };
+    let stdout = stdout
+        .join()
+        .map_err(|_| "local Vision OCR stdout reader failed".to_string())?
+        .map_err(|error| format!("local Vision OCR stdout read failed: {error}"))?;
+    let stderr = stderr
+        .join()
+        .map_err(|_| "local Vision OCR stderr reader failed".to_string())?
+        .map_err(|error| format!("local Vision OCR stderr read failed: {error}"))?;
+    if !status.success() {
+        let detail = String::from_utf8_lossy(&stderr);
+        return Err(format!(
+            "local Vision OCR helper failed ({}): {}",
+            status,
+            detail.trim()
+        ));
+    }
+    if stdout.len() > 1024 * 1024 {
+        return Err("local Vision OCR output exceeds 1 MiB limit".into());
+    }
+    serde_json::from_slice(&stdout)
+        .map_err(|error| format!("local Vision OCR output JSON is invalid: {error}"))
+}
+
+fn vision_observations_to_candidates(
+    observations: Vec<VisionOcrObservation>,
+    primary_frame_id: &str,
+) -> Result<Vec<CandidateNode>, String> {
+    if observations.is_empty() {
+        return Err("local Vision OCR found no text candidates".into());
+    }
+    if observations.len() > 128 {
+        return Err("local Vision OCR returned more than 128 candidates".into());
+    }
+    observations
+        .into_iter()
+        .enumerate()
+        .map(|(index, observation)| {
+            let text = observation.text.trim();
+            if text.is_empty() || text.chars().count() > 512 {
+                return Err("local Vision OCR returned invalid text".into());
+            }
+            let values = [
+                observation.confidence,
+                observation.x,
+                observation.y,
+                observation.width,
+                observation.height,
+            ];
+            if values.iter().any(|value| !value.is_finite())
+                || !(0.0..=1.0).contains(&observation.confidence)
+                || observation.x < 0.0
+                || observation.y < 0.0
+                || observation.width <= 0.0
+                || observation.height <= 0.0
+                || observation.x + observation.width > 1.000_001
+                || observation.y + observation.height > 1.000_001
+            {
+                return Err(
+                    "local Vision OCR returned invalid candidate geometry or confidence".into(),
+                );
+            }
+            Ok(CandidateNode {
+                target_id: format!("model:vision-ocr:{}", index + 1),
+                parent_id: None,
+                role: "ocr_text".into(),
+                label: Some(text.to_owned()),
+                bbox: NormalizedRect::new(
+                    observation.x,
+                    observation.y,
+                    (observation.x + observation.width).min(1.0),
+                    (observation.y + observation.height).min(1.0),
+                )
+                .map_err(|error| error.to_string())?,
+                provenance: CandidateProvenance::Inferred,
+                confidence: observation.confidence,
+                evidence_refs: vec![primary_frame_id.to_owned()],
+                review: CandidateReview::Pending,
+            })
+        })
+        .collect()
+}
+
+fn generate_model_candidates_snapshot(
+    project_dir: &Path,
+    requested_evidence_id: Option<&str>,
+    requested_version_id: Option<&str>,
+    helper_path: &Path,
+    now_ms: i64,
+) -> Result<ProjectReplayView, String> {
+    let mut project = load_project_for_edit(project_dir)?;
+    let (evidence_id, version_id, base, reserved, frame_id, width, height, rgba) = {
+        let archived = selected_archived_evidence(&project, requested_evidence_id)?;
+        let evidence_id = archived.snapshot().evidence_id().clone();
+        let version_id = match requested_version_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            Some(version_id) => VersionId::new(version_id).map_err(|error| error.to_string())?,
+            None => archived
+                .versions()
+                .current_version_id()
+                .cloned()
+                .ok_or_else(|| "opened project evidence has no current version".to_string())?,
+        };
+        let base = archived
+            .versions()
+            .get(&version_id)
+            .cloned()
+            .ok_or_else(|| format!("project replay failed: unknown version: {version_id}"))?;
+        let reserved = reserved_user_ids(archived, &version_id);
+        let frame = archived
+            .snapshot()
+            .frames()
+            .iter()
+            .find(|frame| frame.frame_id == *archived.snapshot().primary_frame_id())
+            .ok_or_else(|| "primary frozen frame is unavailable".to_string())?;
+        let rgba = project
+            .assets
+            .get(&frame.asset_ref)
+            .cloned()
+            .ok_or_else(|| format!("primary frozen frame asset is missing: {}", frame.asset_ref))?;
+        (
+            evidence_id,
+            version_id,
+            base,
+            reserved,
+            frame.frame_id.as_str().to_owned(),
+            frame.width,
+            frame.height,
+            rgba,
+        )
+    };
+    let observations = run_vision_ocr_helper(helper_path, width, height, &rgba)?;
+    let nodes = vision_observations_to_candidates(observations, &frame_id)?;
+    let layer = CandidateLayer::new(&base, nodes, &reserved)
+        .map_err(|error| format!("vision model candidates rejected: {error}"))?;
+    let layer_id = format!("model-vision-ocr-r{}", project.revision + 1);
+    project
+        .document
+        .add_candidate_layer(layer_id, layer)
+        .map_err(|error| format!("vision candidate layer save failed: {error}"))?;
+    let assets = project
+        .assets
+        .into_iter()
+        .map(|(path, bytes)| ProjectAsset { path, bytes })
+        .collect();
+    ProjectStore::save(project_dir, &mut project.document, assets, now_ms)
+        .map_err(|error| format!("vision candidate save failed: {error}"))?;
     replay_project_snapshot(
         project_dir,
         Some(evidence_id.as_str()),
@@ -2517,6 +2767,22 @@ fn generate_project_candidates(
         project_dir_from_input(&project_dir)?,
         (!evidence_id.trim().is_empty()).then_some(evidence_id.as_str()),
         (!version_id.trim().is_empty()).then_some(version_id.as_str()),
+        current_unix_ms()?,
+    )
+}
+
+#[tauri::command]
+fn generate_model_candidates(
+    project_dir: String,
+    evidence_id: String,
+    version_id: String,
+) -> Result<ProjectReplayView, String> {
+    let helper_path = vision_ocr_helper_path()?;
+    generate_model_candidates_snapshot(
+        project_dir_from_input(&project_dir)?,
+        (!evidence_id.trim().is_empty()).then_some(evidence_id.as_str()),
+        (!version_id.trim().is_empty()).then_some(version_id.as_str()),
+        &helper_path,
         current_unix_ms()?,
     )
 }
@@ -3898,6 +4164,7 @@ fn main() {
             verify_project_history,
             import_project_bundle,
             generate_project_candidates,
+            generate_model_candidates,
             import_candidate_proposals,
             review_project_candidate,
             copy_export_markdown,
@@ -5034,6 +5301,71 @@ mod tests {
             ProjectStore::list_revisions(&project_dir).unwrap(),
             [1, 2, 3]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn model_candidates_from_vision_helper_stay_pending_inferred() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let state = frozen_state();
+        let temp = tempfile::tempdir().unwrap();
+        let project_dir = temp.path().join("vision-project");
+        save_project_snapshot(&state, &project_dir, 1_700_000_007_000).unwrap();
+        let helper = temp.path().join("fake-vision-ocr");
+        std::fs::write(
+            &helper,
+            "#!/bin/sh\ncat >/dev/null\nprintf '%s' '[{\"text\":\"Save Project\",\"confidence\":0.91,\"x\":0.1,\"y\":0.2,\"width\":0.3,\"height\":0.1}]'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let generated = generate_model_candidates_snapshot(
+            &project_dir,
+            None,
+            None,
+            &helper,
+            1_700_000_007_100,
+        )
+        .unwrap();
+        assert_eq!(generated.revision, 2);
+        assert_eq!(generated.candidates.len(), 1);
+        assert_eq!(generated.candidates[0].layer_id, "model-vision-ocr-r2");
+        let candidate = &generated.candidates[0].nodes[0];
+        assert_eq!(candidate.target_id, "model:vision-ocr:1");
+        assert_eq!(candidate.role, "ocr_text");
+        assert_eq!(candidate.label.as_deref(), Some("Save Project"));
+        assert_eq!(candidate.provenance, "inferred");
+        assert_eq!(candidate.review, "pending");
+        assert_eq!(candidate.bbox[..3], [0.1, 0.2, 0.4]);
+        assert!((candidate.bbox[3] - 0.3).abs() < 1e-12);
+        assert_eq!(candidate.evidence_refs.len(), 1);
+        assert_eq!(generated.structure.nodes.len(), 1);
+        assert_eq!(ProjectStore::list_revisions(&project_dir).unwrap(), [1, 2]);
+
+        let run_failure = |body: &str| {
+            std::fs::write(&helper, format!("#!/bin/sh\ncat >/dev/null\n{body}\n")).unwrap();
+            generate_model_candidates_snapshot(&project_dir, None, None, &helper, 1_700_000_007_200)
+                .unwrap_err()
+        };
+        assert!(run_failure("printf '[]'").contains("found no text candidates"));
+        assert!(run_failure("printf 'not-json'").contains("output JSON is invalid"));
+        assert!(run_failure("exit 7").contains("failed (exit status: 7)"));
+        let too_many = serde_json::to_string(&vec![
+            serde_json::json!({
+                "text": "x", "confidence": 0.5,
+                "x": 0.1, "y": 0.1, "width": 0.2, "height": 0.2
+            });
+            129
+        ])
+        .unwrap();
+        assert!(run_failure(&format!("printf '%s' '{too_many}'")).contains("more than 128"));
+        assert!(
+            run_failure(
+                "printf '%s' '[{\"text\":\"bad\",\"confidence\":0.5,\"x\":0.9,\"y\":0.1,\"width\":0.2,\"height\":0.2}]'"
+            )
+            .contains("invalid candidate geometry")
+        );
+        assert_eq!(ProjectStore::list_revisions(&project_dir).unwrap(), [1, 2]);
     }
 
     #[test]
