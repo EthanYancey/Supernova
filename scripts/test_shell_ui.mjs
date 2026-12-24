@@ -543,7 +543,9 @@ check(el('pause').textContent === '暂停' && storage.get('supernova.ui.language
 el('ui-language').value = 'en';
 await el('ui-language').trigger('change');
 check(el('pause').textContent === 'Pause' && document.documentElement.lang === 'en', 'English language must restore source copy');
-context.applyLanguage('zh-CN');
+check(context.translateDynamicMessage('Saved revision 2: 4 asset(s)').startsWith('已保存版本 2'), 'dynamic success status must localize to Chinese');
+check(context.translateDynamicMessage('Save rejected: disk full') === '保存被拒绝：disk full', 'dynamic rejection prefix must localize while preserving technical detail');
+context.applyLanguage('en');
 check(el('import-candidates').disabled === true, 'model proposal import must wait for an opened project');
 check(el('generate-model-candidates').disabled === true, 'local model generation must wait for an opened project');
 check(el('autostart').checked === true && el('autostart').disabled === false, 'persisted autostart state must load into the checkbox');

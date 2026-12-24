@@ -1761,8 +1761,67 @@
       'Start Supernova at login': '登录时启动 Supernova',
       'Draft': '草稿', 'Accepted': '已接受', 'Rejected': '已拒绝',
     };
+    const ZH_STATUS_PREFIX = {
+      'Save': '保存', 'Open': '打开', 'Import': '导入', 'Version replay': '版本回放',
+      'Version switch': '版本切换', 'Version status update': '版本状态更新', 'Evidence replay': '证据回放',
+      'Revision restore': '版本恢复', 'Project verification': '项目校验', 'Comparison': '比较',
+      'Editor load': '编辑器载入', 'Candidate generation': '候选生成', 'Model candidate generation': '模型候选生成',
+      'Candidate proposal import': '候选清单导入', 'Child version': '子版本创建', 'Draft': '草稿',
+      'Draft save': '草稿保存', 'Approval': '合同批准', 'Export': '导出', 'Export verification': '导出校验',
+      'Clipboard copy': '剪贴板复制', 'Release verification': '发布校验', 'Mask paint': 'Mask 绘制',
+      'Mask reset': 'Mask 重置', 'Alpha edit': 'Alpha 编辑', 'Rename': '重命名', 'Edit': '编辑',
+      'Undo unavailable': '无法撤销', 'Redo unavailable': '无法重做', 'Merge': '合并', 'Split': '拆分',
+      'Candidate review': '候选审核', 'Mask preview unavailable': 'Mask 预览不可用',
+    };
+    function translateDynamicMessage(text) {
+      const value = String(text);
+      const rejected = /^(.+?) rejected: (.*)$/s.exec(value);
+      if (rejected && ZH_STATUS_PREFIX[rejected[1]]) return `${ZH_STATUS_PREFIX[rejected[1]]}被拒绝：${rejected[2]}`;
+      const unavailable = /^(.+?) unavailable: (.*)$/s.exec(value);
+      if (unavailable && ZH_STATUS_PREFIX[unavailable[1]]) return `${ZH_STATUS_PREFIX[unavailable[1]]}：${unavailable[2]}`;
+      const rules = [
+        [/^(\d+) frame\(s\), (\d+) byte\(s\) in memory$/, '$1 帧，内存 $2 字节'],
+        [/^Selected (directory|JSON file|public key|artifact): (.*)$/, '已选择$1：$2'],
+        [/^Path selection canceled; existing path kept\.$/, '已取消选择，保留原路径。'],
+        [/^Path selection canceled; no path set\.$/, '已取消选择，未设置路径。'],
+        [/^Path picker unavailable: (.*)$/, '路径选择器不可用：$1'],
+        [/^Frozen (.*): (\d+) frame\(s\), (\d+) observed object\(s\), (\d+) unknown region\(s\), (\d+) asset\(s\)\..*$/, '已冻结 $1：$2 帧、$3 个观察对象、$4 个未知区、$5 个资产。仅在内存保留。'],
+        [/^Saved revision (\d+): (.*)$/, '已保存版本 $1：$2'],
+        [/^Opened revision (\d+) read-only: (.*)\.$/, '已只读打开版本 $1：$2。'],
+        [/^Imported bundle as revision (\d+): (.*)\.$/, '已导入 Bundle 为新版本 $1：$2。'],
+        [/^Restored revision (\d+) as revision (\d+)\.$/, '已将版本 $1 恢复为版本 $2。'],
+        [/^Verified (\d+) revision\(s\) through latest (\d+): (.*)$/, '已校验 $1 个版本，最新 $2：$3'],
+        [/^Generated (\d+) inferred candidate\(s\) in revision (\d+);.*$/, '已在版本 $2 生成 $1 个推断候选；observed 基础未改变。'],
+        [/^Generated (\d+) Vision OCR candidate\(s\) in revision (\d+);.*$/, '已在版本 $2 生成 $1 个 Vision OCR 候选；仅 inferred。'],
+        [/^Saved (?:inferred candidate layer|local model candidates|imported model candidates) in revision (\d+)\.$/, '已保存候选层至版本 $1。'],
+        [/^Imported model candidate proposals \((\d+) total candidate\(s\)\) in revision (\d+)\.$/, '已在版本 $2 导入 $1 个模型候选。'],
+        [/^Created child version (.*) from (.*) in revision (\d+)\.$/, '已从 $2 在版本 $3 创建子版本 $1。'],
+        [/^Saved candidate review in revision (\d+)\.$/, '候选审核已保存至版本 $1。'],
+        [/^Enter (.*)$/, '请输入$1'],
+      ];
+      for (const [pattern, replacement] of rules) if (pattern.test(value)) return value.replace(pattern, replacement);
+      return value;
+    }
+    let currentLanguage = 'zh-CN';
+    function localizeDynamicElement(element) {
+      if (currentLanguage !== 'zh-CN' || !element) return;
+      const current = element.textContent;
+      if (element._i18nDynamicSource && current !== element._i18nDynamicSource && current !== translateDynamicMessage(element._i18nDynamicSource)) return;
+      const translated = translateDynamicMessage(current);
+      if (translated === current) return;
+      if (!element._i18nDynamicSource) element._i18nDynamicSource = current;
+      element.textContent = translated;
+    }
+    const dynamicObserver = typeof MutationObserver === 'undefined' ? null : new MutationObserver(records => {
+      for (const record of records) {
+        if (record.target.nodeType === 3) localizeDynamicElement(record.target.parentElement);
+        else localizeDynamicElement(record.target);
+      }
+    });
+    if (dynamicObserver) dynamicObserver.observe(document.body, { subtree: true, childList: true, characterData: true });
     function applyLanguage(language) {
       const selected = language === 'en' ? 'en' : 'zh-CN';
+      currentLanguage = selected;
       document.documentElement.lang = selected;
       uiLanguage.value = selected;
       for (const element of document.querySelectorAll('button, h1, h2, h3, p, small, option, label')) {
@@ -1770,6 +1829,10 @@
         if (!element._i18nSource && Object.hasOwn(EN_TO_ZH, current)) element._i18nSource = current;
         const source = element._i18nSource;
         if (source) element.textContent = selected === 'zh-CN' ? EN_TO_ZH[source] : source;
+      }
+      for (const element of document.querySelectorAll('p, small, pre')) {
+        if (element._i18nDynamicSource) element.textContent = selected === 'zh-CN' ? translateDynamicMessage(element._i18nDynamicSource) : element._i18nDynamicSource;
+        else if (selected === 'zh-CN') localizeDynamicElement(element);
       }
       try { window.localStorage.setItem('supernova.ui.language', selected); } catch (_) {}
     }
