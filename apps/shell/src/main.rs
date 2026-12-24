@@ -157,11 +157,30 @@ fn sync_tray_state(
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CaptureAction {
     Pause,
     Resume,
     Clear,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TrayMenuCommand {
+    Action(CaptureAction),
+    Show,
+    Quit,
+    Ignore,
+}
+
+fn tray_menu_command(id: &str) -> TrayMenuCommand {
+    match id {
+        "tray-pause" => TrayMenuCommand::Action(CaptureAction::Pause),
+        "tray-resume" => TrayMenuCommand::Action(CaptureAction::Resume),
+        "tray-clear" => TrayMenuCommand::Action(CaptureAction::Clear),
+        "tray-show" => TrayMenuCommand::Show,
+        "tray-quit" => TrayMenuCommand::Quit,
+        _ => TrayMenuCommand::Ignore,
+    }
 }
 
 fn apply_action(
@@ -225,25 +244,20 @@ impl TrayHandles {
             .menu(&menu)
             .icon(tray_icon("watching"))
             .tooltip(tray_tooltip("watching"))
-            .on_menu_event(|app, event| match event.id().as_ref() {
-                "tray-pause" | "tray-resume" | "tray-clear" => {
-                    let action = match event.id().as_ref() {
-                        "tray-pause" => CaptureAction::Pause,
-                        "tray-resume" => CaptureAction::Resume,
-                        _ => CaptureAction::Clear,
-                    };
+            .on_menu_event(|app, event| match tray_menu_command(event.id().as_ref()) {
+                TrayMenuCommand::Action(action) => {
                     let state = app.state::<ShellState>();
                     let _ = apply_action(app, &state, action);
                 }
-                "tray-show" => {
+                TrayMenuCommand::Show => {
                     if let Some(window) = app.get_webview_window("main") {
                         let _ = window.unminimize();
                         let _ = window.show();
                         let _ = window.set_focus();
                     }
                 }
-                "tray-quit" => app.exit(0),
-                _ => {}
+                TrayMenuCommand::Quit => app.exit(0),
+                TrayMenuCommand::Ignore => {}
             })
             .build(app)?;
         Ok(Self {
@@ -6574,6 +6588,25 @@ mod tests {
             selected_path_string(FilePath::Path(invalid)).unwrap_err(),
             "selected path is not valid UTF-8"
         );
+    }
+
+    #[test]
+    fn tray_menu_ids_dispatch_to_expected_commands() {
+        assert_eq!(
+            tray_menu_command("tray-pause"),
+            TrayMenuCommand::Action(CaptureAction::Pause)
+        );
+        assert_eq!(
+            tray_menu_command("tray-resume"),
+            TrayMenuCommand::Action(CaptureAction::Resume)
+        );
+        assert_eq!(
+            tray_menu_command("tray-clear"),
+            TrayMenuCommand::Action(CaptureAction::Clear)
+        );
+        assert_eq!(tray_menu_command("tray-show"), TrayMenuCommand::Show);
+        assert_eq!(tray_menu_command("tray-quit"), TrayMenuCommand::Quit);
+        assert_eq!(tray_menu_command("unknown"), TrayMenuCommand::Ignore);
     }
 
     #[test]
