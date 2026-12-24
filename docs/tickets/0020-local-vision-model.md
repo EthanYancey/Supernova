@@ -31,4 +31,5 @@
 - Rust 壳新增 `generate_model_candidates` 与相邻助手发现（`SUPERNOVA_VISION_OCR_HELPER` 仅作测试覆盖），60 秒超时、stdout/stderr 并发读取、非零退出/非法输出/空结果/超量/非法几何显式拒绝；生成独立 `model-vision-ocr-rN` Pending inferred 层并保存 revision。
 - 真实 helper 对 640×240 合成文字图输出 `Save Project`、confidence `1` 与有效 bbox；Rust 集成回归用假助手验证映射和所有失败路径不写盘。UI 180 断言、Rust 202、发布 36、格式及 macOS/Windows 严格 Clippy 通过。
 - macOS 打包脚本已编译并安装 `supernova-vision-ocr` 到 app `Contents/MacOS` 并随 deep codesign；其他平台没有助手时显式报不可用。
-- 复验发现 Vision 服务偶发 `GenericObjCError`，单次成功后的后续调用也可能瞬时失败；助手对 `VNImageRequestHandler.perform` 增加最多 3 次重试（1s/2s 退避），错误输出保留底层描述。重建后连续两次真实 OCR 均识别 `Save Project`。
+- 复验发现旧 `VNRecognizeTextRequest` CLI 路径偶发 `GenericObjCError` / `CVPixelBuffer` 失败；延长重试也未解决，不能作为稳定实现。
+- 已改为 VisionKit `ImageAnalyzer(.text)` + IOSurface-backed BGRA `CVPixelBuffer`：RGBA 入参在内存转换，不走非 IOSurface CGImage。分析结果按行输出 transcript，最多 128 条/每条 512 字符；无逐行 bbox 与校准置信度，因此 bbox 固定整帧、confidence 固定中性 `0.5`，provenance 仍为 Pending inferred。同一 helper 连续 5 次真实识别 `Save Project` 均通过。

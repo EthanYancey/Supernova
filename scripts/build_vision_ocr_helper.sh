@@ -9,7 +9,7 @@ if ! command -v swiftc >/dev/null 2>&1; then
   exit 2
 fi
 mkdir -p "$output_dir"
-swiftc -O -framework CoreGraphics -framework Vision -framework Foundation \
+swiftc -O -parse-as-library -framework CoreGraphics -framework CoreVideo -framework VisionKit -framework Foundation \
   "$repo_root/apps/vision-ocr-helper/main.swift" -o "$output"
 chmod 755 "$output"
 echo "Built Vision OCR helper: $output"
