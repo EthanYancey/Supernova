@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Supernova Capture</title>
+  <title>Supernova 捕获</title>
   <style>
     :root { color-scheme: light dark; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
     body { margin: 0; padding: 24px; background: #10131a; color: #f4f7fb; }
@@ -340,9 +340,9 @@
       </div>
     </section>
     <section id="settings">
-      <label><input id="autostart" type="checkbox" disabled> Start Supernova at login</label>
+      <label><input id="autostart" type="checkbox" disabled> <span id="autostart-label">Start Supernova at login</span></label>
       <small id="autostart-note">Off by default. Changes only when you toggle this setting.</small>
-      <label style="margin-top: 12px">Interface language
+      <label style="margin-top: 12px"><span id="language-label">Interface language</span>
         <select id="ui-language" aria-label="Interface language">
           <option value="zh-CN">简体中文</option>
           <option value="en">English</option>
@@ -1759,6 +1759,10 @@
       'Copy Task Markdown': '复制任务 Markdown',
       'Offline Update Verification': '离线更新校验', 'Verify Release': '校验发布',
       'Start Supernova at login': '登录时启动 Supernova',
+      'Save writes the frozen frames, observed structure, correction layer, and derived masks only when clicked. Open reloads a saved revision for read-only replay without re-running screen capture.': '仅在点击时保存冻结帧、观察结构、修正层和派生 Mask。打开项目会只读回放已保存版本，不重新采集屏幕。',
+      'Verify a signed release manifest and artifact locally. This does not download or install anything.': '在本地校验已签发布清单和产物；不会下载或安装任何内容。',
+      'Off by default. Changes only when you toggle this setting.': '默认关闭。只有切换此设置时才会更改。',
+      'Interface language': '界面语言',
       'Draft': '草稿', 'Accepted': '已接受', 'Rejected': '已拒绝',
       'Inspect': '检查', 'Locate': '定位', 'Activate': '激活', 'Toggle': '切换',
       'Set value': '设置值', 'Select': '选择', 'Scroll': '滚动', 'Drag': '拖拽', 'Annotate': '标注',
@@ -1926,7 +1930,7 @@
       currentLanguage = selected;
       document.documentElement.lang = selected;
       uiLanguage.value = selected;
-      for (const element of document.querySelectorAll('input, select, button')) {
+      for (const element of document.querySelectorAll('input, select, button, section, ul, canvas, div')) {
         element._i18nAttrs = element._i18nAttrs || {};
         for (const attr of ['placeholder', 'aria-label']) {
           const current = element.getAttribute(attr);
@@ -1935,7 +1939,7 @@
           if (source) element.setAttribute(attr, selected === 'zh-CN' ? EN_ATTR_TO_ZH[source] : source);
         }
       }
-      for (const element of document.querySelectorAll('button, h1, h2, h3, p, small, option, label')) {
+      for (const element of document.querySelectorAll('button, h1, h2, h3, p, small, option, label, span')) {
         const current = element.textContent;
         if (!element._i18nSource && Object.hasOwn(EN_TO_ZH, current)) element._i18nSource = current;
         const source = element._i18nSource;
@@ -1946,6 +1950,7 @@
         else if (selected === 'zh-CN') localizeDynamicElement(element);
       }
       try { window.localStorage.setItem('supernova.ui.language', selected); } catch (_) {}
+      document.title = selected === 'zh-CN' ? 'Supernova 捕获' : 'Supernova Capture';
     }
     uiLanguage.addEventListener('change', () => applyLanguage(uiLanguage.value));
     function initialLanguage() {
