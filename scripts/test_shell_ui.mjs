@@ -89,6 +89,7 @@ for (const match of html.matchAll(/\bid="([^"]+)"/g)) {
 }
 
 const document = {
+  documentElement: { lang: 'zh-CN' },
   querySelector(selector) {
     assert.ok(selector.startsWith('#'), `unsupported selector: ${selector}`);
     const element = elements.get(selector.slice(1));
@@ -97,6 +98,10 @@ const document = {
   },
   createElement(tagName) {
     return tagName.toLowerCase() === 'canvas' ? new MockCanvas(tagName) : new MockElement(tagName);
+  },
+  querySelectorAll(selector) {
+    const tags = selector.split(',').map(tag => tag.trim().toLowerCase());
+    return [...elements.values()].filter(element => tags.includes(element.tagName.toLowerCase()));
   },
 };
 
@@ -504,9 +509,14 @@ const tauri = {
   event: { listen() {} },
 };
 
+const storage = new Map();
+const localStorage = {
+  getItem(key) { return storage.has(key) ? storage.get(key) : null; },
+  setItem(key, value) { storage.set(key, String(value)); },
+};
 const context = vm.createContext({
   document,
-  window: { __TAURI__: tauri },
+  window: { __TAURI__: tauri, localStorage },
   console,
   Image: MockImage,
   Promise,
@@ -526,6 +536,14 @@ const check = (condition, message) => {
 
 check(el('state').textContent === 'watching', 'initial capture status must render');
 check(el('pause').disabled === false && el('resume').disabled === true, 'watching controls must match state');
+check(document.documentElement.lang === 'zh-CN' && el('ui-language').value === 'zh-CN', 'UI language must default to Simplified Chinese');
+el('pause').textContent = 'Pause';
+context.applyLanguage('zh-CN');
+check(el('pause').textContent === '暂停' && storage.get('supernova.ui.language') === 'zh-CN', 'Chinese language must translate controls and persist');
+el('ui-language').value = 'en';
+await el('ui-language').trigger('change');
+check(el('pause').textContent === 'Pause' && document.documentElement.lang === 'en', 'English language must restore source copy');
+context.applyLanguage('zh-CN');
 check(el('import-candidates').disabled === true, 'model proposal import must wait for an opened project');
 check(el('generate-model-candidates').disabled === true, 'local model generation must wait for an opened project');
 check(el('autostart').checked === true && el('autostart').disabled === false, 'persisted autostart state must load into the checkbox');

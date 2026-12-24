@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -342,6 +342,12 @@
     <section id="settings">
       <label><input id="autostart" type="checkbox" disabled> Start Supernova at login</label>
       <small id="autostart-note">Off by default. Changes only when you toggle this setting.</small>
+      <label style="margin-top: 12px">Interface language
+        <select id="ui-language" aria-label="Interface language">
+          <option value="zh-CN">简体中文</option>
+          <option value="en">English</option>
+        </select>
+      </label>
     </section>
     <section id="release-verification" aria-label="Offline update verification">
       <h2>Offline Update Verification</h2>
@@ -436,6 +442,7 @@
     const exportClipboard = document.querySelector('#export-clipboard');
     const autostart = document.querySelector('#autostart');
     const autostartNote = document.querySelector('#autostart-note');
+    const uiLanguage = document.querySelector('#ui-language');
     const releaseManifest = document.querySelector('#release-manifest');
     const browseReleaseManifest = document.querySelector('#browse-release-manifest');
     const releasePublicKey = document.querySelector('#release-public-key');
@@ -1726,6 +1733,55 @@
         verifyReleaseUpdateButton.disabled = false;
       }
     });
+    const EN_TO_ZH = {
+      'Supernova Capture': 'Supernova 捕获',
+      'Local screen evidence only. Sensitive surfaces pause capture before pixels are read.': '仅使用本地屏幕证据。敏感界面会在读取像素前暂停采集。',
+      'Pause': '暂停', 'Resume': '恢复', 'Clear': '清除', 'Freeze': '冻结',
+      'Local Project': '本地项目',
+      'Save Project': '保存项目', 'Open Project': '打开项目', 'Import Bundle': '导入 Bundle',
+      'Browse': '浏览...', 'Opened Project · Read Only': '已打开项目 · 只读',
+      'Restore Revision': '恢复版本', 'Verify Project': '校验项目', 'Current Version': '当前版本',
+      'Make Current': '设为当前', 'Set Status': '设置状态', 'Compare': '比较',
+      'Load Into Editor': '载入编辑器', 'Create Child Version': '创建子版本',
+      'Generate Candidates': '生成候选', 'Generate Model Candidates': '生成模型候选',
+      'Import Model JSON': '导入模型 JSON', 'Observed Structure': '观察结构',
+      'Derived Mask Alpha Edit': '派生 Mask Alpha 编辑', 'Apply Alpha': '应用 Alpha',
+      'Reset Mask': '重置 Mask', 'Rename': '重命名', 'Set Role': '设置角色',
+      'Set State': '设置状态', 'Set Parent': '设置父级', 'Set Z': '设置 Z',
+      'Add Note': '添加备注', 'Set Geometry': '设置几何',
+      'Exclude Node': '排除节点', 'Include Node': '包含节点',
+      'Undo Last Correction': '撤销上次修正', 'Redo Correction': '重做修正',
+      'Merge': '合并', 'Split Selected': '拆分所选',
+      'Inferred Candidate Layers': '推断候选层', 'Task Contract': '任务合同',
+      'Preview Draft': '预览草稿', 'Save Draft': '保存草稿',
+      'Approve & Save': '批准并保存', 'Portable Export': '便携导出',
+      'Export Bundle': '导出 Bundle', 'Verify Export': '校验导出',
+      'Copy Task Markdown': '复制任务 Markdown',
+      'Offline Update Verification': '离线更新校验', 'Verify Release': '校验发布',
+      'Start Supernova at login': '登录时启动 Supernova',
+      'Draft': '草稿', 'Accepted': '已接受', 'Rejected': '已拒绝',
+    };
+    function applyLanguage(language) {
+      const selected = language === 'en' ? 'en' : 'zh-CN';
+      document.documentElement.lang = selected;
+      uiLanguage.value = selected;
+      for (const element of document.querySelectorAll('button, h1, h2, h3, p, small, option, label')) {
+        const current = element.textContent;
+        if (!element._i18nSource && Object.hasOwn(EN_TO_ZH, current)) element._i18nSource = current;
+        const source = element._i18nSource;
+        if (source) element.textContent = selected === 'zh-CN' ? EN_TO_ZH[source] : source;
+      }
+      try { window.localStorage.setItem('supernova.ui.language', selected); } catch (_) {}
+    }
+    uiLanguage.addEventListener('change', () => applyLanguage(uiLanguage.value));
+    function initialLanguage() {
+      try {
+        const stored = window.localStorage.getItem('supernova.ui.language');
+        if (stored === 'zh-CN' || stored === 'en') return stored;
+      } catch (_) {}
+      return 'zh-CN';
+    }
+    applyLanguage(initialLanguage());
     function autostartDescription(enabled) {
       return enabled ? 'Enabled for this login account.' : 'Off. Supernova will not start at login.';
     }
