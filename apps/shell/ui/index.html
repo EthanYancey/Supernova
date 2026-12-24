@@ -693,7 +693,7 @@
       projectRevision.replaceChildren(...view.availableRevisions.map(revision => {
         const option = document.createElement('option');
         option.value = String(revision);
-        option.textContent = `Revision ${revision}${revision === view.revision ? ' · current' : ''}`;
+        setDynamicText(option, `Revision ${revision}${revision === view.revision ? ' · current' : ''}`);
         return option;
       }));
       projectRevision.value = String(view.revision);
@@ -705,14 +705,14 @@
       projectEvidence.replaceChildren(...view.availableEvidences.map(evidence => {
         const option = document.createElement('option');
         option.value = evidence.evidenceId;
-        option.textContent = `${evidence.evidenceId} · ${evidence.frames} frame(s) · ${evidence.versions} version(s)${evidence.isLatest ? ' · latest' : ''}`;
+        setDynamicText(option, `${evidence.evidenceId} · ${evidence.frames} frame(s) · ${evidence.versions} version(s)${evidence.isLatest ? ' · latest' : ''}`);
         return option;
       }));
       projectEvidence.value = view.evidenceId;
       projectVersion.replaceChildren(...view.availableVersions.map(version => {
         const option = document.createElement('option');
         option.value = version.versionId;
-        option.textContent = `${version.versionId} · depth ${version.depth} · ${version.status}${version.isCurrent ? ' · current' : ''}`;
+        setDynamicText(option, `${version.versionId} · depth ${version.depth} · ${version.status}${version.isCurrent ? ' · current' : ''}`);
         return option;
       }));
       projectVersion.value = view.selectedVersionId;
@@ -756,13 +756,13 @@
       exportContract.replaceChildren(...approvedContracts.map(contract => {
         const option = document.createElement('option');
         option.value = contract.taskId;
-        option.textContent = `${contract.taskId} · ${contract.goal || 'no goal'}`;
+        setDynamicText(option, `${contract.taskId} · ${contract.goal || 'no goal'}`);
         return option;
       }));
       const annotatedOptions = [];
       const autoAnnotated = document.createElement('option');
       autoAnnotated.value = '';
-      autoAnnotated.textContent = 'Auto: first target crop';
+      setDynamicText(autoAnnotated, 'Auto: first target crop');
       annotatedOptions.push(autoAnnotated);
       const seenAnnotatedRefs = new Set();
       for (const node of view.structure.nodes) {
@@ -771,7 +771,7 @@
           seenAnnotatedRefs.add(ref);
           const option = document.createElement('option');
           option.value = ref;
-          option.textContent = `${node.label || node.targetId} ${kind} · ${ref}`;
+          setDynamicText(option, `${node.label || node.targetId} ${kind} · ${ref}`);
           annotatedOptions.push(option);
         }
       }
@@ -864,7 +864,7 @@
       maskSelect.replaceChildren(...masks.map(mask => {
         const option = document.createElement('option');
         option.value = mask.sourceRef;
-        option.textContent = `${mask.sourceRef} (${mask.width}×${mask.height}, ${mask.changedPixels} changed)`;
+        setDynamicText(option, `${mask.sourceRef} (${mask.width}×${mask.height}, ${mask.changedPixels} changed)`);
         return option;
       }));
       if (masks.some(mask => mask.sourceRef === previousSelection)) {
@@ -1054,7 +1054,7 @@
         renameTarget.replaceChildren(...allTargets.map(node => {
           const option = document.createElement('option');
           option.value = node.targetId;
-          option.textContent = `${node.label || node.role || node.targetId} · ${node.provenance}`;
+          setDynamicText(option, `${node.label || node.role || node.targetId} · ${node.provenance}`);
           return option;
         }));
         syncSelectedNodeEditor();
@@ -1847,12 +1847,64 @@
         [/^Imported model candidate proposals \((\d+) total candidate\(s\)\) in revision (\d+)\.$/, '已在版本 $2 导入 $1 个模型候选。'],
         [/^Created child version (.*) from (.*) in revision (\d+)\.$/, '已从 $2 在版本 $3 创建子版本 $1。'],
         [/^Saved candidate review in revision (\d+)\.$/, '候选审核已保存至版本 $1。'],
+        [/^(Accepted|Rejected) (.*) in (.*) at revision (\d+)\.$/, '$1：$2（$3，版本 $4）。'],
+        [/^Revision (\d+) · (.*) · evidence (.*)$/, '版本 $1 · 项目 $2 · 证据 $3'],
+        [/^Revision (\d+) · current$/, '版本 $1 · 当前'],
+        [/^Revision (\d+)$/, '版本 $1'],
+        [/^(.+) · (\d+) frame\(s\) · (\d+) version\(s\) · latest$/, '$1 · $2 帧 · $3 个版本 · 最新'],
+        [/^(.+) · (\d+) frame\(s\) · (\d+) version\(s\)$/, '$1 · $2 帧 · $3 个版本'],
+        [/^(.+) · depth (\d+) · (draft|accepted|rejected) · current$/, '$1 · 深度 $2 · $3 · 当前'],
+        [/^(.+) · depth (\d+) · (draft|accepted|rejected)$/, '$1 · 深度 $2 · $3'],
+        [/^(.+) \((\d+)×(\d+), (\d+) changed\)$/, '$1（$2×$3，$4 个变更）'],
+        [/^Viewing (.*) of (\d+) \(stored current (.*)\) · (.*) · (.*) · generated at (\d+) ms$/, '正在查看 $1（共 $2 个版本，存储当前 $3）· $4 · $5 · 生成于 $6 ms'],
+        [/^Save another version to compare\.$/, '保存另一个版本后即可比较。'],
+        [/^Auto: first target crop$/, '自动：首个目标 crop'],
+        [/^Viewing version (.*) read-only: (.*)\.$/, '只读查看版本 $1：$2。'],
+        [/^Set (.*) as the current version in revision (\d+)\.$/, '已在版本 $2 将 $1 设为当前版本。'],
+        [/^Set (.*) status to (.*) in revision (\d+)\.$/, '已在版本 $3 将 $1 状态设为 $2。'],
+        [/^Viewing evidence (.*) read-only\.$/, '只读查看证据 $1。'],
+        [/^Editing saved (.*) version (.*) in memory \((\d+) node\(s\)\)\..*$/, '正在内存中编辑已保存证据 $1 的版本 $2（$3 个节点）。'],
+        [/^Loaded (.*) into the in-memory editor\.$/, '已将 $1 载入内存编辑器。'],
+        [/^Draft (.*) is complete and ready for approval: (.*)$/, '草稿 $1 已完整，可批准：$2'],
+        [/^Draft (.*) requires clarification: (.*)$/, '草稿 $1 需要澄清：$2'],
+        [/^Saved draft (.*) in revision (\d+)\.$/, '草稿 $1 已保存至版本 $2。'],
+        [/^Saved contract draft (.*) in revision (\d+)\.$/, '合同草稿 $1 已保存至版本 $2。'],
+        [/^Approved (.*) and saved revision (\d+)\.$/, '已批准 $1 并保存版本 $2。'],
+        [/^Saved approved contract (.*) in revision (\d+)\.$/, '已保存批准合同 $1 至版本 $2。'],
+        [/^Exported (.*) from revision (\d+) to (.*)$/, '已将 $2 的 $1 导出至 $3'],
+        [/^Verified (\d+) file\(s\) for (.*) · (.*) · (.*)$/, '已校验 $1 个文件：任务 $2 · 证据 $3 · $4'],
+        [/^Verified Supernova (.*) for (.*) \((.*)\); update (.*) is newer than current (.*)\..*$/, '已验证 Supernova $1（$3 / $2）：更新 $4 高于当前 $5。'],
+        [/^Verified Supernova (.*) for (.*) \((.*)\); no newer version.*$/, '已验证 Supernova $1（$3 / $2）：没有高于当前版本的新版本。'],
+        [/^Selected (.*) for editing\.$/, '已选择 $1 进行编辑。'],
+        [/^Renamed (.*); correction stored as user_provided.*$/, '已重命名 $1；修正以 user_provided 存入独立修正层。'],
+        [/^Updated role for (.*) as user_provided\.$/, '已更新 $1 的角色为 user_provided。'],
+        [/^Updated state for (.*) as user_provided\.$/, '已更新 $1 的状态为 user_provided。'],
+        [/^Updated parent for (.*) as user_provided\.$/, '已更新 $1 的父级为 user_provided。'],
+        [/^Updated Z order for (.*) as user_provided\.$/, '已更新 $1 的 Z 顺序为 user_provided。'],
+        [/^Added note to (.*)\.$/, '已为 $1 添加备注。'],
+        [/^Updated normalized geometry for (.*) as user_provided\.$/, '已更新 $1 的归一化几何为 user_provided。'],
+        [/^Updated exclusion for (.*)\.$/, '已更新 $1 的排除状态。'],
+        [/^Undid the last structural correction\.$/, '已撤销上次结构修正。'],
+        [/^Redid the last undone structural correction\.$/, '已重做上次撤销的结构修正。'],
+        [/^Merged selected targets into a user_provided derived group\.$/, '已将所选目标合并为 user_provided 派生组。'],
+        [/^Split selected target into user_provided derived targets\.$/, '已将所选目标拆分为 user_provided 派生目标。'],
+        [/^Autostart status unavailable: (.*)$/, '无法读取自启动状态：$1'],
+        [/^Autostart change failed: (.*)$/, '自启动修改失败：$1'],
+        [/^Enabled for this login account\.$/, '已为当前登录账户启用。'],
+        [/^Off\. Supernova will not start at login\.$/, '关闭。Supernova 不会在登录时启动。'],
         [/^Enter (.*)$/, '请输入$1'],
       ];
       for (const [pattern, replacement] of rules) if (pattern.test(value)) return value.replace(pattern, replacement);
       return value;
     }
     let currentLanguage = 'zh-CN';
+    function localizedText(text) {
+      return currentLanguage === 'zh-CN' ? translateDynamicMessage(text) : text;
+    }
+    function setDynamicText(element, text) {
+      element._i18nDynamicSource = text;
+      element.textContent = localizedText(text);
+    }
     function localizeDynamicElement(element) {
       if (currentLanguage !== 'zh-CN' || !element) return;
       const current = element.textContent;
@@ -1911,10 +1963,10 @@
       try {
         const enabled = await tauri.core.invoke('get_autostart_enabled');
         autostart.checked = enabled;
-        autostartNote.textContent = autostartDescription(enabled);
+        setDynamicText(autostartNote, autostartDescription(enabled));
         autostart.disabled = false;
       } catch (error) {
-        autostartNote.textContent = `Autostart status unavailable: ${error}`;
+        setDynamicText(autostartNote, `Autostart status unavailable: ${error}`);
       }
     }
     autostart.addEventListener('change', async () => {
@@ -1923,10 +1975,10 @@
       try {
         const persisted = await tauri.core.invoke('set_autostart_enabled', { enabled: requested });
         autostart.checked = persisted;
-        autostartNote.textContent = autostartDescription(persisted);
+        setDynamicText(autostartNote, autostartDescription(persisted));
       } catch (error) {
         autostart.checked = !requested;
-        autostartNote.textContent = `Autostart change failed: ${error}`;
+        setDynamicText(autostartNote, `Autostart change failed: ${error}`);
       } finally {
         autostart.disabled = false;
       }

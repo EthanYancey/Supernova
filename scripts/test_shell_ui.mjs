@@ -555,6 +555,7 @@ check(el('pause').textContent === 'Pause' && document.documentElement.lang === '
 check(el('node-note').getAttribute('placeholder') === 'Append user note', 'English language must restore placeholder copy');
 check(context.translateDynamicMessage('Saved revision 2: 4 asset(s)').startsWith('已保存版本 2'), 'dynamic success status must localize to Chinese');
 check(context.translateDynamicMessage('Save rejected: disk full') === '保存被拒绝：disk full', 'dynamic rejection prefix must localize while preserving technical detail');
+check(context.translateDynamicMessage('Revision 2 · current') === '版本 2 · 当前', 'dynamic revision options must localize to Chinese');
 context.applyLanguage('en');
 check(el('import-candidates').disabled === true, 'model proposal import must wait for an opened project');
 check(el('generate-model-candidates').disabled === true, 'local model generation must wait for an opened project');
