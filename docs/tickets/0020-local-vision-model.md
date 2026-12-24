@@ -33,3 +33,4 @@
 - macOS 打包脚本已编译并安装 `supernova-vision-ocr` 到 app `Contents/MacOS` 并随 deep codesign；其他平台没有助手时显式报不可用。
 - 复验发现旧 `VNRecognizeTextRequest` CLI 路径偶发 `GenericObjCError` / `CVPixelBuffer` 失败；延长重试也未解决，不能作为稳定实现。
 - 已改为 VisionKit `ImageAnalyzer(.text)` + IOSurface-backed BGRA `CVPixelBuffer`：RGBA 入参在内存转换，不走非 IOSurface CGImage。分析结果按行输出 transcript，最多 128 条/每条 512 字符；无逐行 bbox 与校准置信度，因此 bbox 固定整帧、confidence 固定中性 `0.5`，provenance 仍为 Pending inferred。同一 helper 连续 5 次真实识别 `Save Project` 均通过。
+- 主机 IOSurface 分配报 `AllocationFailed (-6662)` 时，helper 先重试不带显式 IOSurface 属性的 `CVPixelBufferCreate` 回退；该路径在受限状态下可成功识别一次，但立即再次调用仍受主机内存/像素缓冲配额限制并显式失败，不写候选。

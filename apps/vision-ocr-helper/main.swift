@@ -40,7 +40,7 @@ func run() async throws {
 
     var optionalBuffer: CVPixelBuffer?
     let attributes = [kCVPixelBufferIOSurfacePropertiesKey as String: [:]] as CFDictionary
-    let status = CVPixelBufferCreate(
+    var status = CVPixelBufferCreate(
         kCFAllocatorDefault,
         width,
         height,
@@ -48,6 +48,16 @@ func run() async throws {
         attributes,
         &optionalBuffer
     )
+    if status != kCVReturnSuccess {
+        status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            width,
+            height,
+            kCVPixelFormatType_32BGRA as OSType,
+            nil,
+            &optionalBuffer
+        )
+    }
     guard status == kCVReturnSuccess, let pixelBuffer = optionalBuffer else {
         fail("unable to create IOSurface pixel buffer: \(status)")
     }
