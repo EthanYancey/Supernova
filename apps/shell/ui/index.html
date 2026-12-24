@@ -111,9 +111,11 @@
       <p>Save writes the frozen frames, observed structure, correction layer, and derived masks only when clicked. Open reloads a saved revision for read-only replay without re-running screen capture.</p>
       <div class="node-row">
         <input id="project-dir" type="text" placeholder="/path/to/supernova-project" aria-label="Local project directory">
+        <button id="browse-project-dir" type="button">Browse</button>
       </div>
       <div class="node-row">
         <input id="import-bundle-dir" type="text" placeholder="Existing Supernova bundle directory" aria-label="Portable bundle directory to import">
+        <button id="browse-bundle-dir" type="button">Browse</button>
       </div>
       <div class="actions" id="project-actions">
         <button id="save-project" type="button">Save Project</button>
@@ -180,6 +182,7 @@
         </div>
         <div class="node-row">
           <input id="candidate-file" type="text" placeholder="/path/to/candidate-proposals.json" aria-label="Candidate proposal JSON path">
+          <button id="browse-candidate-file" type="button">Browse</button>
           <button id="import-candidates" type="button" disabled>Import Model JSON</button>
         </div>
         <p id="candidate-status" role="status"></p>
@@ -242,6 +245,7 @@
         </div>
         <div class="node-row">
           <input id="export-output" type="text" placeholder="/path/to/new-export-directory" aria-label="Portable export output directory">
+          <button id="browse-export-output" type="button">Browse</button>
         </div>
         <div class="actions" id="export-actions">
           <button id="export-bundle" type="button">Export Bundle</button>
@@ -345,7 +349,9 @@
     const freeze = document.querySelector('#freeze');
     const freezeResult = document.querySelector('#freeze-result');
     const projectDir = document.querySelector('#project-dir');
+    const browseProjectDir = document.querySelector('#browse-project-dir');
     const importBundleDir = document.querySelector('#import-bundle-dir');
+    const browseBundleDir = document.querySelector('#browse-bundle-dir');
     const saveProject = document.querySelector('#save-project');
     const openProject = document.querySelector('#open-project');
     const importProjectBundle = document.querySelector('#import-project-bundle');
@@ -373,6 +379,7 @@
     const feedbackStatus = document.querySelector('#feedback-status');
     const generateCandidates = document.querySelector('#generate-candidates');
     const candidateFile = document.querySelector('#candidate-file');
+    const browseCandidateFile = document.querySelector('#browse-candidate-file');
     const importCandidates = document.querySelector('#import-candidates');
     const candidateStatus = document.querySelector('#candidate-status');
     const candidateList = document.querySelector('#candidate-list');
@@ -394,6 +401,7 @@
     const exportContract = document.querySelector('#export-contract');
     const exportAnnotated = document.querySelector('#export-annotated');
     const exportOutput = document.querySelector('#export-output');
+    const browseExportOutput = document.querySelector('#browse-export-output');
     const exportBundle = document.querySelector('#export-bundle');
     const verifyExportBundle = document.querySelector('#verify-export-bundle');
     const copyExportMarkdown = document.querySelector('#copy-export-markdown');
@@ -490,6 +498,25 @@
     async function invoke(command) {
       try { render(await tauri.core.invoke(command)); }
       catch (error) { details.textContent = String(error); }
+    }
+
+    async function pickNativePath(button, kind, title, input, status) {
+      button.disabled = true;
+      try {
+        const selected = await tauri.core.invoke('pick_native_path', { kind, title });
+        if (selected == null) {
+          status.textContent = input.value.trim()
+            ? 'Path selection canceled; existing path kept.'
+            : 'Path selection canceled; no path set.';
+          return;
+        }
+        input.value = selected;
+        status.textContent = `Selected ${kind === 'directory' ? 'directory' : 'JSON file'}: ${selected}`;
+      } catch (error) {
+        status.textContent = `Path picker unavailable: ${error}`;
+      } finally {
+        button.disabled = false;
+      }
     }
 
     function treeItem(title, meta) {
@@ -1605,6 +1632,10 @@
         copyExportMarkdown.disabled = false;
       }
     });
+    browseProjectDir.addEventListener('click', () => pickNativePath(browseProjectDir, 'directory', 'Select Supernova project directory', projectDir, projectStatus));
+    browseBundleDir.addEventListener('click', () => pickNativePath(browseBundleDir, 'directory', 'Select Supernova bundle directory', importBundleDir, projectStatus));
+    browseCandidateFile.addEventListener('click', () => pickNativePath(browseCandidateFile, 'json_file', 'Select candidate proposals JSON', candidateFile, candidateStatus));
+    browseExportOutput.addEventListener('click', () => pickNativePath(browseExportOutput, 'directory', 'Select portable export directory', exportOutput, exportStatus));
     function autostartDescription(enabled) {
       return enabled ? 'Enabled for this login account.' : 'Off. Supernova will not start at login.';
     }

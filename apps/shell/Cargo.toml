@@ -28,6 +28,7 @@ sha2.workspace = true
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-autostart = "2.7.0"
 tauri-plugin-clipboard-manager = "2.5.0"
+tauri-plugin-dialog = "2"
 
 [dev-dependencies]
 tempfile.workspace = true

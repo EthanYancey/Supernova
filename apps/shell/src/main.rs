@@ -50,6 +50,7 @@ use tauri::{App, AppHandle, Emitter, Manager, State, WindowEvent, Wry};
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_autostart::ManagerExt as AutostartExt;
 use tauri_plugin_clipboard_manager::ClipboardExt as ClipboardManagerExt;
+use tauri_plugin_dialog::{DialogExt, FilePath};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -3401,6 +3402,60 @@ fn reset_mask_refinement(
     Ok((&original).into())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum NativePathPickerKind {
+    Directory,
+    JsonFile,
+}
+
+fn dialog_title(title: &str) -> Result<String, String> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err("path picker title must not be empty".into());
+    }
+    if title.chars().count() > 80 {
+        return Err("path picker title exceeds 80 characters".into());
+    }
+    Ok(title.to_owned())
+}
+
+fn selected_path_string(path: FilePath) -> Result<String, String> {
+    let path = path
+        .simplified()
+        .into_path()
+        .map_err(|error| format!("selected path is invalid: {error}"))?;
+    path.into_os_string()
+        .into_string()
+        .map_err(|_| "selected path is not valid UTF-8".into())
+}
+
+#[tauri::command]
+async fn pick_native_path(
+    app: AppHandle,
+    kind: NativePathPickerKind,
+    title: String,
+) -> Result<Option<String>, String> {
+    let title = dialog_title(&title)?;
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    let dialog = app.dialog().file().set_title(title);
+    match kind {
+        NativePathPickerKind::Directory => dialog.pick_folder(move |path| {
+            let _ = sender.send(path);
+        }),
+        NativePathPickerKind::JsonFile => {
+            dialog.add_filter("JSON", &["json"]).pick_file(move |path| {
+                let _ = sender.send(path);
+            })
+        }
+    }
+    let selected = tauri::async_runtime::spawn_blocking(move || receiver.recv())
+        .await
+        .map_err(|error| format!("path picker task failed: {error}"))?
+        .map_err(|_| "path picker closed without a result".to_string())?;
+    selected.map(selected_path_string).transpose()
+}
+
 #[tauri::command]
 fn get_autostart_enabled(app: AppHandle) -> Result<bool, String> {
     app.autolaunch()
@@ -3426,6 +3481,7 @@ fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<bool, String> 
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
             None,
@@ -3523,6 +3579,7 @@ fn main() {
             import_candidate_proposals,
             review_project_candidate,
             copy_export_markdown,
+            pick_native_path,
             get_autostart_enabled,
             set_autostart_enabled
         ])
@@ -5641,6 +5698,47 @@ mod tests {
             structure.nodes.len(),
             2,
             "frozen source nodes remain unchanged"
+        );
+    }
+
+    #[test]
+    fn native_path_picker_validates_titles_kinds_and_utf8_paths() {
+        assert_eq!(
+            dialog_title("  Select project folder  ").unwrap(),
+            "Select project folder"
+        );
+        assert!(
+            dialog_title("   ")
+                .unwrap_err()
+                .contains("must not be empty")
+        );
+        assert!(
+            dialog_title(&"x".repeat(81))
+                .unwrap_err()
+                .contains("exceeds 80 characters")
+        );
+        assert_eq!(
+            serde_json::from_str::<NativePathPickerKind>("\"directory\"").unwrap(),
+            NativePathPickerKind::Directory
+        );
+        assert_eq!(
+            serde_json::from_str::<NativePathPickerKind>("\"json_file\"").unwrap(),
+            NativePathPickerKind::JsonFile
+        );
+        let selected =
+            selected_path_string(FilePath::Path(PathBuf::from("/private/tmp/candidate.json")))
+                .unwrap();
+        assert_eq!(selected, "/private/tmp/candidate.json");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_path_picker_rejects_non_utf8_paths() {
+        use std::os::unix::ffi::OsStringExt;
+        let invalid = PathBuf::from(std::ffi::OsString::from_vec(vec![b'/', 0xff]));
+        assert_eq!(
+            selected_path_string(FilePath::Path(invalid)).unwrap_err(),
+            "selected path is not valid UTF-8"
         );
     }
 

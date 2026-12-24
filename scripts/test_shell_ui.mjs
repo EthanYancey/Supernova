@@ -197,6 +197,8 @@ let candidateLayers = [];
 let importProposalError = '';
 let autostartEnabled = true;
 let autostartError = '';
+let pickedNativePath = null;
+let nativePickerError = '';
 const tauri = {
   core: {
     async invoke(command, args = {}) {
@@ -208,6 +210,10 @@ const tauri = {
           if (autostartError) throw new Error(autostartError);
           autostartEnabled = args.enabled;
           return autostartEnabled;
+        }
+        case 'pick_native_path': {
+          if (nativePickerError) throw new Error(nativePickerError);
+          return pickedNativePath;
         }
         case 'freeze_capture': return {
           evidenceId: 'ev_test', frames: 1, nodes: 1, unknowns: 0, assets: 2,
@@ -500,6 +506,47 @@ autostartError = '';
 el('autostart').checked = true;
 await el('autostart').trigger('change');
 check(el('autostart').checked === true && el('autostart-note').textContent === 'Enabled for this login account.', 'successful autostart enable must render persisted state');
+
+el('project-dir').value = '/existing/project';
+await el('browse-project-dir').trigger('click');
+check(lastCall('pick_native_path').args.kind === 'directory' && lastCall('pick_native_path').args.title === 'Select Supernova project directory', 'project browse must request a native directory dialog');
+check(el('project-dir').value === '/existing/project' && el('project-status').textContent.includes('existing path kept'), 'canceled project browse must preserve the input path');
+pickedNativePath = '/selected/project';
+await el('browse-project-dir').trigger('click');
+check(el('project-dir').value === '/selected/project' && el('project-status').textContent.includes('Selected directory: /selected/project'), 'project browse must fill the selected directory');
+nativePickerError = 'dialog unavailable';
+await el('browse-project-dir').trigger('click');
+check(el('project-dir').value === '/selected/project' && el('project-status').textContent.includes('Path picker unavailable: Error: dialog unavailable'), 'native picker error must preserve path and render error');
+nativePickerError = '';
+
+el('import-bundle-dir').value = '/existing/bundle';
+pickedNativePath = null;
+await el('browse-bundle-dir').trigger('click');
+check(el('import-bundle-dir').value === '/existing/bundle', 'canceled bundle browse must preserve the input path');
+pickedNativePath = '/selected/bundle';
+await el('browse-bundle-dir').trigger('click');
+check(el('import-bundle-dir').value === '/selected/bundle' && lastCall('pick_native_path').args.kind === 'directory', 'bundle browse must fill the selected directory');
+
+el('candidate-file').value = '/existing/candidates.json';
+pickedNativePath = null;
+await el('browse-candidate-file').trigger('click');
+check(el('candidate-file').value === '/existing/candidates.json' && el('candidate-status').textContent.includes('existing path kept'), 'canceled candidate browse must preserve the JSON path');
+pickedNativePath = '/selected/candidates.json';
+await el('browse-candidate-file').trigger('click');
+check(el('candidate-file').value === '/selected/candidates.json' && lastCall('pick_native_path').args.kind === 'json_file', 'candidate browse must request a JSON file and fill its path');
+
+el('export-output').value = '/existing/export';
+pickedNativePath = null;
+await el('browse-export-output').trigger('click');
+check(el('export-output').value === '/existing/export' && el('export-status').textContent.includes('existing path kept'), 'canceled export browse must preserve the output path');
+pickedNativePath = '/selected/export';
+await el('browse-export-output').trigger('click');
+check(el('export-output').value === '/selected/export' && el('export-status').textContent.includes('Selected directory: /selected/export'), 'export browse must fill the selected directory');
+check(commandCount('save_project') === 0 && commandCount('open_project') === 0 && commandCount('import_project_bundle') === 0 && commandCount('import_candidate_proposals') === 0 && commandCount('export_project_bundle') === 0, 'path browsing must never execute project operations');
+el('project-dir').value = '';
+el('import-bundle-dir').value = '';
+el('candidate-file').value = '';
+el('export-output').value = '';
 
 await el('freeze').trigger('click');
 check(el('freeze-result').textContent.includes('Frozen ev_test'), 'freeze result must render');
