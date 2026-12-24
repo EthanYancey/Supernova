@@ -24,6 +24,7 @@
 - 反馈驱动的子版本继续保持同一 evidence 与 observed 基础载荷，复制当前编辑器修正为独立修正层，记录父版本/feedback/generation，并保存为新 revision；该路径诚实标为 `local-correction-branch`，不冒充真实生成模型。
 - 便携导出现可原地校验：`verify_bundle` 重读 manifest，逐文件核对大小、SHA-256 与资产类型并返回已校验元数据；壳内 Verify Export 展示 task/evidence/文件数。篡改内容、缺文件或非法资产类型显式失败。
 - 导出 UI 提供 annotated PNG 来源选择：默认首个目标的 crop，也可显式选择观察节点的 crop/mask 资产；所选资产必须是有效图片并被复制为包内 `annotated.png`。
+- 项目文档 v2 新增可选 `candidate_layers` 映射（旧文档缺省为空），加载时按 base version 与保留的 user-derived IDs 重新校验；候选审核产生新 revision，不修改证据、版本树或修正层。
 - 项目历史可整体校验：`ProjectStore::verify_all_revisions` 逐 revision 加载并验证文档、资产与哈希，Verify Project 返回校验过的 revision 序列；旧 revision 损坏显式失败但最新仍可独立加载。
 
 ## 验收

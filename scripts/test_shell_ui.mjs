@@ -165,6 +165,7 @@ const replayView = (selected = 'v2') => ({
   refinedMasks: 1,
   assets: 5,
   contracts: [],
+  candidates: [],
   structure: {
     ...structureView,
     evidenceId: 'ev_test',
@@ -187,6 +188,7 @@ const approvedReplay = {
 
 const calls = [];
 let nextOpenError = false;
+let candidateLayers = [];
 const tauri = {
   core: {
     async invoke(command, args = {}) {
@@ -326,6 +328,35 @@ const tauri = {
           }],
         };
         case 'approve_project_contract': return approvedReplay;
+        case 'generate_project_candidates': {
+          candidateLayers = [{
+            layerId: 'candidates-r7',
+            evidenceId: args.evidenceId,
+            baseVersionId: args.versionId,
+            nodes: [{
+              targetId: 'candidate:ax:save',
+              parentId: 'ax:save',
+              role: 'inferred_detail',
+              label: 'Inspect Save',
+              bbox: [0.1, 0.2, 0.3, 0.4],
+              provenance: 'inferred',
+              confidence: 0.35,
+              evidenceRefs: ['ax:save'],
+              review: 'pending',
+            }],
+          }];
+          return { ...replayView(args.versionId), revision: 7, candidates: candidateLayers };
+        }
+        case 'review_project_candidate': {
+          candidateLayers = candidateLayers.map(layer => layer.layerId !== args.layerId ? layer : {
+            ...layer,
+            nodes: layer.nodes.map(node => node.targetId !== args.targetId ? node : {
+              ...node,
+              review: args.decision,
+            }),
+          });
+          return { ...replayView('v2'), revision: 8, candidates: candidateLayers };
+        }
         case 'create_project_child_version': return {
           ...replayView('v3'),
           revision: 6,
@@ -442,6 +473,17 @@ await el('verify-project-history').trigger('click');
 check(lastCall('verify_project_history').args.projectDir === '/tmp/project', 'history verification must target opened project');
 check(el('project-history-status').textContent.includes('Verified 3 revision(s) through latest 5'), 'history verification result must render');
 check(el('verify-project-history').disabled === false, 'history verification button must remain usable');
+await el('generate-candidates').trigger('click');
+check(lastCall('generate_project_candidates').args.evidenceId === 'ev_test', 'candidate generation must target selected evidence');
+check(lastCall('generate_project_candidates').args.versionId === 'v2', 'candidate generation must target selected version');
+check(el('candidate-list').children.length === 1, 'generated candidates must render separately');
+check(el('candidate-status').textContent.includes('Generated 1 inferred candidate(s)'), 'candidate generation result must render');
+const candidateItem = el('candidate-list').children[0];
+const acceptCandidate = candidateItem.children[2].children[0];
+await acceptCandidate.trigger('click');
+await new Promise(resolve => setTimeout(resolve, 0));
+check(lastCall('review_project_candidate').args.decision === 'accepted', 'candidate accept must pass decision');
+check(el('candidate-list').children[0].children[1].textContent.includes('accepted'), 'candidate review must refresh state');
 
 el('project-evidence').value = 'ev_old';
 await el('project-evidence').trigger('change');

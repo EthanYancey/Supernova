@@ -10,6 +10,7 @@ tauri-build = { version = "2", features = [] }
 base64 = "0.22"
 serde.workspace = true
 supernova-archive = { path = "../../crates/archive" }
+supernova-candidate-engine = { path = "../../crates/candidate-engine" }
 supernova-capture = { path = "../../crates/capture" }
 supernova-corrections = { path = "../../crates/corrections" }
 supernova-evidence = { path = "../../crates/evidence" }

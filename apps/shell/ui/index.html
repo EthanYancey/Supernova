@@ -44,6 +44,12 @@
     #feedback-panel h3 { margin: 0 0 8px; font-size: 14px; }
     #feedback-panel p { margin: 8px 0 0; font-size: 12px; color: #9eabc1; overflow-wrap: anywhere; }
     #feedback-summary, #feedback-details { box-sizing: border-box; flex: 1; min-width: 0; width: 100%; padding: 6px; border: 1px solid #4a5b7a; border-radius: 6px; background: #171d29; color: inherit; }
+    #candidate-panel { margin-top: 12px; padding: 12px; border: 1px solid #34405a; border-radius: 10px; background: #10131a; }
+    #candidate-panel h3 { margin: 0 0 8px; font-size: 14px; }
+    #candidate-panel p { margin: 8px 0 0; font-size: 12px; color: #9eabc1; overflow-wrap: anywhere; }
+    #candidate-list { display: grid; gap: 8px; margin: 8px 0 0; padding: 0; list-style: none; }
+    .candidate-actions { display: flex; gap: 6px; margin-top: 8px; }
+    .candidate-actions button { flex: 1; padding: 6px 8px; }
     #contract-panel, #export-panel { margin-top: 14px; padding: 12px; border: 1px solid #34405a; border-radius: 10px; background: #10131a; }
     #contract-panel[hidden], #export-panel[hidden] { display: none; }
     #contract-panel h3, #export-panel h3 { margin: 0 0 8px; font-size: 14px; }
@@ -156,6 +162,15 @@
           <button id="create-child-version" type="button" disabled>Create Child Version</button>
         </div>
         <p id="feedback-status" role="status"></p>
+      </div>
+      <div id="candidate-panel">
+        <h3>Inferred Candidate Layers</h3>
+        <p>Local heuristic proposals stay separate from the observed base. Accept or reject each candidate explicitly.</p>
+        <div class="actions" id="candidate-actions">
+          <button id="generate-candidates" type="button" disabled>Generate Candidates</button>
+        </div>
+        <p id="candidate-status" role="status"></p>
+        <ul id="candidate-list"></ul>
       </div>
       <ul id="project-contract-list" aria-label="Approved or saved task contracts"></ul>
       <div id="contract-panel" hidden>
@@ -341,6 +356,9 @@
     const feedbackDetails = document.querySelector('#feedback-details');
     const createChildVersion = document.querySelector('#create-child-version');
     const feedbackStatus = document.querySelector('#feedback-status');
+    const generateCandidates = document.querySelector('#generate-candidates');
+    const candidateStatus = document.querySelector('#candidate-status');
+    const candidateList = document.querySelector('#candidate-list');
     const projectNodeList = document.querySelector('#project-node-list');
     const projectContractList = document.querySelector('#project-contract-list');
     const contractPanel = document.querySelector('#contract-panel');
@@ -468,6 +486,53 @@
       return item;
     }
 
+    async function reviewProjectCandidate(layerId, targetId, decision) {
+      if (!openedProjectDir) return;
+      candidateStatus.textContent = '';
+      try {
+        const result = await tauri.core.invoke('review_project_candidate', {
+          projectDir: openedProjectDir,
+          layerId,
+          targetId,
+          decision,
+        });
+        renderProjectReplay(result);
+        candidateStatus.textContent = `${decision === 'accepted' ? 'Accepted' : 'Rejected'} ${targetId} in ${layerId} at revision ${result.revision}.`;
+        projectStatus.textContent = `Saved candidate review in revision ${result.revision}.`;
+      } catch (error) {
+        candidateStatus.textContent = `Candidate review rejected: ${error}`;
+      }
+    }
+
+    function renderProjectCandidates(view) {
+      const items = [];
+      for (const layer of view.candidates) {
+        for (const node of layer.nodes) {
+          const bbox = node.bbox.map(value => `${Math.round(value * 100)}%`).join(', ');
+          const item = treeItem(
+            node.label || node.role || node.targetId,
+            `${layer.layerId} · ${node.role} · ${node.provenance} · confidence ${node.confidence.toFixed(2)} · ${node.review} · bbox ${bbox}`,
+          );
+          if (node.review === 'pending') {
+            const actions = document.createElement('div');
+            actions.className = 'candidate-actions';
+            const accept = document.createElement('button');
+            accept.type = 'button';
+            accept.textContent = 'Accept';
+            accept.addEventListener('click', () => { void reviewProjectCandidate(layer.layerId, node.targetId, 'accepted'); });
+            const reject = document.createElement('button');
+            reject.type = 'button';
+            reject.textContent = 'Reject';
+            reject.addEventListener('click', () => { void reviewProjectCandidate(layer.layerId, node.targetId, 'rejected'); });
+            actions.append(accept, reject);
+            item.append(actions);
+          }
+          items.push(item);
+        }
+      }
+      candidateList.replaceChildren(...items);
+    }
+
     function resetProjectReplay() {
       projectReplay.hidden = true;
       projectRevision.replaceChildren();
@@ -492,6 +557,9 @@
       feedbackSummary.value = '';
       feedbackDetails.value = '';
       feedbackStatus.textContent = '';
+      generateCandidates.disabled = true;
+      candidateStatus.textContent = '';
+      candidateList.replaceChildren();
       projectNodeList.replaceChildren();
       projectContractList.replaceChildren();
       contractPanel.hidden = true;
@@ -563,6 +631,9 @@
         `${contract.taskId} · ${contract.status}`,
         `${contract.operation || 'no operation'} · target(s) ${contract.targetIds.join(', ') || 'none'}${contract.approvedBy ? ` · approved by ${contract.approvedBy}` : ''}`,
       )));
+      generateCandidates.disabled = false;
+      candidateStatus.textContent = '';
+      renderProjectCandidates(view);
       contractPanel.hidden = false;
       contractStatus.textContent = '';
       const observedIds = view.structure.nodes.map(node => node.targetId);
@@ -1192,6 +1263,25 @@
         projectStatus.textContent = `Editor load rejected: ${error}`;
       } finally {
         loadProjectEditor.disabled = false;
+      }
+    });
+    generateCandidates.addEventListener('click', async () => {
+      if (!openedProjectDir || !latestReplay) return;
+      generateCandidates.disabled = true;
+      try {
+        const result = await tauri.core.invoke('generate_project_candidates', {
+          projectDir: openedProjectDir,
+          evidenceId: latestReplay.evidenceId,
+          versionId: latestReplay.selectedVersionId,
+        });
+        renderProjectReplay(result);
+        const count = result.candidates.reduce((total, layer) => total + layer.nodes.length, 0);
+        candidateStatus.textContent = `Generated ${count} inferred candidate(s) in revision ${result.revision}; base observed payload unchanged.`;
+        projectStatus.textContent = `Saved inferred candidate layer in revision ${result.revision}.`;
+      } catch (error) {
+        candidateStatus.textContent = `Candidate generation rejected: ${error}`;
+      } finally {
+        generateCandidates.disabled = false;
       }
     });
     createChildVersion.addEventListener('click', async () => {

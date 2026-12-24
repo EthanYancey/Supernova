@@ -8,6 +8,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 use supernova_archive::{ArchivedEvidence, EvidenceArchive};
+use supernova_candidate_engine::{CandidateLayer, CandidateReview};
+use supernova_corrections::CorrectionOperation;
 use supernova_evidence::EvidenceId;
 use supernova_task_contract::{ContractStatus, TaskContract, TaskId};
 use thiserror::Error;
@@ -98,6 +100,7 @@ pub struct ProjectDocument {
     updated_at_ms: i64,
     archive: EvidenceArchive,
     contracts: BTreeMap<TaskId, TaskContract>,
+    candidate_layers: BTreeMap<String, CandidateLayer>,
     asset_manifest: BTreeMap<String, AssetRecord>,
 }
 
@@ -109,6 +112,8 @@ struct ProjectDocumentWire {
     updated_at_ms: i64,
     archive: EvidenceArchive,
     contracts: BTreeMap<TaskId, TaskContract>,
+    #[serde(default)]
+    candidate_layers: BTreeMap<String, CandidateLayer>,
     asset_manifest: BTreeMap<String, AssetRecord>,
 }
 
@@ -123,6 +128,7 @@ impl TryFrom<ProjectDocumentWire> for ProjectDocument {
             updated_at_ms: wire.updated_at_ms,
             archive: wire.archive,
             contracts: wire.contracts,
+            candidate_layers: wire.candidate_layers,
             asset_manifest: wire.asset_manifest,
         };
         document.validate_metadata()?;
@@ -139,6 +145,7 @@ impl From<ProjectDocument> for ProjectDocumentWire {
             updated_at_ms: document.updated_at_ms,
             archive: document.archive,
             contracts: document.contracts,
+            candidate_layers: document.candidate_layers,
             asset_manifest: document.asset_manifest,
         }
     }
@@ -153,6 +160,7 @@ impl ProjectDocument {
             updated_at_ms: created_at_ms,
             archive: EvidenceArchive::default(),
             contracts: BTreeMap::new(),
+            candidate_layers: BTreeMap::new(),
             asset_manifest: BTreeMap::new(),
         }
     }
@@ -183,6 +191,10 @@ impl ProjectDocument {
 
     pub fn contracts(&self) -> &BTreeMap<TaskId, TaskContract> {
         &self.contracts
+    }
+
+    pub fn candidate_layers(&self) -> &BTreeMap<String, CandidateLayer> {
+        &self.candidate_layers
     }
 
     pub fn asset_manifest(&self) -> &BTreeMap<String, AssetRecord> {
@@ -222,6 +234,70 @@ impl ProjectDocument {
             return Err(ProjectError::UnknownEvidence(evidence.evidence_id.clone()));
         }
         self.contracts.insert(task_id, contract);
+        Ok(())
+    }
+
+    pub fn add_candidate_layer(
+        &mut self,
+        layer_id: impl Into<String>,
+        layer: CandidateLayer,
+    ) -> Result<(), ProjectError> {
+        let layer_id = layer_id.into();
+        if layer_id.is_empty()
+            || !layer_id.chars().all(|character| {
+                character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
+            })
+        {
+            return Err(ProjectError::InvalidCandidateLayerId(layer_id));
+        }
+        if self.candidate_layers.contains_key(&layer_id) {
+            return Err(ProjectError::DuplicateCandidateLayer(layer_id));
+        }
+        self.validate_candidate_layer(&layer)?;
+        self.candidate_layers.insert(layer_id, layer);
+        Ok(())
+    }
+
+    pub fn review_candidate(
+        &mut self,
+        layer_id: &str,
+        target_id: &str,
+        decision: CandidateReview,
+    ) -> Result<(), ProjectError> {
+        let layer = self
+            .candidate_layers
+            .get_mut(layer_id)
+            .ok_or_else(|| ProjectError::UnknownCandidateLayer(layer_id.to_owned()))?;
+        layer.review(target_id, decision)?;
+        Ok(())
+    }
+
+    fn validate_candidate_layer(&self, layer: &CandidateLayer) -> Result<(), ProjectError> {
+        let archived = self
+            .archive
+            .get(layer.evidence_id())
+            .ok_or_else(|| ProjectError::UnknownEvidence(layer.evidence_id().clone()))?;
+        let base = archived
+            .versions()
+            .get(layer.base_version_id())
+            .ok_or_else(|| {
+                ProjectError::UnknownCandidateVersion(layer.base_version_id().to_string())
+            })?;
+        let mut reserved_user_ids = BTreeSet::new();
+        for correction_layer in archived.corrections(layer.base_version_id()) {
+            for record in &correction_layer.operations {
+                match &record.operation {
+                    CorrectionOperation::Merge { resulting_id, .. } => {
+                        reserved_user_ids.insert(resulting_id.clone());
+                    }
+                    CorrectionOperation::Split { resulting_ids, .. } => {
+                        reserved_user_ids.extend(resulting_ids.iter().cloned());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        layer.validate_against(base, &reserved_user_ids)?;
         Ok(())
     }
 
@@ -271,6 +347,16 @@ impl ProjectDocument {
             {
                 return Err(ProjectError::UnknownEvidence(evidence.evidence_id.clone()));
             }
+        }
+        for (layer_id, layer) in &self.candidate_layers {
+            if layer_id.is_empty()
+                || !layer_id.chars().all(|character| {
+                    character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
+                })
+            {
+                return Err(ProjectError::InvalidCandidateLayerId(layer_id.clone()));
+            }
+            self.validate_candidate_layer(layer)?;
         }
         let mut case_insensitive_paths = BTreeSet::new();
         for (path, asset) in &self.asset_manifest {
@@ -697,6 +783,16 @@ pub enum ProjectError {
     UnknownContract(TaskId),
     #[error("approved contract is immutable: {0}")]
     ApprovedContractImmutable(TaskId),
+    #[error("candidate layer id is invalid: {0}")]
+    InvalidCandidateLayerId(String),
+    #[error("candidate layer already exists: {0}")]
+    DuplicateCandidateLayer(String),
+    #[error("candidate layer is unknown: {0}")]
+    UnknownCandidateLayer(String),
+    #[error("candidate layer base version is unknown: {0}")]
+    UnknownCandidateVersion(String),
+    #[error(transparent)]
+    Candidate(#[from] supernova_candidate_engine::CandidateError),
     #[error("contract map key does not match contract id: {0}")]
     ContractKeyMismatch(TaskId),
     #[error("contract references unknown evidence: {0}")]
@@ -732,6 +828,7 @@ pub enum ProjectError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use supernova_candidate_engine::{CandidateNode, CandidateProvenance};
     use supernova_corrections::{
         CorrectionLayer, CorrectionOperation, CorrectionRecord, CorrectionSource, PatchId,
     };
@@ -1204,5 +1301,94 @@ mod tests {
             document.replace_draft_contract(TaskContract::draft(missing_id.clone(), 3)),
             Err(ProjectError::UnknownContract(id)) if id == missing_id
         ));
+    }
+
+    #[test]
+    fn candidate_layers_persist_and_review_without_changing_base_tree() {
+        let root = tempfile::tempdir().unwrap();
+        let project_dir = root.path().join("candidates.supernova");
+        let (mut document, assets, evidence_id, _) = fixture();
+        let base = document
+            .archive()
+            .get(&evidence_id)
+            .unwrap()
+            .versions()
+            .get(&VersionId::new("v1").unwrap())
+            .unwrap()
+            .clone();
+        let layer = CandidateLayer::new(
+            &base,
+            [CandidateNode {
+                target_id: "candidate:button".into(),
+                parent_id: Some("button".into()),
+                role: "inferred_detail".into(),
+                label: Some("Inspect button detail".into()),
+                bbox: supernova_structure::NormalizedRect::full(),
+                provenance: CandidateProvenance::Inferred,
+                confidence: 0.42,
+                evidence_refs: vec!["button".into()],
+                review: CandidateReview::Pending,
+            }],
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        document.add_candidate_layer("candidate-v1", layer).unwrap();
+        assert!(matches!(
+            document.add_candidate_layer(
+                "candidate-v1",
+                CandidateLayer::new(
+                    &base,
+                    [CandidateNode {
+                        target_id: "candidate:other".into(),
+                        parent_id: Some("button".into()),
+                        role: "inferred_detail".into(),
+                        label: None,
+                        bbox: supernova_structure::NormalizedRect::full(),
+                        provenance: CandidateProvenance::Inferred,
+                        confidence: 0.3,
+                        evidence_refs: vec!["button".into()],
+                        review: CandidateReview::Pending,
+                    }],
+                    &BTreeSet::new(),
+                )
+                .unwrap()
+            ),
+            Err(ProjectError::DuplicateCandidateLayer(_))
+        ));
+        document
+            .review_candidate(
+                "candidate-v1",
+                "candidate:button",
+                CandidateReview::Accepted,
+            )
+            .unwrap();
+        assert!(matches!(
+            document.review_candidate(
+                "candidate-v1",
+                "candidate:button",
+                CandidateReview::Rejected,
+            ),
+            Err(ProjectError::Candidate(
+                supernova_candidate_engine::CandidateError::AlreadyReviewed(_)
+            ))
+        ));
+
+        ProjectStore::save(&project_dir, &mut document, assets, 20).unwrap();
+        let loaded = ProjectStore::load(&project_dir).unwrap();
+        let persisted = loaded.document.candidate_layers()["candidate-v1"]
+            .get("candidate:button")
+            .unwrap();
+        assert_eq!(persisted.review, CandidateReview::Accepted);
+        assert_eq!(persisted.provenance, CandidateProvenance::Inferred);
+        assert_eq!(
+            loaded
+                .document
+                .archive()
+                .get(&evidence_id)
+                .unwrap()
+                .versions()
+                .len(),
+            1
+        );
     }
 }

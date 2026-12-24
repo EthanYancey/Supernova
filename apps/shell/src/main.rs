@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -11,6 +11,9 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use supernova_archive::{ArchivedEvidence, RegenerationRequest};
+use supernova_candidate_engine::{
+    CandidateLayer, CandidateNode, CandidateProvenance, CandidateReview,
+};
 use supernova_capture::{
     CaptureController, CapturePolicy, CaptureStatus, CapturedFrame, FrozenCapture, PrivacyPolicy,
 };
@@ -29,7 +32,7 @@ use supernova_observation::{ObservedFreeze, freeze_and_build};
 use supernova_project_store::{
     LoadedProject, ProjectAsset, ProjectDocument, ProjectId, ProjectStore,
 };
-use supernova_structure::{ObservedStructure, UnknownReason, Visibility};
+use supernova_structure::{NormalizedRect, ObservedStructure, UnknownReason, Visibility};
 use supernova_task_contract::{
     CompletionCriterion, ContractStatus, CoordinateSpace, ForbiddenConstraint, FrameCitation,
     Operation, OperationKind, Scope, Size, TargetCitation, TaskContract, TaskEvidence, TaskId,
@@ -458,6 +461,29 @@ struct ProjectContractView {
     approved_by: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CandidateNodeView {
+    target_id: String,
+    parent_id: Option<String>,
+    role: String,
+    label: Option<String>,
+    bbox: [f64; 4],
+    provenance: &'static str,
+    confidence: f64,
+    evidence_refs: Vec<String>,
+    review: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CandidateLayerView {
+    layer_id: String,
+    evidence_id: String,
+    base_version_id: String,
+    nodes: Vec<CandidateNodeView>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ProjectReplayView {
@@ -477,6 +503,7 @@ struct ProjectReplayView {
     refined_masks: usize,
     assets: usize,
     contracts: Vec<ProjectContractView>,
+    candidates: Vec<CandidateLayerView>,
     structure: ObservedStructureView,
 }
 
@@ -965,6 +992,196 @@ fn project_contract_view(contract: &TaskContract) -> ProjectContractView {
     }
 }
 
+fn candidate_provenance_name(provenance: CandidateProvenance) -> &'static str {
+    match provenance {
+        CandidateProvenance::Generated => "generated",
+        CandidateProvenance::Inferred => "inferred",
+    }
+}
+
+fn candidate_review_name(review: CandidateReview) -> &'static str {
+    match review {
+        CandidateReview::Pending => "pending",
+        CandidateReview::Accepted => "accepted",
+        CandidateReview::Rejected => "rejected",
+    }
+}
+
+fn candidate_layer_view(layer_id: &str, layer: &CandidateLayer) -> CandidateLayerView {
+    CandidateLayerView {
+        layer_id: layer_id.to_owned(),
+        evidence_id: layer.evidence_id().to_string(),
+        base_version_id: layer.base_version_id().to_string(),
+        nodes: layer
+            .nodes()
+            .values()
+            .map(|node| CandidateNodeView {
+                target_id: node.target_id.clone(),
+                parent_id: node.parent_id.clone(),
+                role: node.role.clone(),
+                label: node.label.clone(),
+                bbox: [
+                    node.bbox.x_min,
+                    node.bbox.y_min,
+                    node.bbox.x_max,
+                    node.bbox.y_max,
+                ],
+                provenance: candidate_provenance_name(node.provenance),
+                confidence: node.confidence,
+                evidence_refs: node.evidence_refs.clone(),
+                review: candidate_review_name(node.review),
+            })
+            .collect(),
+    }
+}
+
+fn reserved_user_ids(archived: &ArchivedEvidence, version_id: &VersionId) -> BTreeSet<String> {
+    let mut reserved = BTreeSet::new();
+    for layer in archived.corrections(version_id) {
+        for record in &layer.operations {
+            match &record.operation {
+                CorrectionOperation::Merge { resulting_id, .. } => {
+                    reserved.insert(resulting_id.clone());
+                }
+                CorrectionOperation::Split { resulting_ids, .. } => {
+                    reserved.extend(resulting_ids.iter().cloned());
+                }
+                _ => {}
+            }
+        }
+    }
+    reserved
+}
+
+fn generate_project_candidates_snapshot(
+    project_dir: &Path,
+    requested_evidence_id: Option<&str>,
+    requested_version_id: Option<&str>,
+    now_ms: i64,
+) -> Result<ProjectReplayView, String> {
+    let mut project = load_project_for_edit(project_dir)?;
+    let (evidence_id, version_id, base, reserved) = {
+        let archived = selected_archived_evidence(&project, requested_evidence_id)?;
+        let evidence_id = archived.snapshot().evidence_id().clone();
+        let version_id = match requested_version_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            Some(version_id) => VersionId::new(version_id).map_err(|error| error.to_string())?,
+            None => archived
+                .versions()
+                .current_version_id()
+                .cloned()
+                .ok_or_else(|| "opened project evidence has no current version".to_string())?,
+        };
+        let base = archived
+            .versions()
+            .get(&version_id)
+            .cloned()
+            .ok_or_else(|| format!("project replay failed: unknown version: {version_id}"))?;
+        let reserved = reserved_user_ids(archived, &version_id);
+        (evidence_id, version_id, base, reserved)
+    };
+    let mut nodes = Vec::new();
+    for node in base.tree_payload.nodes.values() {
+        nodes.push(CandidateNode {
+            target_id: format!("candidate:{}", node.target_id),
+            parent_id: Some(node.target_id.clone()),
+            role: "inferred_detail".into(),
+            label: Some(format!(
+                "Inspect {}",
+                node.label.as_deref().unwrap_or(node.role.as_str())
+            )),
+            bbox: NormalizedRect::new(
+                node.bbox.x_min,
+                node.bbox.y_min,
+                node.bbox.x_max,
+                node.bbox.y_max,
+            )
+            .map_err(|error| error.to_string())?,
+            provenance: CandidateProvenance::Inferred,
+            confidence: 0.35,
+            evidence_refs: vec![node.target_id.clone()],
+            review: CandidateReview::Pending,
+        });
+    }
+    for unknown in base.tree_payload.unknowns.values() {
+        nodes.push(CandidateNode {
+            target_id: format!("candidate:unknown:{}", unknown.unknown_id),
+            parent_id: None,
+            role: "unknown_region_suggestion".into(),
+            label: Some("Inspect unknown region".into()),
+            bbox: NormalizedRect::new(
+                unknown.bbox.x_min,
+                unknown.bbox.y_min,
+                unknown.bbox.x_max,
+                unknown.bbox.y_max,
+            )
+            .map_err(|error| error.to_string())?,
+            provenance: CandidateProvenance::Inferred,
+            confidence: 0.25,
+            evidence_refs: vec![unknown.unknown_id.clone()],
+            review: CandidateReview::Pending,
+        });
+    }
+    let layer = CandidateLayer::new(&base, nodes, &reserved)
+        .map_err(|error| format!("candidate generation failed: {error}"))?;
+    let layer_id = format!("candidates-r{}", project.revision + 1);
+    project
+        .document
+        .add_candidate_layer(layer_id, layer)
+        .map_err(|error| format!("candidate layer save failed: {error}"))?;
+    let assets = project
+        .assets
+        .into_iter()
+        .map(|(path, bytes)| ProjectAsset { path, bytes })
+        .collect();
+    ProjectStore::save(project_dir, &mut project.document, assets, now_ms)
+        .map_err(|error| format!("candidate layer persistence failed: {error}"))?;
+    replay_project_snapshot(
+        project_dir,
+        Some(evidence_id.as_str()),
+        Some(version_id.as_str()),
+    )
+}
+
+fn review_project_candidate_snapshot(
+    project_dir: &Path,
+    layer_id: &str,
+    target_id: &str,
+    decision: &str,
+    now_ms: i64,
+) -> Result<ProjectReplayView, String> {
+    let decision = match decision.trim() {
+        "accepted" => CandidateReview::Accepted,
+        "rejected" => CandidateReview::Rejected,
+        other => return Err(format!("unsupported candidate review decision: {other}")),
+    };
+    let mut project = load_project_for_edit(project_dir)?;
+    let (evidence_id, version_id) = project
+        .document
+        .candidate_layers()
+        .get(layer_id)
+        .map(|layer| (layer.evidence_id().clone(), layer.base_version_id().clone()))
+        .ok_or_else(|| format!("candidate layer is unknown: {layer_id}"))?;
+    project
+        .document
+        .review_candidate(layer_id, target_id, decision)
+        .map_err(|error| format!("candidate review failed: {error}"))?;
+    let assets = project
+        .assets
+        .into_iter()
+        .map(|(path, bytes)| ProjectAsset { path, bytes })
+        .collect();
+    ProjectStore::save(project_dir, &mut project.document, assets, now_ms)
+        .map_err(|error| format!("candidate review persistence failed: {error}"))?;
+    replay_project_snapshot(
+        project_dir,
+        Some(evidence_id.as_str()),
+        Some(version_id.as_str()),
+    )
+}
+
 fn replay_project_snapshot(
     project_dir: &Path,
     requested_evidence_id: Option<&str>,
@@ -1074,6 +1291,13 @@ fn replay_project_snapshot(
             .contracts()
             .values()
             .map(project_contract_view)
+            .collect(),
+        candidates: loaded
+            .document
+            .candidate_layers()
+            .iter()
+            .filter(|(_, layer)| layer.evidence_id() == archived.snapshot().evidence_id())
+            .map(|(layer_id, layer)| candidate_layer_view(layer_id, layer))
             .collect(),
         structure: structure_view(&selected.tree_payload, &effective),
     })
@@ -2103,6 +2327,36 @@ fn verify_project_history(project_dir: String) -> Result<ProjectHistoryVerificat
     verify_project_history_snapshot(project_dir_from_input(&project_dir)?)
 }
 
+#[tauri::command]
+fn generate_project_candidates(
+    project_dir: String,
+    evidence_id: String,
+    version_id: String,
+) -> Result<ProjectReplayView, String> {
+    generate_project_candidates_snapshot(
+        project_dir_from_input(&project_dir)?,
+        (!evidence_id.trim().is_empty()).then_some(evidence_id.as_str()),
+        (!version_id.trim().is_empty()).then_some(version_id.as_str()),
+        current_unix_ms()?,
+    )
+}
+
+#[tauri::command]
+fn review_project_candidate(
+    project_dir: String,
+    layer_id: String,
+    target_id: String,
+    decision: String,
+) -> Result<ProjectReplayView, String> {
+    review_project_candidate_snapshot(
+        project_dir_from_input(&project_dir)?,
+        &layer_id,
+        &target_id,
+        &decision,
+        current_unix_ms()?,
+    )
+}
+
 fn verify_project_export_snapshot(
     output_dir: &Path,
 ) -> Result<ProjectExportVerificationView, String> {
@@ -3059,6 +3313,8 @@ fn main() {
             export_project_bundle,
             verify_project_export,
             verify_project_history,
+            generate_project_candidates,
+            review_project_candidate,
             copy_export_markdown,
             get_autostart_enabled,
             set_autostart_enabled
@@ -4058,6 +4314,92 @@ mod tests {
         let error =
             restore_project_revision_snapshot(&project_dir, 9, 1_700_000_003_400).unwrap_err();
         assert!(error.contains("revision is unknown"), "{error}");
+        assert_eq!(
+            ProjectStore::list_revisions(&project_dir).unwrap(),
+            [1, 2, 3]
+        );
+    }
+
+    #[test]
+    fn generates_reviews_and_persists_inferred_candidate_layers() {
+        let state = frozen_state();
+        let temp = tempfile::tempdir().unwrap();
+        let project_dir = temp.path().join("candidate-project");
+        save_project_snapshot(&state, &project_dir, 1_700_000_005_000).unwrap();
+
+        let generated =
+            generate_project_candidates_snapshot(&project_dir, None, None, 1_700_000_005_100)
+                .unwrap();
+        assert_eq!(generated.revision, 2);
+        assert_eq!(generated.selected_version_id, "v1");
+        assert_eq!(generated.candidates.len(), 1);
+        let layer = &generated.candidates[0];
+        assert_eq!(layer.layer_id, "candidates-r2");
+        assert_eq!(layer.evidence_id, generated.evidence_id);
+        assert_eq!(layer.base_version_id, "v1");
+        assert!(layer.nodes.len() >= generated.structure.nodes.len());
+        let candidate = layer
+            .nodes
+            .iter()
+            .find(|node| node.target_id == "candidate:ax:save")
+            .unwrap();
+        assert_eq!(candidate.provenance, "inferred");
+        assert_eq!(candidate.review, "pending");
+        assert_eq!(candidate.confidence, 0.35);
+        assert_eq!(candidate.evidence_refs, ["ax:save"]);
+        assert_eq!(generated.corrections, 0);
+        assert!(!generated.structure.nodes.is_empty());
+
+        let accepted = review_project_candidate_snapshot(
+            &project_dir,
+            &layer.layer_id,
+            &candidate.target_id,
+            "accepted",
+            1_700_000_005_200,
+        )
+        .unwrap();
+        assert_eq!(accepted.revision, 3);
+        let accepted_candidate = accepted.candidates[0]
+            .nodes
+            .iter()
+            .find(|node| node.target_id == "candidate:ax:save")
+            .unwrap();
+        assert_eq!(accepted_candidate.review, "accepted");
+        assert_eq!(accepted_candidate.provenance, "inferred");
+        let loaded = ProjectStore::load(&project_dir).unwrap();
+        assert_eq!(
+            loaded.document.candidate_layers()["candidates-r2"]
+                .get("candidate:ax:save")
+                .unwrap()
+                .review,
+            CandidateReview::Accepted
+        );
+        assert_eq!(loaded.document.archive().evidence_ids().count(), 1);
+        let error = review_project_candidate_snapshot(
+            &project_dir,
+            "candidates-r2",
+            "candidate:ax:save",
+            "rejected",
+            1_700_000_005_300,
+        )
+        .unwrap_err();
+        assert!(error.contains("already reviewed"), "{error}");
+        assert_eq!(
+            ProjectStore::list_revisions(&project_dir).unwrap(),
+            [1, 2, 3]
+        );
+        let error = review_project_candidate_snapshot(
+            &project_dir,
+            "candidates-r2",
+            "candidate:ax:save",
+            "maybe",
+            1_700_000_005_400,
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("unsupported candidate review decision"),
+            "{error}"
+        );
         assert_eq!(
             ProjectStore::list_revisions(&project_dir).unwrap(),
             [1, 2, 3]

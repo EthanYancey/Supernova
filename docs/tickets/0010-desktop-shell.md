@@ -33,6 +33,7 @@
 - `save_project_contract_draft` 持久化 `draft/requires_clarification` 合同；同一 task ID 的草稿可被新 revision 替换并在批准时转为 `approved`，已批准合同拒绝覆盖。
 - `verify_project_export` 对已导出目录调用 `export-bundle::verify_bundle`，返回 manifest 路径、task/evidence ID、生成时间与校验文件数；篡改或缺失文件显式失败。
 - `verify_project_history` 调用 `ProjectStore::verify_all_revisions` 逐 revision 校验并返回完整 revision 列表与最新 revision；任一历史文件/资产损坏显式失败。
+- `generate_project_candidates` 生成并保存本地 `inferred` 候选层；`review_project_candidate` 只接受一次 `accepted/rejected` 决策并写入新 revision，基础 observed 树不变。
 - `copy_export_markdown` 仅在用户显式点击后，把已导出合同 Markdown 经官方 Tauri clipboard manager 写入系统剪贴板；空文本拒绝，不自动覆盖剪贴板。
 - 页面持续显示状态、内存帧数和字节数，并提供 Pause、Resume、Clear 按钮。
 - Freeze 按钮调用 `supernova-observation::freeze_and_build`：先抓当前平台无障碍快照，再冻结 5 秒缓冲，生成确定性 `ObservedStructure` 与 crop/mask PNG 资产，显示 evidence ID、帧数、对象数、未知区数与资产数。最新 `ObservedFreeze` 留在 ShellState；下次冻结替换，Clear Buffer 或退出释放。默认不自动写磁盘；只有显式 Save Project 才写入本地 revision，不生成任务合同。

@@ -62,7 +62,7 @@ pub struct CandidateNode {
     pub review: CandidateReview,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CandidateLayer {
     evidence_id: EvidenceId,
     base_version_id: VersionId,
@@ -105,6 +105,14 @@ impl CandidateLayer {
 
     pub fn nodes(&self) -> &BTreeMap<String, CandidateNode> {
         &self.nodes
+    }
+
+    pub fn evidence_id(&self) -> &EvidenceId {
+        &self.evidence_id
+    }
+
+    pub fn base_version_id(&self) -> &VersionId {
+        &self.base_version_id
     }
 
     pub fn get(&self, target_id: &str) -> Option<&CandidateNode> {

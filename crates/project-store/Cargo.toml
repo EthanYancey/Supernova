@@ -9,13 +9,14 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 supernova-archive = { path = "../archive" }
+supernova-candidate-engine = { path = "../candidate-engine" }
+supernova-corrections = { path = "../corrections" }
 supernova-evidence = { path = "../evidence" }
 supernova-path-safety = { path = "../path-safety" }
 supernova-task-contract = { path = "../task-contract" }
 thiserror.workspace = true
 
 [dev-dependencies]
-supernova-corrections = { path = "../corrections" }
 supernova-model = { path = "../model" }
 supernova-structure = { path = "../structure" }
 supernova-versioning = { path = "../versioning" }
