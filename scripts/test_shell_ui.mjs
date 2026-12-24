@@ -25,6 +25,10 @@ class MockElement {
     this[name] = String(value);
   }
 
+  getAttribute(name) {
+    return Object.hasOwn(this, name) ? this[name] : null;
+  }
+
   addEventListener(type, listener) {
     const listeners = this.listeners.get(type) || [];
     listeners.push(listener);
@@ -85,6 +89,10 @@ for (const match of html.matchAll(/\bid="([^"]+)"/g)) {
     : new MockElement(tagName, id);
   element.hidden = /\bhidden\b/.test(tag?.[0] || '');
   element.disabled = /\bdisabled\b/.test(tag?.[0] || '');
+  for (const attr of ['placeholder', 'aria-label']) {
+    const value = tag?.[0]?.match(new RegExp(`${attr}="([^"]+)"`))?.[1];
+    if (value) element.setAttribute(attr, value);
+  }
   elements.set(id, element);
 }
 
@@ -540,9 +548,11 @@ check(document.documentElement.lang === 'zh-CN' && el('ui-language').value === '
 el('pause').textContent = 'Pause';
 context.applyLanguage('zh-CN');
 check(el('pause').textContent === '暂停' && storage.get('supernova.ui.language') === 'zh-CN', 'Chinese language must translate controls and persist');
+check(el('node-note').getAttribute('placeholder') === '追加用户备注' && el('project-dir').getAttribute('aria-label') === '本地项目目录', 'Chinese language must translate placeholders and aria labels');
 el('ui-language').value = 'en';
 await el('ui-language').trigger('change');
 check(el('pause').textContent === 'Pause' && document.documentElement.lang === 'en', 'English language must restore source copy');
+check(el('node-note').getAttribute('placeholder') === 'Append user note', 'English language must restore placeholder copy');
 check(context.translateDynamicMessage('Saved revision 2: 4 asset(s)').startsWith('已保存版本 2'), 'dynamic success status must localize to Chinese');
 check(context.translateDynamicMessage('Save rejected: disk full') === '保存被拒绝：disk full', 'dynamic rejection prefix must localize while preserving technical detail');
 context.applyLanguage('en');

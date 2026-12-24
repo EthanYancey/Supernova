@@ -1760,6 +1760,56 @@
       'Offline Update Verification': '离线更新校验', 'Verify Release': '校验发布',
       'Start Supernova at login': '登录时启动 Supernova',
       'Draft': '草稿', 'Accepted': '已接受', 'Rejected': '已拒绝',
+      'Inspect': '检查', 'Locate': '定位', 'Activate': '激活', 'Toggle': '切换',
+      'Set value': '设置值', 'Select': '选择', 'Scroll': '滚动', 'Drag': '拖拽', 'Annotate': '标注',
+      'State equals': '状态等于', 'Object exists': '对象存在', 'Manual confirmation': '人工确认',
+    };
+    const EN_ATTR_TO_ZH = {
+      'Append user note': '追加用户备注', 'Ed25519 public key PEM': 'Ed25519 公钥 PEM',
+      'Existing Supernova bundle directory': '已有 Supernova Bundle 目录',
+      'Expected state or confirmation (first target)': '期望状态或确认条件（首个目标）',
+      'Explicit forbidden action or boundary': '明确禁止的操作或边界',
+      'Goal in your own words': '用自己的话描述目标',
+      'Merge target IDs, comma-separated': '待合并目标 ID，逗号分隔',
+      'New user-provided label': '新的用户提供标签',
+      'Observed target IDs, comma-separated': '已观察目标 ID，逗号分隔',
+      'Optional details': '可选详情', 'Parent ID (empty = root)': '父级 ID（留空 = 根）',
+      'Release manifest JSON': '发布清单 JSON', 'Result ID': '结果 ID',
+      'Result label (optional)': '结果标签（可选）', 'Role': '角色',
+      'Split into IDs, comma-separated': '拆分结果 ID，逗号分隔',
+      'State (empty clears)': '状态（留空则清除）',
+      'Task ID (letters, digits, - or _)': '任务 ID（字母、数字、- 或 _）',
+      'Update artifact file': '更新产物文件',
+      'What was insufficient about this tree?': '当前结构哪里不满足？',
+      'X max (0..1)': 'X 最大值（0..1）', 'X min (0..1)': 'X 最小值（0..1）',
+      'Y max (0..1)': 'Y 最大值（0..1）', 'Y min (0..1)': 'Y 最小值（0..1）',
+      'Z index': 'Z 顺序', 'Alpha 0 to 255': 'Alpha 0 到 255',
+      'Annotated export image source': '标注导出图来源',
+      'Approved contract to export': '待导出的已批准合同',
+      'Approved or saved task contracts': '已批准或已保存的任务合同',
+      'Brush radius': '画刷半径', 'Candidate proposal JSON path': '候选清单 JSON 路径',
+      'Completion criterion': '完成条件', 'Completion expectation': '完成期望',
+      'Contract operation': '合同操作', 'Contract target IDs': '合同目标 ID',
+      'Derived mask preview; click or drag to paint': '派生 Mask 预览；点击或拖动绘制',
+      'Forbidden action': '禁止操作', 'Geometry X max': '几何 X 最大值',
+      'Geometry X min': '几何 X 最小值', 'Geometry Y max': '几何 Y 最大值',
+      'Geometry Y min': '几何 Y 最小值', 'Interface language': '界面语言',
+      'Latest observed structure': '最新观察结构', 'Left version to compare': '左侧比较版本',
+      'Local project directory': '本地项目目录', 'Local project save and open': '本地项目保存与打开',
+      'Mask X': 'Mask X', 'Mask Y': 'Mask Y', 'Mask asset': 'Mask 资产',
+      'Merge result ID': '合并结果 ID', 'Merge result label': '合并结果标签',
+      'Merge target IDs': '合并目标 ID', 'New label': '新标签', 'Node role': '节点角色',
+      'Node state': '节点状态', 'Observed target to rename': '待重命名的观察目标',
+      'Offline update verification': '离线更新校验', 'Opened project replay': '已打开项目回放',
+      'Parent target ID': '父级目标 ID', 'Portable bundle directory to import': '待导入的便携 Bundle 目录',
+      'Portable export output directory': '便携导出输出目录', 'Project evidence to replay': '待回放项目证据',
+      'Project revision to restore': '待恢复项目版本', 'Project version to replay': '待回放项目版本',
+      'Regeneration feedback details': '重新生成反馈详情', 'Regeneration feedback summary': '重新生成反馈摘要',
+      'Release artifact path': '发布产物路径', 'Release manifest JSON path': '发布清单 JSON 路径',
+      'Release public key path': '发布公钥路径', 'Right version to compare': '右侧比较版本',
+      'Selected version status': '所选版本状态', 'Split result IDs': '拆分结果 ID',
+      'Task contract ID': '任务合同 ID', 'Task goal': '任务目标',
+      'Unknown regions': '未知区域', 'User note': '用户备注', 'Z index': 'Z 顺序',
     };
     const ZH_STATUS_PREFIX = {
       'Save': '保存', 'Open': '打开', 'Import': '导入', 'Version replay': '版本回放',
@@ -1824,6 +1874,15 @@
       currentLanguage = selected;
       document.documentElement.lang = selected;
       uiLanguage.value = selected;
+      for (const element of document.querySelectorAll('input, select, button')) {
+        element._i18nAttrs = element._i18nAttrs || {};
+        for (const attr of ['placeholder', 'aria-label']) {
+          const current = element.getAttribute(attr);
+          if (current && Object.hasOwn(EN_ATTR_TO_ZH, current) && !element._i18nAttrs[attr]) element._i18nAttrs[attr] = current;
+          const source = element._i18nAttrs[attr];
+          if (source) element.setAttribute(attr, selected === 'zh-CN' ? EN_ATTR_TO_ZH[source] : source);
+        }
+      }
       for (const element of document.querySelectorAll('button, h1, h2, h3, p, small, option, label')) {
         const current = element.textContent;
         if (!element._i18nSource && Object.hasOwn(EN_TO_ZH, current)) element._i18nSource = current;
