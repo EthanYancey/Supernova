@@ -44,7 +44,7 @@
 - 设置区提供 `Start Supernova at login` 复选框，默认关闭；只有用户切换才调用本机登录启动注册，写入后回读确认。
 - 本地开发打包脚本：`scripts/package_macos_adhoc.sh` 生成并验证 ad-hoc `Supernova.app`/ZIP/DMG；`scripts/package_windows_cross_zip.sh` 生成 Windows 交叉目标 ZIP；产物写入被忽略的 `target/package/`，不代表正式签名或公证。
 - 原生启动烟测：`SUPERNOVA_SHELL_DISABLE_CAPTURE=1` 跳过采集轮询线程，`scripts/smoke_native_shell_no_capture.sh` 启动 release 原生窗口 2 秒，确认进程存活、Launch Services ASN 注册且无 fatal/panic；该测试不读取屏幕像素。`System Events` 查询因缺少 Automation 权限被阻塞，后续改用 native AX/UI 自动化完成窗口按钮烟测。
-- 最新 ad-hoc `.app` 已在禁用采集环境下通过原生 AX/UI 自动化真实点击：初始 `WATCHING/0 frame/0 byte`，Pause 后 `PAUSED` 且 Pause 禁用/Resume 启用，Resume 回到 `WATCHING`，Clear 保持空，Freeze 显示 `capture buffer is empty`，无效 Open 显示 `project has no revisions`，未冻结 Save 显示 `no frozen evidence`；测试后已退出应用。托盘菜单与有效项目全链路 UI 仍待自动化。
+- 最新 ad-hoc `.app` 已在禁用采集环境下通过原生 AX/UI 自动化真实点击：初始 `WATCHING/0 frame/0 byte`，Pause 后 `PAUSED` 且 Pause 禁用/Resume 启用，Resume 回到 `WATCHING`，Clear 保持空，Freeze 显示 `capture buffer is empty`，无效 Open 显示 `project has no revisions`，未冻结 Save 显示 `no frozen evidence`。随后打开有效夹具项目 rev1，Load Into Editor，Save 成 rev2，重新 Open rev2，Verify Project 显示 1/2，生成 9 个 inferred candidates 成 rev3，Accept 一项成 rev4，Verify Project 显示 1/2/3/4；全程 0 frame/0 byte，测试后已退出。托盘菜单自动化仍待完成。
 
 ## 非目标
 

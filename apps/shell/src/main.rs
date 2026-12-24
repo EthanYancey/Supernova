@@ -3343,6 +3343,20 @@ mod tests {
         }
     }
 
+    fn copy_fixture_directory(source: &Path, target: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(target)?;
+        for entry in std::fs::read_dir(source)? {
+            let entry = entry?;
+            let destination = target.join(entry.file_name());
+            if entry.file_type()?.is_dir() {
+                copy_fixture_directory(&entry.path(), &destination)?;
+            } else {
+                std::fs::copy(entry.path(), destination)?;
+            }
+        }
+        Ok(())
+    }
+
     fn frozen_state() -> ShellState {
         frozen_state_with_frame(10, 200)
     }
@@ -3735,6 +3749,14 @@ mod tests {
             .unwrap();
         assert_eq!(replayed_node.label.as_deref(), Some("Persist"));
         assert_eq!(replayed_node.provenance, "user_provided");
+        if let Ok(output) = std::env::var("SUPERNOVA_TEST_PROJECT_EXPORT") {
+            let output = Path::new(&output);
+            assert!(
+                !output.exists(),
+                "fixture export path must not already exist"
+            );
+            copy_fixture_directory(&project_dir, output).unwrap();
+        }
     }
 
     #[test]

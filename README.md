@@ -87,7 +87,7 @@ scripts/smoke_native_shell_no_capture.sh
 
 Artifacts and `SHA256SUMS.txt` are written under `target/package/`. The macOS bundle uses an ad-hoc signature and is not notarized; the Windows executable is cross-built under `x86_64-pc-windows-gnu` and has no Authenticode signature. Developer ID/Authenticode signing, notarization, installer metadata, and updater key/rollback validation remain required for release.
 
-`scripts/smoke_native_shell_no_capture.sh` verifies the release binary registers as a native macOS application without polling screen capture. The rebuilt ad-hoc `.app` was also exercised through native AX/UI automation with capture disabled: real Pause, Resume, Clear, empty Freeze, invalid Open, and Save-without-freeze clicks produced the expected visible states while buffered frames stayed at zero. Tray-menu automation and full valid-project UI flows remain pending.
+`scripts/smoke_native_shell_no_capture.sh` verifies the release binary registers as a native macOS application without polling screen capture. The rebuilt ad-hoc `.app` was also exercised through native AX/UI automation with capture disabled: Pause, Resume, Clear, empty Freeze, invalid Open, and Save-without-freeze clicks produced expected states. A valid fixture project was then opened, loaded into the editor, saved as revision 2, reopened, verified, generated 9 inferred candidates in revision 3, accepted one in revision 4, and verified all four revisions while buffered frames stayed at zero. Tray-menu automation remains pending.
 
 ## Privacy and Trust Boundaries
 

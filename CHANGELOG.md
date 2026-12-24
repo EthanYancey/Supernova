@@ -47,6 +47,7 @@ All notable changes use semantic versions. This project is currently pre-1.0 and
 
 ### Verified
 
+- Native AX/UI automation on the rebuilt capture-disabled ad-hoc app opened a generated project fixture (revision 1), loaded its corrected evidence/version into the editor, clicked Save Project to create revision 2, reopened revision 2, verified 2 revisions, generated 9 inferred candidates in revision 3, accepted one candidate in revision 4, verified all 4 revisions, and quit. Buffered capture stayed at `0 frame(s), 0 byte(s)` throughout.
 - Rebuilt ad-hoc `Supernova.app` with `SUPERNOVA_SHELL_DISABLE_CAPTURE=1` and bound it through native AX/UI automation. AX reported `WATCHING`, `0 frame(s), 0 byte(s)`; real clicks changed Pause to `PAUSED`, Resume back to `WATCHING`, Clear stayed empty, Freeze showed `capture buffer is empty`, invalid Open showed `project has no revisions`, and Save without freeze showed `no frozen evidence`. The app was quit after the test.
 - The capture-disabled release shell registered with macOS Launch Services (`ASN:0x0-0x1c71c7-"supernova-shell"`) and stayed alive for 2 seconds. `System Events` UI scripting was blocked by missing Automation permission, so real button/tray clicks remain unverified rather than silently skipped.
 - `scripts/package_macos_adhoc.sh` produced a valid ad-hoc signed `Supernova.app`, ZIP, and DMG with SHA-256 inventory; `scripts/package_windows_cross_zip.sh` produced a PE32+ executable ZIP with SHA-256. No Developer ID, notarization, Windows Authenticode, or updater signing existed in this environment.
