@@ -22,6 +22,7 @@
 - 已增加反馈驱动子版本创建：只有匹配版本已载入编辑器后按钮才可用，反馈摘要必填；子版本保持相同 evidence/observed 基础载荷，复制当前修正为独立层并记录反馈，成功后释放编辑器。回归验证父子版本、反馈、修正层复制、基础 provenance 保持 observed，以及纯 Note 修正也可随层传递。
 - 已增加候选层 UI：回放区可生成 inferred 候选，逐项显示 provenance/confidence/bbox/review，并提供 Accept/Reject；审核后刷新列表并保存 revision，不修改 observed base。回归覆盖生成参数、候选列表、接受请求、状态刷新和已审核节点拒绝重复审核。
 - 已增加 Import Model JSON：打开项目后可输入候选 JSON 路径并导入，成功刷新候选列表、provenance/confidence/bbox/pending 审核按钮及 revision，失败显示后端拒绝原因且保留重试。回归覆盖未开项目禁用、空路径零调用、路径/evidence/version 参数、列表与状态刷新、成功和失败后的按钮状态。
+- 已增加原生层级树交互：根/子/派生节点按深度优先缩进显示，Collapse/Expand 只改变本地可见行并隐藏完整后代，Select 回填编辑器字段且高亮当前行，Merge 复选框按树顺序生成多目标；交互不调用后端。回归覆盖三级树折叠/恢复、aria-expanded、选择字段与高亮、勾选/取消、Merge 参数和刷新后的派生组。
 - 已增加 Import Bundle 界面：Local Project 区提供 bundle 目录与新项目目录输入，导入后打开新 revision；回归覆盖路径参数、状态提示与 replay 刷新。
 - 已增加派生 mask 画布：加载选中 mask 的 PNG 预览，按画布缩放把 pointer 坐标映射到 mask 像素，支持 alpha 与有界半径画刷；保留数值坐标 Apply/Reset。回归验证预览 PNG、单像素/半径填充、越界拒绝与前端 canvas 映射。
 - 已增加交互式几何输入：节点选择器显示/预填归一化 bbox，Set Geometry 提交到独立修正层；Split 后无几何派生节点也可赋予 user_provided bbox。回归验证观察节点和派生节点视图更新、基础 bbox 不变、基线冲突与越界拒绝。
@@ -35,8 +36,8 @@
 - 已增加合同草稿持久化：Save Draft 将不完整或完整但未批准的合同写入新 revision，接着可以同一 task ID 继续更新或批准；批准后合同不可再被草稿覆盖。回归验证 `requires_clarification` 落盘、批准原地替换同一 ID、已批准合同拒绝替换、未知草稿拒绝及 revision 序列。
 - 已增加显式剪贴板写入：导出成功后显示 Copy Task Markdown 按钮；命令拒绝空白文本并经官方 Tauri clipboard manager 写入系统剪贴板，返回复制字符数。回归验证空内容拒绝且 Markdown 原样保留；真实按钮点击与系统剪贴板端到端交互仍归桌面 UI 自动化任务。
 - 已通过视图映射与 camelCase 序列化单测；页面使用 `textContent` 构建节点，避免注入。
-- 已增加 `scripts/test_shell_ui.mjs` 前端交互回归：在 Node `vm` 中执行真实内联脚本并注入最小 DOM/Tauri IPC 桩，120 项断言覆盖初始状态、Freeze、派生 mask 预览/画刷、几何 bbox 编辑、候选生成/审核/模型 JSON 导入、Save/Open/Import Bundle、revision 恢复/项目历史校验、证据选择、版本重放/比较/设为当前/状态更新/载入编辑器/反馈子版本、合同预览/草稿持久化/批准、便携导出/显式 annotated 选择/校验、Markdown 复制和失败打开清空旧回放。
-- 未完成：交互式几何选择/穿透、派生节点几何编辑、重新生成/反馈界面与 OS 级导出/剪贴板交互自动化。
+- 已增加 `scripts/test_shell_ui.mjs` 前端交互回归：在 Node `vm` 中执行真实内联脚本并注入最小 DOM/Tauri IPC 桩，139 项断言覆盖初始状态、Freeze、派生 mask 预览/画刷、几何 bbox 编辑、层级展开/收起/选择/多选 Merge、候选生成/审核/模型 JSON 导入、Save/Open/Import Bundle、revision 恢复/项目历史校验、证据选择、版本重放/比较/设为当前/状态更新/载入编辑器/反馈子版本、合同预览/草稿持久化/批准、便携导出/显式 annotated 选择/校验、Markdown 复制和失败打开清空旧回放。
+- 未完成：截图叠加层的几何选区/穿透、真正模型驱动的重新生成树、OS 级导出文件选择器与托盘菜单自动化。
 
 ## 风险
 

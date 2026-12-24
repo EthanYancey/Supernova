@@ -69,8 +69,12 @@
     #node-list, #unknown-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
     #unknown-list { margin-top: 10px; }
     .tree-item { padding: 10px; border: 1px solid #34405a; border-radius: 8px; background: #171d29; }
+    .tree-item.selected { border-color: #6ea8fe; box-shadow: 0 0 0 1px #6ea8fe inset; }
     .tree-title { display: block; font-weight: 700; overflow-wrap: anywhere; }
     .tree-meta { display: block; margin-top: 4px; color: #9eabc1; font-size: 12px; overflow-wrap: anywhere; }
+    .node-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+    .node-actions button { flex: 0 0 auto; padding: 5px 8px; font-size: 12px; }
+    .merge-check { display: inline-flex; align-items: center; gap: 4px; color: #9eabc1; font-size: 12px; }
     #mask-editor { margin-top: 14px; padding: 12px; border: 1px solid #34405a; border-radius: 10px; background: #171d29; }
     #mask-editor[hidden] { display: none; }
     #mask-editor h3 { margin: 0 0 8px; font-size: 14px; }
@@ -444,6 +448,8 @@
     let latestReplay = null;
     let openedProjectDir = '';
     let editorLoaded = false;
+    const collapsedTargets = new Set();
+    let selectedMergeTargets = new Set();
     let lastExportOutputDir = '';
     let maskPreviewToken = 0;
     let paintingMask = false;
@@ -497,6 +503,17 @@
       metaNode.textContent = meta;
       item.append(titleNode, metaNode);
       return item;
+    }
+
+    const parseIds = value => value.split(',').map(item => item.trim()).filter(Boolean);
+
+    function resetTreeInteractions() {
+      collapsedTargets.clear();
+      selectedMergeTargets = new Set();
+      mergeTargets.value = '';
+      mergeResult.value = '';
+      mergeLabel.value = '';
+      splitIds.value = '';
     }
 
     async function reviewProjectCandidate(layerId, targetId, decision) {
@@ -712,6 +729,7 @@
     }
 
     function resetStructure() {
+      resetTreeInteractions();
       structurePanel.hidden = true;
       structureSummary.textContent = '';
       nodeList.replaceChildren();
@@ -833,17 +851,128 @@
       void flushMaskPaint();
     }
 
+    function syncSelectedNodeEditor() {
+      const allTargets = [...latestNodes, ...latestDerived];
+      const selected = allTargets.find(node => node.targetId === renameTarget.value);
+      renameLabel.value = selected?.label || '';
+      nodeRole.value = selected?.role || '';
+      nodeState.value = selected?.state || '';
+      nodeParent.value = selected?.parentId || '';
+      nodeZ.value = selected?.zIndex ?? '';
+      nodeNote.value = '';
+      geomXMin.value = selected?.bbox?.[0] ?? '';
+      geomYMin.value = selected?.bbox?.[1] ?? '';
+      geomXMax.value = selected?.bbox?.[2] ?? '';
+      geomYMax.value = selected?.bbox?.[3] ?? '';
+      excludeToggle.textContent = selected?.excluded ? 'Include Node' : 'Exclude Node';
+    }
+
+    function orderedStructureRows(allTargets) {
+      const byId = new Map(allTargets.map(node => [node.targetId, node]));
+      const children = new Map();
+      const roots = [];
+      for (const node of allTargets) {
+        const parentId = node.parentId && node.parentId !== node.targetId && byId.has(node.parentId) ? node.parentId : null;
+        if (parentId) {
+          const list = children.get(parentId) || [];
+          list.push(node);
+          children.set(parentId, list);
+        } else {
+          roots.push(node);
+        }
+      }
+      const rows = [];
+      const visited = new Set();
+      const hidden = new Set();
+      const markHidden = node => {
+        if (hidden.has(node.targetId) || visited.has(node.targetId)) return;
+        hidden.add(node.targetId);
+        for (const child of children.get(node.targetId) || []) markHidden(child);
+      };
+      const visit = (node, depth) => {
+        if (visited.has(node.targetId)) return;
+        visited.add(node.targetId);
+        const childCount = (children.get(node.targetId) || []).length;
+        rows.push({ node, depth, hasChildren: childCount > 0 });
+        if (collapsedTargets.has(node.targetId)) {
+          for (const child of children.get(node.targetId) || []) markHidden(child);
+        } else {
+          for (const child of children.get(node.targetId) || []) visit(child, depth + 1);
+        }
+      };
+      for (const root of roots) visit(root, 0);
+      for (const node of allTargets) if (!hidden.has(node.targetId)) visit(node, 0);
+      return rows;
+    }
+
+    function renderStructureNodes() {
+      const observedIds = new Set(latestNodes.map(node => node.targetId));
+      const allTargets = [...latestNodes, ...latestDerived];
+      const validIds = new Set(allTargets.map(node => node.targetId));
+      selectedMergeTargets = new Set(parseIds(mergeTargets.value).filter(id => validIds.has(id)));
+      mergeTargets.value = allTargets.map(node => node.targetId).filter(id => selectedMergeTargets.has(id)).join(', ');
+      nodeList.replaceChildren(...orderedStructureRows(allTargets).map(({ node, depth, hasChildren }) => {
+        const title = node.label || node.role || node.targetId;
+        const geometry = node.bbox ? ` · bbox ${node.bbox.map(value => `${Math.round(value * 100)}%`).join(', ')}` : '';
+        const meta = observedIds.has(node.targetId)
+          ? `${node.role} · ${node.provenance} · ${node.visibility} · confidence ${node.confidence.toFixed(2)}${geometry}`
+          : `${node.role || 'derived'} · ${node.provenance} · derived correction${geometry}`;
+        const item = treeItem(title, meta);
+        item.style.paddingLeft = `${10 + depth * 18}px`;
+        if (node.targetId === renameTarget.value) item.className = 'tree-item selected';
+        const actions = document.createElement('div');
+        actions.className = 'node-actions';
+        if (hasChildren) {
+          const collapsed = collapsedTargets.has(node.targetId);
+          const toggle = document.createElement('button');
+          toggle.type = 'button';
+          toggle.textContent = collapsed ? 'Expand' : 'Collapse';
+          toggle.setAttribute('aria-expanded', String(!collapsed));
+          toggle.setAttribute('aria-label', `${collapsed ? 'Expand' : 'Collapse'} ${node.targetId} children`);
+          toggle.addEventListener('click', () => {
+            if (collapsedTargets.has(node.targetId)) collapsedTargets.delete(node.targetId);
+            else collapsedTargets.add(node.targetId);
+            renderStructureNodes();
+          });
+          actions.append(toggle);
+        }
+        const select = document.createElement('button');
+        select.type = 'button';
+        select.textContent = 'Select';
+        select.setAttribute('aria-label', `Select ${node.targetId}`);
+        select.addEventListener('click', () => {
+          renameTarget.value = node.targetId;
+          syncSelectedNodeEditor();
+          renderStructureNodes();
+          renameStatus.textContent = `Selected ${node.targetId} for editing.`;
+        });
+        actions.append(select);
+        const mergeLabel = document.createElement('label');
+        mergeLabel.className = 'merge-check';
+        const mergeCheck = document.createElement('input');
+        mergeCheck.type = 'checkbox';
+        mergeCheck.checked = selectedMergeTargets.has(node.targetId);
+        mergeCheck.setAttribute('aria-label', `Include ${node.targetId} in merge`);
+        mergeCheck.addEventListener('change', () => {
+          if (mergeCheck.checked) selectedMergeTargets.add(node.targetId);
+          else selectedMergeTargets.delete(node.targetId);
+          mergeTargets.value = allTargets.map(item => item.targetId).filter(id => selectedMergeTargets.has(id)).join(', ');
+        });
+        const mergeText = document.createElement('span');
+        mergeText.textContent = 'Merge';
+        mergeLabel.append(mergeCheck, mergeText);
+        actions.append(mergeLabel);
+        item.append(actions);
+        return item;
+      }));
+    }
+
     async function loadStructure() {
       try {
         const structure = await tauri.core.invoke('get_latest_structure');
         latestNodes = structure.nodes;
         latestDerived = structure.derivedNodes;
         structureSummary.textContent = `${structure.engineVersion} · evidence ${structure.evidenceId}`;
-        nodeList.replaceChildren(...structure.nodes.map(node => {
-          const title = node.label || node.role || node.targetId;
-          const bbox = node.bbox.map(value => `${Math.round(value * 100)}%`).join(', ');
-          return treeItem(title, `${node.role} · ${node.provenance} · ${node.visibility} · confidence ${node.confidence.toFixed(2)} · bbox ${bbox}`);
-        }));
         const allTargets = [...structure.nodes, ...structure.derivedNodes];
         renameTarget.replaceChildren(...allTargets.map(node => {
           const option = document.createElement('option');
@@ -851,22 +980,8 @@
           option.textContent = `${node.label || node.role || node.targetId} · ${node.provenance}`;
           return option;
         }));
-        nodeList.append(...structure.derivedNodes.map(node => {
-          const geometry = node.bbox ? ` · bbox ${node.bbox.map(value => `${Math.round(value * 100)}%`).join(', ')}` : '';
-          return treeItem(node.label || node.role || node.targetId, `${node.role || 'derived'} · ${node.provenance} · derived correction${geometry}`);
-        }));
-        const selected = allTargets.find(node => node.targetId === renameTarget.value);
-        renameLabel.value = selected?.label || '';
-        nodeRole.value = selected?.role || '';
-        nodeState.value = selected?.state || '';
-        nodeParent.value = selected?.parentId || '';
-        nodeZ.value = selected?.zIndex ?? '';
-        nodeNote.value = '';
-        geomXMin.value = selected?.bbox?.[0] ?? '';
-        geomYMin.value = selected?.bbox?.[1] ?? '';
-        geomXMax.value = selected?.bbox?.[2] ?? '';
-        geomYMax.value = selected?.bbox?.[3] ?? '';
-        excludeToggle.textContent = selected?.excluded ? 'Include Node' : 'Exclude Node';
+        syncSelectedNodeEditor();
+        renderStructureNodes();
         unknownList.replaceChildren(...structure.unknowns.map(region => {
           const bbox = region.bbox.map(value => `${Math.round(value * 100)}%`).join(', ');
           return treeItem(`Unknown: ${region.reason}`, `${region.provenance} · bbox ${bbox}`);
@@ -917,17 +1032,8 @@
       }
     });
     renameTarget.addEventListener('change', () => {
-      const selected = [...latestNodes, ...latestDerived].find(node => node.targetId === renameTarget.value);
-      renameLabel.value = selected?.label || '';
-      nodeRole.value = selected?.role || '';
-      nodeState.value = selected?.state || '';
-      nodeParent.value = selected?.parentId || '';
-      nodeZ.value = selected?.zIndex ?? '';
-      geomXMin.value = selected?.bbox?.[0] ?? '';
-      geomYMin.value = selected?.bbox?.[1] ?? '';
-      geomXMax.value = selected?.bbox?.[2] ?? '';
-      geomYMax.value = selected?.bbox?.[3] ?? '';
-      excludeToggle.textContent = selected?.excluded ? 'Include Node' : 'Exclude Node';
+      syncSelectedNodeEditor();
+      renderStructureNodes();
     });
     renameApply.addEventListener('click', async () => {
       if (!renameTarget.value) return;
@@ -1024,7 +1130,6 @@
         correctionRedo.disabled = false;
       }
     });
-    const parseIds = value => value.split(',').map(item => item.trim()).filter(Boolean);
     mergeApply.addEventListener('click', async () => {
       mergeApply.disabled = true;
       try {
@@ -1077,6 +1182,7 @@
         freezeResult.textContent = `Frozen ${result.evidenceId}: ${result.frames} frame(s), ${result.nodes} observed object(s), ${result.unknowns} unknown region(s), ${result.assets} asset(s). Kept in memory until saved, the next freeze, Clear Buffer, or exit.`;
         editorLoaded = false;
         syncChildVersionAction();
+        resetTreeInteractions();
         await loadStructure();
       } catch (error) {
         freezeResult.textContent = `Freeze unavailable: ${error}`;
@@ -1294,6 +1400,7 @@
           evidenceId,
           versionId,
         });
+        resetTreeInteractions();
         await loadStructure();
         editorLoaded = true;
         syncChildVersionAction();

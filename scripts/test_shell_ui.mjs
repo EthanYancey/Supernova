@@ -16,8 +16,13 @@ class MockElement {
     this.checked = false;
     this.disabled = false;
     this.hidden = false;
+    this.style = {};
     this.children = [];
     this.listeners = new Map();
+  }
+
+  setAttribute(name, value) {
+    this[name] = String(value);
   }
 
   addEventListener(type, listener) {
@@ -209,6 +214,23 @@ const tauri = {
               bbox: [args.xMin, args.yMin, args.xMax, args.yMax],
               provenance: 'user_provided',
             })),
+          };
+          return editorStructure;
+        }
+        case 'merge_structure_nodes': {
+          editorStructure = {
+            ...editorStructure,
+            nodes: editorStructure.nodes.filter(node => !args.targetIds.includes(node.targetId)),
+            derivedNodes: [
+              ...(editorStructure.derivedNodes || []).filter(node => !args.targetIds.includes(node.targetId)),
+              {
+                ...node(args.resultingLabel || 'Merged group', 'user_provided'),
+                targetId: args.resultingId,
+                parentId: null,
+                role: 'group',
+                bbox: [0.1, 0.1, 0.9, 0.5],
+              },
+            ],
           };
           return editorStructure;
         }
@@ -483,6 +505,61 @@ check(lastCall('set_structure_node_geometry').args.targetId === 'ax:save', 'geom
 check(lastCall('set_structure_node_geometry').args.xMin === 0.2 && lastCall('set_structure_node_geometry').args.yMax === 0.8, 'geometry edit must pass normalized bounds');
 check(el('node-list').children[0].children[1].textContent.includes('bbox 20%, 25%, 75%, 80%'), 'geometry edit must refresh rendered bbox');
 check(el('rename-status').textContent.includes('Updated normalized geometry for ax:save'), 'geometry edit result must render');
+
+editorStructure = {
+  ...structureView,
+  nodes: [
+    { ...node('Save'), targetId: 'ax:save', parentId: null, bbox: [0.1, 0.1, 0.2, 0.2] },
+    { ...node('Options'), targetId: 'ax:options', parentId: 'ax:save', bbox: [0.1, 0.2, 0.3, 0.3] },
+    { ...node('Export'), targetId: 'ax:export', parentId: 'ax:options', bbox: [0.1, 0.3, 0.4, 0.4] },
+    { ...node('Cancel'), targetId: 'ax:cancel', parentId: null, bbox: [0.7, 0.1, 0.9, 0.2] },
+  ],
+  derivedNodes: [
+    { ...node('Grouped save', 'user_provided'), targetId: 'merged:group', parentId: 'ax:save', role: 'group', bbox: [0.1, 0.1, 0.5, 0.5] },
+  ],
+};
+await context.loadStructure();
+const structureReads = commandCount('get_latest_structure');
+const rowTitles = () => el('node-list').children.map(row => row.children[0].textContent);
+check(el('node-list').children.length === 5, 'hierarchy must render observed and derived nodes depth-first');
+check(rowTitles().join('|') === 'Save|Options|Export|Grouped save|Cancel', 'tree order must follow parent-child hierarchy before roots');
+check(el('node-list').children[2].style.paddingLeft === '46px', 'nested node indentation must follow depth');
+await el('node-list').children[0].children[2].children[0].trigger('click');
+check(rowTitles().join('|') === 'Save|Cancel', 'collapsing a node must hide its entire subtree');
+check(commandCount('get_latest_structure') === structureReads, 'expand/collapse must stay view-only without backend reload');
+check(el('node-list').children[0].children[2].children[0]['aria-expanded'] === 'false', 'collapsed toggle must expose aria-expanded false');
+await el('node-list').children[0].children[2].children[0].trigger('click');
+check(el('node-list').children.length === 5, 'expanding a node must restore its subtree');
+await el('node-list').children[1].children[2].children[0].trigger('click');
+check(rowTitles().join('|') === 'Save|Options|Grouped save|Cancel', 'child-level collapse must hide only that child subtree');
+await el('node-list').children[1].children[2].children[0].trigger('click');
+check(el('node-list').children.length === 5, 'child-level expand must restore the grandchild');
+await el('node-list').children[2].children[2].children[0].trigger('click');
+check(el('rename-target').value === 'ax:export', 'selecting a tree row must choose that target editor');
+check(el('geom-x-min').value === 0.1 && el('geom-y-max').value === 0.4, 'selecting a tree row must populate geometry fields');
+check(el('node-list').children[2].className.includes('selected'), 'selected tree row must be visually marked');
+check(commandCount('get_latest_structure') === structureReads, 'node selection must stay view-only without backend reload');
+const saveMergeCheck = el('node-list').children[0].children[2].children[2].children[0];
+const cancelMergeCheck = el('node-list').children[4].children[2].children[1].children[0];
+saveMergeCheck.checked = true;
+await saveMergeCheck.trigger('change');
+cancelMergeCheck.checked = true;
+await cancelMergeCheck.trigger('change');
+check(el('merge-targets').value === 'ax:save, ax:cancel', 'merge checkboxes must populate targets in tree order');
+saveMergeCheck.checked = false;
+await saveMergeCheck.trigger('change');
+check(el('merge-targets').value === 'ax:cancel', 'unchecking a merge target must remove it');
+saveMergeCheck.checked = true;
+await saveMergeCheck.trigger('change');
+el('merge-result').value = 'merged:top';
+el('merge-label').value = 'Merged top';
+await el('merge-apply').trigger('click');
+check(lastCall('merge_structure_nodes').args.targetIds.join('|') === 'ax:save|ax:cancel', 'merge action must submit checked targets');
+check(lastCall('merge_structure_nodes').args.resultingId === 'merged:top', 'merge action must submit the result ID');
+check(el('merge-targets').value === '', 'merged targets must leave the checked set');
+check(rowTitles().includes('Merged top'), 'merged derived group must render after refresh');
+editorStructure = structureView;
+await context.loadStructure();
 
 await el('save-project').trigger('click');
 check(commandCount('save_project') === 0, 'blank save directory must not invoke backend');
