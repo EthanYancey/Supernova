@@ -8,6 +8,7 @@ hex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+supernova-candidate-engine = { path = "../candidate-engine" }
 supernova-context-bridge = { path = "../context-bridge" }
 supernova-corrections = { path = "../corrections" }
 supernova-evidence = { path = "../evidence" }

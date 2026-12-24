@@ -6,8 +6,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use supernova_candidate_engine::CandidateLayer;
 use supernova_context_bridge::render_markdown;
-use supernova_corrections::{CorrectionConflict, CorrectionLayer};
+use supernova_corrections::{CorrectionConflict, CorrectionLayer, CorrectionOperation};
 use supernova_evidence::EvidenceId;
 use supernova_project_store::LoadedProject;
 use supernova_task_contract::{ContractStatus, TaskId};
@@ -16,7 +17,14 @@ use thiserror::Error;
 
 pub const STRUCTURE_SCHEMA_VERSION: &str = "supernova.structure/v2";
 pub const BUNDLE_SCHEMA_VERSION: &str = "supernova.bundle/v2";
-const RESERVED_PATHS: [&str; 4] = ["manifest.json", "structure.json", "task.json", "task.md"];
+pub const CANDIDATE_SCHEMA_VERSION: &str = "supernova.candidates/v1";
+const RESERVED_PATHS: [&str; 5] = [
+    "manifest.json",
+    "structure.json",
+    "task.json",
+    "task.md",
+    "candidates.json",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportRequest {
@@ -32,7 +40,7 @@ pub struct ExportReceipt {
     pub clipboard_text: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct StructureExport {
     schema_version: String,
     evidence_id: EvidenceId,
@@ -40,6 +48,13 @@ struct StructureExport {
     versions: VersionTree,
     corrections: BTreeMap<VersionId, Vec<CorrectionLayer>>,
     pending_conflicts: BTreeMap<VersionId, Vec<CorrectionConflict>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct CandidateExport {
+    schema_version: String,
+    evidence_id: EvidenceId,
+    layers: BTreeMap<String, CandidateLayer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,6 +170,22 @@ pub fn publish(
     files.insert(
         "structure.json".into(),
         serde_json::to_vec_pretty(&structure)
+            .map_err(|error| ExportError::Serialization(error.to_string()))?,
+    );
+    let candidate_export = CandidateExport {
+        schema_version: CANDIDATE_SCHEMA_VERSION.into(),
+        evidence_id: request.evidence_id.clone(),
+        layers: project
+            .document
+            .candidate_layers()
+            .iter()
+            .filter(|(_, layer)| layer.evidence_id() == &request.evidence_id)
+            .map(|(layer_id, layer)| (layer_id.clone(), layer.clone()))
+            .collect(),
+    };
+    files.insert(
+        "candidates.json".into(),
+        serde_json::to_vec_pretty(&candidate_export)
             .map_err(|error| ExportError::Serialization(error.to_string()))?,
     );
 
@@ -489,6 +520,8 @@ pub enum ExportError {
     BundleFileSizeMismatch(String),
     #[error("bundle file hash does not match manifest: {0}")]
     BundleFileHashMismatch(String),
+    #[error("invalid candidate export: {0}")]
+    InvalidCandidateExport(String),
     #[error("export failed: {original}; cleanup also failed: {cleanup}")]
     CleanupFailed { original: String, cleanup: String },
     #[error(transparent)]
@@ -532,6 +565,8 @@ pub fn verify_bundle(output_dir: &Path) -> Result<StructureBundleManifest, Expor
     let manifest: StructureBundleManifest = serde_json::from_slice(&manifest_bytes)
         .map_err(|error| ExportError::Serialization(error.to_string()))?;
     validate_manifest(&manifest)?;
+    let mut structure: Option<StructureExport> = None;
+    let mut candidate_bytes: Option<Vec<u8>> = None;
     for file in &manifest.files {
         let path = output_dir.join(&file.path);
         let bytes =
@@ -545,6 +580,57 @@ pub fn verify_bundle(output_dir: &Path) -> Result<StructureBundleManifest, Expor
         if !RESERVED_PATHS.contains(&file.path.as_str()) {
             validate_bundle_asset(&file.path, &bytes)?;
         }
+        match file.path.as_str() {
+            "structure.json" => {
+                structure = Some(
+                    serde_json::from_slice(&bytes)
+                        .map_err(|error| ExportError::Serialization(error.to_string()))?,
+                );
+            }
+            "candidates.json" => candidate_bytes = Some(bytes),
+            _ => {}
+        }
+    }
+    if let Some(candidate_bytes) = candidate_bytes {
+        let candidate_export: CandidateExport = serde_json::from_slice(&candidate_bytes)
+            .map_err(|error| ExportError::Serialization(error.to_string()))?;
+        if candidate_export.schema_version != CANDIDATE_SCHEMA_VERSION
+            || candidate_export.evidence_id != manifest.evidence_id
+        {
+            return Err(ExportError::InvalidCandidateExport(
+                "candidate schema or evidence binding mismatch".into(),
+            ));
+        }
+        let structure = structure
+            .as_ref()
+            .ok_or_else(|| ExportError::MissingManifestFile("structure.json".into()))?;
+        for layer in candidate_export.layers.values() {
+            let base = structure
+                .versions
+                .get(layer.base_version_id())
+                .ok_or_else(|| {
+                    ExportError::InvalidCandidateExport("candidate base version is unknown".into())
+                })?;
+            let mut reserved = BTreeSet::new();
+            if let Some(layers) = structure.corrections.get(layer.base_version_id()) {
+                for correction_layer in layers {
+                    for record in &correction_layer.operations {
+                        match &record.operation {
+                            CorrectionOperation::Merge { resulting_id, .. } => {
+                                reserved.insert(resulting_id.clone());
+                            }
+                            CorrectionOperation::Split { resulting_ids, .. } => {
+                                reserved.extend(resulting_ids.iter().cloned());
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            layer
+                .validate_against(base, &reserved)
+                .map_err(|error| ExportError::InvalidCandidateExport(error.to_string()))?;
+        }
     }
     Ok(manifest)
 }
@@ -552,6 +638,7 @@ pub fn verify_bundle(output_dir: &Path) -> Result<StructureBundleManifest, Expor
 #[cfg(test)]
 mod tests {
     use super::*;
+    use supernova_candidate_engine::{CandidateNode, CandidateProvenance, CandidateReview};
     use supernova_evidence::{EvidenceFrame, EvidenceSnapshot, FrameId};
     use supernova_model::Provenance;
     use supernova_project_store::{
@@ -662,6 +749,33 @@ mod tests {
                 },
                 observed_button(&snapshot),
             )
+            .unwrap();
+        let base_version = document
+            .archive()
+            .get(&evidence_id)
+            .unwrap()
+            .versions()
+            .get(&VersionId::new("v1").unwrap())
+            .unwrap()
+            .clone();
+        let candidate_layer = CandidateLayer::new(
+            &base_version,
+            [CandidateNode {
+                target_id: "candidate:button".into(),
+                parent_id: Some("button".into()),
+                role: "inferred_detail".into(),
+                label: Some("Inspect button detail".into()),
+                bbox: supernova_structure::NormalizedRect::full(),
+                provenance: CandidateProvenance::Inferred,
+                confidence: 0.4,
+                evidence_refs: vec!["button".into()],
+                review: CandidateReview::Accepted,
+            }],
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        document
+            .add_candidate_layer("candidates-v1", candidate_layer)
             .unwrap();
 
         let task_id = TaskId::new("snv_export").unwrap();
@@ -815,6 +929,19 @@ mod tests {
         assert!(output.join("task.json").exists());
         assert!(output.join("task.md").exists());
         assert!(output.join("annotated.png").exists());
+        assert!(output.join("candidates.json").exists());
+        let candidates_json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(output.join("candidates.json")).unwrap())
+                .unwrap();
+        assert_eq!(candidates_json["schema_version"], "supernova.candidates/v1");
+        assert_eq!(
+            candidates_json["layers"]["candidates-v1"]["nodes"]["candidate:button"]["review"],
+            "accepted"
+        );
+        assert_eq!(
+            candidates_json["layers"]["candidates-v1"]["nodes"]["candidate:button"]["provenance"],
+            "inferred"
+        );
         let structure_json: serde_json::Value =
             serde_json::from_slice(&std::fs::read(output.join("structure.json")).unwrap()).unwrap();
         assert_eq!(structure_json["schema_version"], "supernova.structure/v2");
