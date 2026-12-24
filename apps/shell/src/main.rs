@@ -2996,23 +2996,28 @@ fn main() {
             let tray = TrayHandles::new(app)?;
             app.manage(tray);
 
-            let app_handle = app.handle().clone();
-            let started = state.started;
-            thread::spawn(move || {
-                loop {
-                    let view = {
-                        let Ok(mut controller) = state.controller.lock() else {
-                            return;
+            let capture_polling_enabled = std::env::var("SUPERNOVA_SHELL_DISABLE_CAPTURE")
+                .map(|value| value != "1")
+                .unwrap_or(true);
+            if capture_polling_enabled {
+                let app_handle = app.handle().clone();
+                let started = state.started;
+                thread::spawn(move || {
+                    loop {
+                        let view = {
+                            let Ok(mut controller) = state.controller.lock() else {
+                                return;
+                            };
+                            let _ = controller.poll(started.elapsed().as_millis() as u64);
+                            CaptureView::from(controller.status())
                         };
-                        let _ = controller.poll(started.elapsed().as_millis() as u64);
-                        CaptureView::from(controller.status())
-                    };
-                    if state.publish(&app_handle, view).is_err() {
-                        return;
+                        if state.publish(&app_handle, view).is_err() {
+                            return;
+                        }
+                        thread::sleep(Duration::from_millis(125));
                     }
-                    thread::sleep(Duration::from_millis(125));
-                }
-            });
+                });
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

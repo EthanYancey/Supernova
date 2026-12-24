@@ -82,6 +82,7 @@ Local development packages can be produced without claiming release readiness:
 ```bash
 scripts/package_macos_adhoc.sh
 scripts/package_windows_cross_zip.sh
+scripts/smoke_native_shell_no_capture.sh
 ```
 
 Artifacts and `SHA256SUMS.txt` are written under `target/package/`. The macOS bundle uses an ad-hoc signature and is not notarized; the Windows executable is cross-built under `x86_64-pc-windows-gnu` and has no Authenticode signature. Developer ID/Authenticode signing, notarization, installer metadata, and updater key/rollback validation remain required for release.
