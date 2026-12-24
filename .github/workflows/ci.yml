@@ -27,6 +27,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
       - run: node scripts/test_shell_ui.mjs
+      - run: node scripts/test_release_update.mjs
       - run: cargo test --workspace -q
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo build --release -p supernova-shell

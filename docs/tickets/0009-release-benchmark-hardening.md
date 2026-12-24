@@ -27,6 +27,11 @@
 - macOS 与 Windows 安装包、最低系统/硬件说明和已知限制与 SPEC 一致。
 - 未达到门槛时不得标记 v1.0.0 正式版本。
 
+## 实现记录
+
+- 新增 `scripts/release_update.mjs` 与 `scripts/test_release_update.mjs`，用 Node 内置 Ed25519 对 `supernova.release-manifest/v1` 固定字段载荷签名，绑定产品、通道、目标平台、语义版本、发布时间、产物名/大小/SHA-256 与 key ID；校验拒绝未知字段、错误公钥、同尺寸产物篡改与签名改动。
+- 暂存状态 `supernova.release-state/v1` 使用内容寻址 `releases/<sha256>/<fileName>`、严格升版、通道/平台一致、副本后复核与原子 rename；rollback 只切换到磁盘复核通过的 previous，previous 损坏时失败且状态不变，active 损坏时仍可恢复。CLI 覆盖 keygen/sign/verify/stage/rollback/status；36 条自动断言与 CI 门禁已接入。该能力是离线发布工具，不代表已接入 Tauri 在线更新、正式发布密钥、Developer ID、公证或 Authenticode。
+
 ## 风险
 
 **高，one-way-door。** 发布涉及公开兼容、隐私承诺、模型更新和用户信任。

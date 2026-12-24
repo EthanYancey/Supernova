@@ -87,6 +87,19 @@ scripts/smoke_native_shell_no_capture.sh
 
 Artifacts and `SHA256SUMS.txt` are written under `target/package/`. The macOS bundle uses an ad-hoc signature and is not notarized; the Windows executable is cross-built under `x86_64-pc-windows-gnu` and has no Authenticode signature. Developer ID/Authenticode signing, notarization, installer metadata, and updater key/rollback validation remain required for release.
 
+Offline release integrity tooling is available without an external service:
+
+```bash
+node scripts/release_update.mjs keygen --private-key /secure/release-private.pem --public-key /secure/release-public.pem
+node scripts/release_update.mjs sign --artifact target/package/Supernova-0.1.0-alpha.2-macos-arm64-adhoc.zip --private-key /secure/release-private.pem --version 0.1.0-alpha.2 --channel internal --target macos-arm64 --out target/package/release.json
+node scripts/release_update.mjs verify --manifest target/package/release.json --public-key /secure/release-public.pem --artifact target/package/Supernova-0.1.0-alpha.2-macos-arm64-adhoc.zip
+node scripts/release_update.mjs stage --state-dir target/release-drill --manifest target/package/release.json --public-key /secure/release-public.pem --artifact target/package/Supernova-0.1.0-alpha.2-macos-arm64-adhoc.zip
+node scripts/release_update.mjs rollback --state-dir target/release-drill
+node scripts/release_update.mjs status --state-dir target/release-drill
+```
+
+The tool verifies Ed25519 signatures, semantic versions, channel/target binding, artifact size/SHA-256, content-addressed staging, and rollback integrity with ephemeral keys in tests. It is an offline release drill; the packaged app still has no live updater, production key custody, Developer ID/Authenticode signature, or notarization. Never commit real release private keys.
+
 `scripts/smoke_native_shell_no_capture.sh` verifies the release binary registers as a native macOS application without polling screen capture. The rebuilt ad-hoc `.app` was also exercised through native AX/UI automation with capture disabled: Pause, Resume, Clear, empty Freeze, invalid Open, and Save-without-freeze clicks produced expected states. A valid fixture project was then opened, loaded into the editor, saved as revision 2, reopened, verified, generated 9 inferred candidates in revision 3, accepted one in revision 4, and verified all four revisions while buffered frames stayed at zero. Tray-menu automation remains pending.
 
 ## Privacy and Trust Boundaries
