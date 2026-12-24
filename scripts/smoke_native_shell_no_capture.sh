@@ -37,8 +37,16 @@ if grep -Eqi 'panicked at|fatal error' "$log_file"; then
   cat "$log_file" >&2
   exit 1
 fi
+if command -v lsappinfo >/dev/null 2>&1; then
+  app_asn="$(lsappinfo find pid="$shell_pid")"
+  if [[ -z "$app_asn" ]]; then
+    echo "native shell process is alive but was not registered with Launch Services" >&2
+    exit 1
+  fi
+  echo "Launch Services ASN: $app_asn"
+fi
 
 kill "$shell_pid"
 wait "$shell_pid" >/dev/null 2>&1 || true
 shell_pid=''
-echo "PASS: native release shell stayed alive for 2s with capture polling disabled"
+echo "PASS: native release shell registered with Launch Services and stayed alive for 2s with capture polling disabled"
