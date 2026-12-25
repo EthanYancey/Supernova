@@ -12,6 +12,7 @@ serde.workspace = true
 serde_json.workspace = true
 supernova-archive = { path = "../../crates/archive" }
 supernova-candidate-engine = { path = "../../crates/candidate-engine" }
+supernova-context-bridge = { path = "../../crates/context-bridge" }
 supernova-capture = { path = "../../crates/capture" }
 supernova-corrections = { path = "../../crates/corrections" }
 supernova-evidence = { path = "../../crates/evidence" }

@@ -215,6 +215,7 @@ let nativePickerError = '';
 let releaseVerificationAvailable = true;
 let releaseVerificationError = '';
 let modelCandidateError = '';
+let contextPublishError = '';
 const tauri = {
   core: {
     async invoke(command, args = {}) {
@@ -400,6 +401,20 @@ const tauri = {
           }],
         };
         case 'approve_project_contract': return approvedReplay;
+        case 'publish_project_context': {
+          if (contextPublishError) throw new Error(contextPublishError);
+          return {
+            taskId: args.taskId,
+            evidenceId: args.evidenceId,
+            contextRoot: args.contextRoot,
+            bundleDir: `${args.contextRoot}/.supernova/tasks/${args.taskId}`,
+            taskJsonPath: `${args.contextRoot}/.supernova/tasks/${args.taskId}/task.json`,
+            taskMarkdownPath: `${args.contextRoot}/.supernova/tasks/${args.taskId}/task.md`,
+            manifestPath: `${args.contextRoot}/.supernova/tasks/${args.taskId}/manifest.json`,
+            indexPath: `${args.contextRoot}/.supernova/tasks/index.json`,
+            clipboardReference: `Supernova approved task ${args.taskId} — read task.md`,
+          };
+        }
         case 'generate_project_candidates': {
           candidateLayers = [{
             layerId: 'candidates-r7',
@@ -882,6 +897,22 @@ check(lastCall('approve_project_contract').args.approvedBy === 'local_user', 'ap
 check(lastCall('approve_project_contract').args.evidenceId === 'ev_test', 'approval must target selected evidence');
 check(el('project-contract-list').children.length === 1, 'approved contract must appear in replay');
 check(el('export-bundle').disabled === false, 'approved contract must enable export');
+check(el('context-panel').hidden === false && el('publish-context').disabled === false, 'approved contract must enable local context publishing');
+await el('publish-context').trigger('click');
+check(commandCount('publish_project_context') === 0 && el('context-status').textContent.includes('Enter a local context directory before publishing.'), 'blank context directory must not invoke publish');
+pickedNativePath = '/selected/context';
+await el('browse-context-root').trigger('click');
+check(el('context-root').value === '/selected/context' && lastCall('pick_native_path').args.kind === 'directory', 'context browse must select a directory');
+await el('publish-context').trigger('click');
+check(lastCall('publish_project_context').args.projectDir === '/tmp/project' && lastCall('publish_project_context').args.contextRoot === '/selected/context', 'context publish must target project and context directories');
+check(lastCall('publish_project_context').args.evidenceId === 'ev_test' && lastCall('publish_project_context').args.taskId === 'task_save', 'context publish must target selected evidence and approved task');
+check(el('context-status').textContent.includes('Published task_save (ev_test) to /selected/context/.supernova/tasks/task_save.'), 'context publish result must render bundle path');
+check(el('context-status').textContent.includes('Index: /selected/context/.supernova/tasks/index.json. Reference: Supernova approved task task_save'), 'context publish result must render index and reference');
+contextPublishError = 'context publish failed: bundle already exists';
+await el('publish-context').trigger('click');
+check(el('context-status').textContent.includes('Context publish rejected: Error: context publish failed: bundle already exists'), 'context publish failure must render explicit error');
+check(el('publish-context').disabled === false, 'failed context publish must re-enable retry');
+contextPublishError = '';
 
 await el('export-bundle').trigger('click');
 check(commandCount('export_project_bundle') === 0, 'blank export directory must not invoke backend');

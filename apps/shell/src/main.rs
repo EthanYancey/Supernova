@@ -22,6 +22,9 @@ use supernova_candidate_engine::{
 use supernova_capture::{
     CaptureController, CapturePolicy, CaptureStatus, CapturedFrame, FrozenCapture, PrivacyPolicy,
 };
+use supernova_context_bridge::{
+    BundleAsset as ContextBundleAsset, CONTEXT_ROOT_NAME, ContextBridge, TASKS_DIRECTORY,
+};
 use supernova_corrections::{
     CorrectionLayer, CorrectionOperation, CorrectionRecord, CorrectionSource, PatchId,
     inherit_corrections,
@@ -569,6 +572,20 @@ struct ProjectExportView {
     output_dir: String,
     manifest_path: String,
     clipboard_text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectContextPublishView {
+    task_id: String,
+    evidence_id: String,
+    context_root: String,
+    bundle_dir: String,
+    task_json_path: String,
+    task_markdown_path: String,
+    manifest_path: String,
+    index_path: String,
+    clipboard_reference: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -2596,6 +2613,96 @@ fn export_project_bundle_snapshot(
     })
 }
 
+fn publish_project_context_snapshot(
+    project_dir: &Path,
+    context_root: &Path,
+    requested_evidence_id: Option<&str>,
+    requested_task_id: &str,
+    annotated_asset_ref: Option<&str>,
+) -> Result<ProjectContextPublishView, String> {
+    let project = load_project_for_edit(project_dir)?;
+    let archived = selected_archived_evidence(&project, requested_evidence_id)?;
+    let evidence_id = archived.snapshot().evidence_id().clone();
+    let task_id = TaskId::new(requested_task_id.trim()).map_err(|error| error.to_string())?;
+    let contract = project
+        .document
+        .contracts()
+        .get(&task_id)
+        .ok_or_else(|| format!("task is unknown: {task_id}"))?;
+    if contract.status() != ContractStatus::Approved {
+        return Err(format!("task is not approved: {task_id}"));
+    }
+    if contract
+        .evidence()
+        .is_none_or(|evidence| evidence.evidence_id != evidence_id)
+    {
+        return Err(format!(
+            "task contract does not belong to evidence: {task_id}"
+        ));
+    }
+    let annotated_asset_ref = annotated_asset_ref
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            contract
+                .targets()
+                .first()
+                .map(|target| target.crop_ref.clone())
+        })
+        .ok_or_else(|| {
+            "approved contract has no target crop to use as annotated image".to_string()
+        })?;
+    let annotated_bytes = project
+        .assets
+        .get(&annotated_asset_ref)
+        .ok_or_else(|| format!("annotated context source is missing: {annotated_asset_ref}"))?;
+    if !annotated_bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
+        return Err(format!(
+            "annotated context source must be a PNG asset: {annotated_asset_ref}"
+        ));
+    }
+    let mut assets = BTreeMap::new();
+    assets.insert("annotated.png".to_string(), annotated_bytes.clone());
+    assets.insert("evidence.png".to_string(), annotated_bytes.clone());
+    let mut referenced = BTreeSet::new();
+    for target in contract.targets() {
+        referenced.insert(target.crop_ref.clone());
+        referenced.insert(target.mask_ref.clone());
+    }
+    if let Some(evidence) = contract.evidence() {
+        referenced.insert(evidence.primary_asset_ref.clone());
+    }
+    for path in referenced {
+        let bytes = project
+            .assets
+            .get(&path)
+            .ok_or_else(|| format!("approved task referenced asset is missing: {path}"))?;
+        assets.insert(path, bytes.clone());
+    }
+    let assets: Vec<ContextBundleAsset> = assets
+        .into_iter()
+        .map(|(path, bytes)| ContextBundleAsset { path, bytes })
+        .collect();
+    let published = ContextBridge::publish(context_root, contract, assets)
+        .map_err(|error| format!("context publish failed: {error}"))?;
+    let index_path = context_root
+        .join(CONTEXT_ROOT_NAME)
+        .join(TASKS_DIRECTORY)
+        .join("index.json");
+    Ok(ProjectContextPublishView {
+        task_id: published.task_id.to_string(),
+        evidence_id: evidence_id.to_string(),
+        context_root: context_root.to_string_lossy().into_owned(),
+        bundle_dir: published.bundle_dir.to_string_lossy().into_owned(),
+        task_json_path: published.task_json_path.to_string_lossy().into_owned(),
+        task_markdown_path: published.task_markdown_path.to_string_lossy().into_owned(),
+        manifest_path: published.manifest_path.to_string_lossy().into_owned(),
+        index_path: index_path.to_string_lossy().into_owned(),
+        clipboard_reference: published.clipboard_reference,
+    })
+}
+
 fn project_dir_from_input(project_dir: &str) -> Result<&Path, String> {
     let project_dir = project_dir.trim();
     if project_dir.is_empty() {
@@ -2872,6 +2979,27 @@ fn export_project_bundle(
         Some(task_id.as_str()),
         Some(annotated_asset_ref.as_str()),
         current_unix_ms()?,
+    )
+}
+
+#[tauri::command]
+fn publish_project_context(
+    project_dir: String,
+    context_root: String,
+    evidence_id: String,
+    task_id: String,
+    annotated_asset_ref: String,
+) -> Result<ProjectContextPublishView, String> {
+    let context_root = context_root.trim();
+    if context_root.is_empty() {
+        return Err("context directory must not be empty".into());
+    }
+    publish_project_context_snapshot(
+        project_dir_from_input(&project_dir)?,
+        Path::new(context_root),
+        Some(evidence_id.as_str()),
+        &task_id,
+        (!annotated_asset_ref.trim().is_empty()).then_some(annotated_asset_ref.as_str()),
     )
 }
 
@@ -4320,6 +4448,7 @@ fn main() {
             save_project_contract_draft,
             approve_project_contract,
             export_project_bundle,
+            publish_project_context,
             verify_project_export,
             verify_project_history,
             import_project_bundle,
@@ -5250,6 +5379,60 @@ mod tests {
             std::fs::read(explicit_output.join("annotated.png")).unwrap(),
             saved.assets[&annotated_mask_ref]
         );
+
+        let context_root = temp.path().join("context-root");
+        let published = publish_project_context_snapshot(
+            &project_dir,
+            &context_root,
+            None,
+            "task_save",
+            Some(&annotated_mask_ref),
+        )
+        .unwrap();
+        assert_eq!(published.task_id, "task_save");
+        assert_eq!(
+            published.evidence_id,
+            archived.snapshot().evidence_id().to_string()
+        );
+        assert!(Path::new(&published.bundle_dir).exists());
+        assert!(Path::new(&published.task_json_path).exists());
+        assert!(Path::new(&published.task_markdown_path).exists());
+        assert!(Path::new(&published.manifest_path).exists());
+        assert!(Path::new(&published.index_path).exists());
+        assert!(published.clipboard_reference.contains("task_save"));
+        assert_eq!(
+            std::fs::read(Path::new(&published.bundle_dir).join("annotated.png")).unwrap(),
+            saved.assets[&annotated_mask_ref]
+        );
+        assert_eq!(
+            std::fs::read(Path::new(&published.bundle_dir).join("evidence.png")).unwrap(),
+            saved.assets[&annotated_mask_ref]
+        );
+        let context_index: supernova_context_bridge::TaskIndex =
+            serde_json::from_slice(&std::fs::read(&published.index_path).unwrap()).unwrap();
+        assert_eq!(context_index.tasks.len(), 1);
+        assert_eq!(context_index.tasks[0].task_id.as_str(), "task_save");
+        let index_before = std::fs::read(&published.index_path).unwrap();
+        let error =
+            publish_project_context_snapshot(&project_dir, &context_root, None, "task_save", None)
+                .unwrap_err();
+        assert!(error.contains("already exists"), "{error}");
+        assert_eq!(std::fs::read(&published.index_path).unwrap(), index_before);
+        assert_eq!(
+            ProjectStore::list_revisions(&project_dir).unwrap(),
+            [1, 2, 3]
+        );
+        let missing_context = temp.path().join("missing-context");
+        let error = publish_project_context_snapshot(
+            &project_dir,
+            &missing_context,
+            None,
+            "task_missing",
+            None,
+        )
+        .unwrap_err();
+        assert!(error.contains("task is unknown"), "{error}");
+        assert!(!missing_context.exists());
 
         let imported_dir = temp.path().join("imported-project");
         let imported =

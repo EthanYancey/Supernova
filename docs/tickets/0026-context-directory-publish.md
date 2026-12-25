@@ -1,0 +1,16 @@
+# 0026 - 本地上下文目录发布
+
+## 问题
+
+SPEC 要求批准合同写入下游可检索上下文目录；`supernova-context-bridge` 已实现 `.supernova/tasks` bundle + 原子 index，但桌面客户端只提供便携 ZIP/目录导出和手动复制 Markdown，没有暴露该发布路径。
+
+## 交付
+
+- 壳新增 `publish_project_context`：从已保存项目读取指定 evidence/approved task，构造 `annotated.png`、`evidence.png` 与合同引用的原始 crop/mask/primary asset，调用 `ContextBridge::publish` 到用户指定 context root。
+- UI 增加 Context Directory、原生 Browse、Publish Context；成功后显示 task/bundle/task.json/task.md/manifest/index 与 clipboard reference。发布不自动修改剪贴板、不写项目 revision、不覆盖已存在 task bundle；索引锁/重复 task/一致性错误由核心显式返回。
+- 仅已批准且属于当前 evidence 的合同可发布；未批准/跨 evidence/缺引用资产均失败。
+
+## 验收
+
+- Rust 回归验证发布目录、task.json/task.md/manifest、index、证据引用资产、剪贴板引用，以及重复发布拒绝和失败不写 index。
+- UI 回归覆盖空路径零调用、Browse、参数、成功/失败状态；全量门禁保持通过。

@@ -4339,6 +4339,7 @@ dependencies = [
  "supernova-archive",
  "supernova-candidate-engine",
  "supernova-capture",
+ "supernova-context-bridge",
  "supernova-corrections",
  "supernova-evidence",
  "supernova-export-bundle",
