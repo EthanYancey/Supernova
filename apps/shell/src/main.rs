@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -89,6 +89,7 @@ struct ShellState {
     corrections: Arc<Mutex<Vec<CorrectionRecord>>>,
     redo_corrections: Arc<Mutex<Vec<CorrectionRecord>>>,
     edit_target: Arc<Mutex<Option<ProjectEditTarget>>>,
+    vision_worker: Arc<Mutex<Option<VisionWorker>>>,
     started: Instant,
 }
 
@@ -1302,6 +1303,127 @@ fn run_vision_ocr_helper(
         .map_err(|error| format!("local Vision OCR output JSON is invalid: {error}"))
 }
 
+struct VisionWorker {
+    helper_path: PathBuf,
+    child: Child,
+    stdin: ChildStdin,
+    stdout: ChildStdout,
+}
+
+enum VisionWorkerReply {
+    Observations(Vec<VisionOcrObservation>),
+    Failure(String),
+}
+
+impl VisionWorker {
+    fn spawn(helper_path: &Path) -> Result<Self, String> {
+        if !helper_path.is_file() {
+            return Err(format!(
+                "local Vision OCR helper is unavailable: {}",
+                helper_path.display()
+            ));
+        }
+        let mut child = Command::new(helper_path)
+            .arg("--worker")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .map_err(|error| format!("local Vision OCR worker failed to start: {error}"))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "local Vision OCR worker stdin unavailable".to_string())?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "local Vision OCR worker stdout unavailable".to_string())?;
+        Ok(Self {
+            helper_path: helper_path.to_owned(),
+            child,
+            stdin,
+            stdout,
+        })
+    }
+
+    fn request(
+        &mut self,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Result<VisionWorkerReply, String> {
+        self.stdin
+            .write_all(&width.to_be_bytes())
+            .and_then(|()| self.stdin.write_all(&height.to_be_bytes()))
+            .and_then(|()| self.stdin.write_all(rgba))
+            .and_then(|()| self.stdin.flush())
+            .map_err(|error| format!("local Vision OCR worker input failed: {error}"))?;
+        let mut length_bytes = [0u8; 4];
+        self.stdout
+            .read_exact(&mut length_bytes)
+            .map_err(|error| format!("local Vision OCR worker response failed: {error}"))?;
+        let length = u32::from_be_bytes(length_bytes) as usize;
+        if length > 1024 * 1024 {
+            return Err("local Vision OCR output exceeds 1 MiB limit".into());
+        }
+        let mut response = vec![0u8; length];
+        self.stdout
+            .read_exact(&mut response)
+            .map_err(|error| format!("local Vision OCR worker payload failed: {error}"))?;
+        let value: serde_json::Value = serde_json::from_slice(&response)
+            .map_err(|error| format!("local Vision OCR output JSON is invalid: {error}"))?;
+        if let Some(error) = value.get("error").and_then(serde_json::Value::as_str) {
+            return Ok(VisionWorkerReply::Failure(error.to_owned()));
+        }
+        serde_json::from_value(value)
+            .map(VisionWorkerReply::Observations)
+            .map_err(|error| format!("local Vision OCR output JSON is invalid: {error}"))
+    }
+}
+
+impl Drop for VisionWorker {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn run_vision_worker_request(
+    worker_slot: &Mutex<Option<VisionWorker>>,
+    helper_path: &Path,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<Vec<VisionOcrObservation>, String> {
+    let mut slot = worker_slot
+        .lock()
+        .map_err(|_| "local Vision OCR worker lock poisoned".to_string())?;
+    for attempt in 1..=2 {
+        let needs_spawn = slot
+            .as_ref()
+            .is_none_or(|worker| worker.helper_path != helper_path);
+        if needs_spawn {
+            *slot = Some(VisionWorker::spawn(helper_path)?);
+        }
+        let result = slot
+            .as_mut()
+            .ok_or_else(|| "local Vision OCR worker is unavailable".to_string())?
+            .request(width, height, rgba);
+        match result {
+            Ok(VisionWorkerReply::Observations(observations)) => return Ok(observations),
+            Ok(VisionWorkerReply::Failure(error)) => {
+                return Err(format!("local Vision OCR failed: {error}"));
+            }
+            Err(error) if attempt == 1 => {
+                *slot = None;
+                let _ = error;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err("local Vision OCR worker retry exhausted".into())
+}
+
 fn vision_observations_to_candidates(
     observations: Vec<VisionOcrObservation>,
     primary_frame_id: &str,
@@ -1366,6 +1488,7 @@ fn generate_model_candidates_snapshot(
     requested_evidence_id: Option<&str>,
     requested_version_id: Option<&str>,
     helper_path: &Path,
+    worker_slot: Option<&Mutex<Option<VisionWorker>>>,
     now_ms: i64,
 ) -> Result<ProjectReplayView, String> {
     let mut project = load_project_for_edit(project_dir)?;
@@ -1411,7 +1534,10 @@ fn generate_model_candidates_snapshot(
             rgba,
         )
     };
-    let observations = run_vision_ocr_helper(helper_path, width, height, &rgba)?;
+    let observations = match worker_slot {
+        Some(slot) => run_vision_worker_request(slot, helper_path, width, height, &rgba)?,
+        None => run_vision_ocr_helper(helper_path, width, height, &rgba)?,
+    };
     let nodes = vision_observations_to_candidates(observations, &frame_id)?;
     let layer = CandidateLayer::new(&base, nodes, &reserved)
         .map_err(|error| format!("vision model candidates rejected: {error}"))?;
@@ -2787,6 +2913,7 @@ fn generate_project_candidates(
 
 #[tauri::command]
 fn generate_model_candidates(
+    state: State<'_, ShellState>,
     project_dir: String,
     evidence_id: String,
     version_id: String,
@@ -2797,6 +2924,7 @@ fn generate_model_candidates(
         (!evidence_id.trim().is_empty()).then_some(evidence_id.as_str()),
         (!version_id.trim().is_empty()).then_some(version_id.as_str()),
         &helper_path,
+        Some(&state.vision_worker),
         current_unix_ms()?,
     )
 }
@@ -4124,6 +4252,7 @@ fn main() {
                 corrections: Arc::new(Mutex::new(Vec::new())),
                 redo_corrections: Arc::new(Mutex::new(Vec::new())),
                 edit_target: Arc::new(Mutex::new(None)),
+                vision_worker: Arc::new(Mutex::new(None)),
                 started: Instant::now(),
             };
             app.manage(state.clone());
@@ -4225,6 +4354,7 @@ mod tests {
             corrections: Arc::new(Mutex::new(Vec::new())),
             redo_corrections: Arc::new(Mutex::new(Vec::new())),
             edit_target: Arc::new(Mutex::new(None)),
+            vision_worker: Arc::new(Mutex::new(None)),
             started: Instant::now(),
         }
     }
@@ -5337,6 +5467,49 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn vision_worker_reuses_same_process_for_multiple_frames() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let helper = temp.path().join("fake-vision-worker.py");
+        std::fs::write(
+            &helper,
+            r#"#!/usr/bin/env python3
+import json, os, struct, sys
+assert sys.argv[1:] == ["--worker"]
+for _ in range(2):
+    header = sys.stdin.buffer.read(8)
+    width, height = struct.unpack(">II", header)
+    remaining = width * height * 4
+    while remaining:
+        chunk = sys.stdin.buffer.read(remaining)
+        if not chunk:
+            raise SystemExit(2)
+        remaining -= len(chunk)
+    payload = json.dumps([{
+        "text": f"pid:{os.getpid()} frame:{width}x{height}",
+        "confidence": 0.5, "x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0,
+    }]).encode()
+    sys.stdout.buffer.write(struct.pack(">I", len(payload)))
+    sys.stdout.buffer.write(payload)
+    sys.stdout.buffer.flush()
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let slot = Mutex::new(None);
+        let first = run_vision_worker_request(&slot, &helper, 2, 1, &[10u8; 8]).unwrap();
+        let second = run_vision_worker_request(&slot, &helper, 1, 1, &[20u8; 4]).unwrap();
+        let first_pid = first[0].text.split_whitespace().next().unwrap();
+        let second_pid = second[0].text.split_whitespace().next().unwrap();
+        assert_eq!(first_pid, second_pid);
+        assert!(first[0].text.ends_with("frame:2x1"));
+        assert!(second[0].text.ends_with("frame:1x1"));
+        assert!(slot.lock().unwrap().is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn model_candidates_from_vision_helper_stay_pending_inferred() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -5356,6 +5529,7 @@ mod tests {
             None,
             None,
             &helper,
+            None,
             1_700_000_007_100,
         )
         .unwrap();
@@ -5376,8 +5550,15 @@ mod tests {
 
         let run_failure = |body: &str| {
             std::fs::write(&helper, format!("#!/bin/sh\ncat >/dev/null\n{body}\n")).unwrap();
-            generate_model_candidates_snapshot(&project_dir, None, None, &helper, 1_700_000_007_200)
-                .unwrap_err()
+            generate_model_candidates_snapshot(
+                &project_dir,
+                None,
+                None,
+                &helper,
+                None,
+                1_700_000_007_200,
+            )
+            .unwrap_err()
         };
         assert!(run_failure("printf '[]'").contains("found no text candidates"));
         assert!(run_failure("printf 'not-json'").contains("output JSON is invalid"));
