@@ -89,6 +89,8 @@ scripts/smoke_native_shell_no_capture.sh
 
 Artifacts and `SHA256SUMS.txt` are written under `target/package/`. The macOS bundle uses an ad-hoc signature and is not notarized; the Windows executable is cross-built under `x86_64-pc-windows-gnu` and has no Authenticode signature. Developer ID/Authenticode signing, notarization, installer metadata, and updater key/rollback validation remain required for release.
 
+On a native Windows machine with the MSVC toolchain, `pwsh -File scripts/package_windows_native_zip.ps1` builds `target/release/supernova-shell.exe`, creates `target/package/windows-native/`, writes a SHA-256 file, and optionally signs a release manifest when `SUPERNOVA_RELEASE_PRIVATE_KEY` is set. GitHub Actions `windows-native-gate` runs this flow on `windows-latest`; non-interactive CI still does not replace real Windows 11 desktop capture/tray validation.
+
 Offline release integrity tooling is available without an external service:
 
 ```bash

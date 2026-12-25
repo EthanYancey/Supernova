@@ -47,3 +47,29 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64 mingw-w64-tools
       - run: cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings
       - run: cargo build --release -p supernova-shell --target x86_64-pc-windows-gnu
+
+  windows-native-gate:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-native
+      - run: cargo fmt --all -- --check
+      - run: node scripts/test_shell_ui.mjs
+      - run: node scripts/test_release_update.mjs
+      - run: cargo test --workspace -q
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: pwsh -NoProfile -File scripts/package_windows_native_zip.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-native-package
+          path: target/package/windows-native/
+          if-no-files-found: error
