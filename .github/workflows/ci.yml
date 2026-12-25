@@ -29,6 +29,7 @@ jobs:
       - run: node scripts/test_shell_ui.mjs
       - run: node scripts/test_release_update.mjs
       - run: node scripts/test_release_benchmark_gate.mjs
+      - run: node scripts/test_release_benchmark_recorder.mjs
       - run: cargo test --workspace -q
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo build --release -p supernova-shell
@@ -67,6 +68,7 @@ jobs:
       - run: node scripts/test_shell_ui.mjs
       - run: node scripts/test_release_update.mjs
       - run: node scripts/test_release_benchmark_gate.mjs
+      - run: node scripts/test_release_benchmark_recorder.mjs
       - run: cargo test --workspace -q
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: pwsh -NoProfile -File scripts/package_windows_native_zip.ps1

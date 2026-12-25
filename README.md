@@ -54,6 +54,7 @@ cargo fmt --all -- --check
 node scripts/test_shell_ui.mjs
 node scripts/test_release_update.mjs
 node scripts/test_release_benchmark_gate.mjs
+node scripts/test_release_benchmark_recorder.mjs
 ```
 
 On macOS, audit the capture core with OS-enforced file-write and network denial:
