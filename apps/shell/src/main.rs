@@ -590,6 +590,27 @@ struct ProjectContextPublishView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct ContextSearchEntryView {
+    task_id: String,
+    title: String,
+    status: String,
+    bundle_path: String,
+    updated_at_ms: i64,
+    bundle_exists: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ContextSearchView {
+    context_root: String,
+    index_path: String,
+    query: String,
+    total_indexed: usize,
+    entries: Vec<ContextSearchEntryView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ProjectExportVerificationView {
     manifest_path: String,
     task_id: String,
@@ -2703,6 +2724,55 @@ fn publish_project_context_snapshot(
     })
 }
 
+fn search_context_directory_snapshot(
+    context_root: &Path,
+    query: &str,
+) -> Result<ContextSearchView, String> {
+    const MAX_INDEX_BYTES: u64 = 4 * 1024 * 1024;
+    let index_path = context_root
+        .join(CONTEXT_ROOT_NAME)
+        .join(TASKS_DIRECTORY)
+        .join("index.json");
+    let metadata = std::fs::metadata(&index_path)
+        .map_err(|error| format!("context index is unavailable: {error}"))?;
+    if metadata.len() > MAX_INDEX_BYTES {
+        return Err("context index exceeds 4 MiB limit".into());
+    }
+    let bytes = std::fs::read(&index_path)
+        .map_err(|error| format!("context index read failed: {error}"))?;
+    if bytes.len() as u64 > MAX_INDEX_BYTES {
+        return Err("context index exceeds 4 MiB limit".into());
+    }
+    let index: supernova_context_bridge::TaskIndex = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("context index is invalid: {error}"))?;
+    let needle = query.trim().to_lowercase();
+    let entries = index
+        .tasks
+        .iter()
+        .filter(|entry| {
+            needle.is_empty()
+                || entry.task_id.as_str().to_lowercase().contains(&needle)
+                || entry.title.to_lowercase().contains(&needle)
+        })
+        .take(200)
+        .map(|entry| ContextSearchEntryView {
+            task_id: entry.task_id.to_string(),
+            title: entry.title.clone(),
+            status: contract_status_name(entry.status).to_owned(),
+            bundle_path: entry.bundle_path.clone(),
+            updated_at_ms: entry.updated_at_ms,
+            bundle_exists: context_root.join(&entry.bundle_path).is_dir(),
+        })
+        .collect();
+    Ok(ContextSearchView {
+        context_root: context_root.to_string_lossy().into_owned(),
+        index_path: index_path.to_string_lossy().into_owned(),
+        query: query.trim().to_owned(),
+        total_indexed: index.tasks.len(),
+        entries,
+    })
+}
+
 fn project_dir_from_input(project_dir: &str) -> Result<&Path, String> {
     let project_dir = project_dir.trim();
     if project_dir.is_empty() {
@@ -3001,6 +3071,18 @@ fn publish_project_context(
         &task_id,
         (!annotated_asset_ref.trim().is_empty()).then_some(annotated_asset_ref.as_str()),
     )
+}
+
+#[tauri::command]
+fn search_context_directory(
+    context_root: String,
+    query: String,
+) -> Result<ContextSearchView, String> {
+    let context_root = context_root.trim();
+    if context_root.is_empty() {
+        return Err("context directory must not be empty".into());
+    }
+    search_context_directory_snapshot(Path::new(context_root), &query)
 }
 
 #[tauri::command]
@@ -4449,6 +4531,7 @@ fn main() {
             approve_project_contract,
             export_project_bundle,
             publish_project_context,
+            search_context_directory,
             verify_project_export,
             verify_project_history,
             import_project_bundle,
@@ -5433,6 +5516,31 @@ mod tests {
         .unwrap_err();
         assert!(error.contains("task is unknown"), "{error}");
         assert!(!missing_context.exists());
+        let search = search_context_directory_snapshot(&context_root, "activate").unwrap();
+        assert_eq!(search.total_indexed, 1);
+        assert_eq!(search.entries.len(), 1);
+        assert_eq!(search.entries[0].task_id, "task_save");
+        assert_eq!(search.entries[0].title, "Activate Save");
+        assert_eq!(search.entries[0].status, "approved");
+        assert!(search.entries[0].bundle_exists);
+        assert_eq!(
+            search_context_directory_snapshot(&context_root, "TASK_SAVE")
+                .unwrap()
+                .entries
+                .len(),
+            1
+        );
+        assert!(
+            search_context_directory_snapshot(&context_root, "missing")
+                .unwrap()
+                .entries
+                .is_empty()
+        );
+        assert!(
+            search_context_directory_snapshot(&missing_context, "")
+                .unwrap_err()
+                .contains("index is unavailable")
+        );
 
         let imported_dir = temp.path().join("imported-project");
         let imported =

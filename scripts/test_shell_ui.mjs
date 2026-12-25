@@ -216,6 +216,7 @@ let releaseVerificationAvailable = true;
 let releaseVerificationError = '';
 let modelCandidateError = '';
 let contextPublishError = '';
+let contextSearchError = '';
 const tauri = {
   core: {
     async invoke(command, args = {}) {
@@ -413,6 +414,23 @@ const tauri = {
             manifestPath: `${args.contextRoot}/.supernova/tasks/${args.taskId}/manifest.json`,
             indexPath: `${args.contextRoot}/.supernova/tasks/index.json`,
             clipboardReference: `Supernova approved task ${args.taskId} — read task.md`,
+          };
+        }
+        case 'search_context_directory': {
+          if (contextSearchError) throw new Error(contextSearchError);
+          return {
+            contextRoot: args.contextRoot,
+            indexPath: `${args.contextRoot}/.supernova/tasks/index.json`,
+            query: args.query.trim(),
+            totalIndexed: 1,
+            entries: [{
+              taskId: 'task_save',
+              title: 'Activate Save',
+              status: 'approved',
+              bundlePath: '.supernova/tasks/task_save',
+              updatedAtMs: 123,
+              bundleExists: true,
+            }],
           };
         }
         case 'generate_project_candidates': {
@@ -913,6 +931,17 @@ await el('publish-context').trigger('click');
 check(el('context-status').textContent.includes('Context publish rejected: Error: context publish failed: bundle already exists'), 'context publish failure must render explicit error');
 check(el('publish-context').disabled === false, 'failed context publish must re-enable retry');
 contextPublishError = '';
+el('context-query').value = 'activate';
+await el('search-context').trigger('click');
+check(lastCall('search_context_directory').args.contextRoot === '/selected/context' && lastCall('search_context_directory').args.query === 'activate', 'context search must pass directory and query');
+check(el('context-results').children.length === 1 && el('context-results').children[0].children[0].textContent === 'Activate Save', 'context search must render matching indexed task');
+check(el('context-results').children[0].children[1].textContent.includes('bundle present'), 'context search must report bundle presence');
+check(el('context-status').textContent.includes('Found 1 of 1 indexed task(s) for "activate".'), 'context search result must render counts');
+contextSearchError = 'context index is invalid';
+await el('search-context').trigger('click');
+check(el('context-results').children.length === 0 && el('context-status').textContent.includes('Context search rejected: Error: context index is invalid'), 'context search failure must clear stale results and show error');
+check(el('search-context').disabled === false, 'failed context search must re-enable retry');
+contextSearchError = '';
 
 await el('export-bundle').trigger('click');
 check(commandCount('export_project_bundle') === 0, 'blank export directory must not invoke backend');
