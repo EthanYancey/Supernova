@@ -611,6 +611,15 @@ struct ContextSearchView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct ContextBundleVerificationView {
+    task_id: String,
+    bundle_dir: String,
+    manifest_path: String,
+    files: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ProjectExportVerificationView {
     manifest_path: String,
     task_id: String,
@@ -2773,6 +2782,84 @@ fn search_context_directory_snapshot(
     })
 }
 
+fn verify_context_task_snapshot(
+    context_root: &Path,
+    requested_task_id: &str,
+) -> Result<ContextBundleVerificationView, String> {
+    const MAX_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
+    let task_id = TaskId::new(requested_task_id.trim()).map_err(|error| error.to_string())?;
+    let bundle_dir = context_root
+        .join(CONTEXT_ROOT_NAME)
+        .join(TASKS_DIRECTORY)
+        .join(task_id.as_str());
+    let manifest_path = bundle_dir.join("manifest.json");
+    let metadata = std::fs::metadata(&manifest_path)
+        .map_err(|error| format!("context bundle manifest is unavailable: {error}"))?;
+    if metadata.len() > MAX_MANIFEST_BYTES {
+        return Err("context bundle manifest exceeds 4 MiB limit".into());
+    }
+    let manifest: supernova_context_bridge::BundleManifest = serde_json::from_slice(
+        &std::fs::read(&manifest_path)
+            .map_err(|error| format!("context bundle manifest read failed: {error}"))?,
+    )
+    .map_err(|error| format!("context bundle manifest is invalid: {error}"))?;
+    if manifest.task_id != task_id {
+        return Err(format!(
+            "context bundle task mismatch: expected {task_id}, got {}",
+            manifest.task_id
+        ));
+    }
+    let listed: BTreeSet<&str> = manifest
+        .files
+        .iter()
+        .map(|file| file.path.as_str())
+        .collect();
+    for required in ["task.json", "task.md", "annotated.png", "evidence.png"] {
+        if !listed.contains(required) {
+            return Err(format!("context bundle manifest is missing {required}"));
+        }
+    }
+    for file in &manifest.files {
+        let path = bundle_dir.join(&file.path);
+        let mut input = File::open(&path)
+            .map_err(|error| format!("context bundle asset is missing: {} ({error})", file.path))?;
+        let mut digest = Sha256::new();
+        let mut buffer = [0u8; 64 * 1024];
+        let mut size = 0u64;
+        loop {
+            let read = input.read(&mut buffer).map_err(|error| {
+                format!("context bundle asset read failed: {} ({error})", file.path)
+            })?;
+            if read == 0 {
+                break;
+            }
+            size = size
+                .checked_add(read as u64)
+                .ok_or_else(|| "context bundle asset size overflow".to_string())?;
+            digest.update(&buffer[..read]);
+        }
+        if size != file.bytes {
+            return Err(format!(
+                "context bundle asset size mismatch: {} expected {}, got {size}",
+                file.path, file.bytes
+            ));
+        }
+        let actual = hex::encode(digest.finalize());
+        if actual != file.sha256 {
+            return Err(format!(
+                "context bundle asset hash mismatch: {} expected {}, got {actual}",
+                file.path, file.sha256
+            ));
+        }
+    }
+    Ok(ContextBundleVerificationView {
+        task_id: task_id.to_string(),
+        bundle_dir: bundle_dir.to_string_lossy().into_owned(),
+        manifest_path: manifest_path.to_string_lossy().into_owned(),
+        files: manifest.files.len(),
+    })
+}
+
 fn project_dir_from_input(project_dir: &str) -> Result<&Path, String> {
     let project_dir = project_dir.trim();
     if project_dir.is_empty() {
@@ -3083,6 +3170,18 @@ fn search_context_directory(
         return Err("context directory must not be empty".into());
     }
     search_context_directory_snapshot(Path::new(context_root), &query)
+}
+
+#[tauri::command]
+fn verify_context_task(
+    context_root: String,
+    task_id: String,
+) -> Result<ContextBundleVerificationView, String> {
+    let context_root = context_root.trim();
+    if context_root.is_empty() {
+        return Err("context directory must not be empty".into());
+    }
+    verify_context_task_snapshot(Path::new(context_root), &task_id)
 }
 
 #[tauri::command]
@@ -4532,6 +4631,7 @@ fn main() {
             export_project_bundle,
             publish_project_context,
             search_context_directory,
+            verify_context_task,
             verify_project_export,
             verify_project_history,
             import_project_bundle,
@@ -5540,6 +5640,32 @@ mod tests {
             search_context_directory_snapshot(&missing_context, "")
                 .unwrap_err()
                 .contains("index is unavailable")
+        );
+        let verified = verify_context_task_snapshot(&context_root, "task_save").unwrap();
+        assert_eq!(verified.task_id, "task_save");
+        assert!(verified.files >= 6);
+        assert!(Path::new(&verified.manifest_path).exists());
+        let markdown_path = Path::new(&published.task_markdown_path);
+        let original_markdown = std::fs::read(markdown_path).unwrap();
+        let mut tampered_markdown = original_markdown.clone();
+        tampered_markdown.push(b'x');
+        std::fs::write(markdown_path, tampered_markdown).unwrap();
+        let error = verify_context_task_snapshot(&context_root, "task_save").unwrap_err();
+        assert!(
+            error.contains("context bundle asset size mismatch"),
+            "{error}"
+        );
+        std::fs::write(markdown_path, original_markdown).unwrap();
+        assert_eq!(
+            verify_context_task_snapshot(&context_root, "task_save")
+                .unwrap()
+                .files,
+            verified.files
+        );
+        assert!(
+            verify_context_task_snapshot(&context_root, "task_missing")
+                .unwrap_err()
+                .contains("manifest is unavailable")
         );
 
         let imported_dir = temp.path().join("imported-project");

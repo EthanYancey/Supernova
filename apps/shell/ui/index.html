@@ -63,6 +63,7 @@
     #contract-panel input, #contract-panel select, #context-root, #context-query, #context-contract, #export-output, #export-contract, #export-annotated { box-sizing: border-box; flex: 1; min-width: 0; padding: 6px; border: 1px solid #4a5b7a; border-radius: 6px; background: #171d29; color: inherit; }
     #contract-status, #context-status, #export-status { min-height: 1.2em; }
     #context-results { display: grid; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; }
+    #context-results button { width: 100%; margin-top: 8px; padding: 5px 8px; font-size: 12px; }
     #project-contract-list { display: grid; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; }
     #export-clipboard { margin: 8px 0 0; padding: 10px; max-height: 180px; overflow: auto; border: 1px solid #34405a; border-radius: 8px; background: #171d29; color: #c8d2e4; font-size: 12px; white-space: pre-wrap; }
     #export-clipboard[hidden] { display: none; }
@@ -1721,10 +1722,32 @@
           contextRoot: root,
           query: contextQuery.value,
         });
-        contextResults.replaceChildren(...result.entries.map(entry => treeItem(
-          entry.title,
-          `${entry.taskId} · ${entry.status} · ${entry.bundleExists ? 'bundle present' : 'bundle missing'} · ${entry.bundlePath} · updated ${entry.updatedAtMs} ms`,
-        )));
+        contextResults.replaceChildren(...result.entries.map(entry => {
+          const item = treeItem(
+            entry.title,
+            `${entry.taskId} · ${entry.status} · ${entry.bundleExists ? 'bundle present' : 'bundle missing'} · ${entry.bundlePath} · updated ${entry.updatedAtMs} ms`,
+          );
+          const verify = document.createElement('button');
+          verify.type = 'button';
+          verify.textContent = 'Verify';
+          verify.setAttribute('aria-label', `Verify context task ${entry.taskId}`);
+          verify.addEventListener('click', async () => {
+            verify.disabled = true;
+            try {
+              const verified = await tauri.core.invoke('verify_context_task', {
+                contextRoot: root,
+                taskId: entry.taskId,
+              });
+              contextStatus.textContent = `Verified context task ${verified.taskId}: ${verified.files} file(s) at ${verified.bundleDir}. Manifest: ${verified.manifestPath}`;
+            } catch (error) {
+              contextStatus.textContent = `Context verification rejected: ${error}`;
+            } finally {
+              verify.disabled = false;
+            }
+          });
+          item.append(verify);
+          return item;
+        }));
         contextStatus.textContent = `Found ${result.entries.length} of ${result.totalIndexed} indexed task(s) for "${result.query}".`;
       } catch (error) {
         contextResults.replaceChildren();
@@ -1847,6 +1870,7 @@
       'Publish one approved contract into <directory>/.supernova/tasks with an atomic searchable index. Existing task bundles are never overwritten.': '将一份已批准合同发布到 <目录>/.supernova/tasks，并原子更新可检索索引；绝不覆盖已有任务 Bundle。',
       'Publish Context': '发布到上下文目录',
       'Search Context': '搜索上下文目录',
+      'Verify': '校验',
       'Preview Draft': '预览草稿', 'Save Draft': '保存草稿',
       'Approve & Save': '批准并保存', 'Portable Export': '便携导出',
       'Export Bundle': '导出 Bundle', 'Verify Export': '校验导出',
@@ -1922,6 +1946,7 @@
       'Draft save': '草稿保存', 'Approval': '合同批准', 'Export': '导出', 'Export verification': '导出校验',
       'Context publish': '上下文发布',
       'Context search': '上下文搜索',
+      'Context verification': '上下文件校验',
       'Clipboard copy': '剪贴板复制', 'Release verification': '发布校验', 'Mask paint': 'Mask 绘制',
       'Mask reset': 'Mask 重置', 'Alpha edit': 'Alpha 编辑', 'Rename': '重命名', 'Edit': '编辑',
       'Undo unavailable': '无法撤销', 'Redo unavailable': '无法重做', 'Merge': '合并', 'Split': '拆分',
@@ -1980,6 +2005,7 @@
         [/^Enter a local context directory before publishing\.$/, '发布前请输入本地上下文目录。'],
         [/^Enter a local context directory before searching\.$/, '搜索前请输入本地上下文目录。'],
         [/^Found (\d+) of (\d+) indexed task\(s\) for "(.*)"\.$/, '匹配 "$3"：找到 $1 / $2 个索引任务。'],
+        [/^Verified context task (.*): (\d+) file\(s\) at (.*)\. Manifest: (.*)$/, '已校验上下文件 $1：$2 个文件，目录 $3。Manifest：$4'],
         [/^Verified (\d+) file\(s\) for (.*) · (.*) · (.*)$/, '已校验 $1 个文件：任务 $2 · 证据 $3 · $4'],
         [/^Verified Supernova (.*) for (.*) \((.*)\); update (.*) is newer than current (.*)\..*$/, '已验证 Supernova $1（$3 / $2）：更新 $4 高于当前 $5。'],
         [/^Verified Supernova (.*) for (.*) \((.*)\); no newer version.*$/, '已验证 Supernova $1（$3 / $2）：没有高于当前版本的新版本。'],

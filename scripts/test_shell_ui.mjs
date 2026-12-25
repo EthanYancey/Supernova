@@ -217,6 +217,7 @@ let releaseVerificationError = '';
 let modelCandidateError = '';
 let contextPublishError = '';
 let contextSearchError = '';
+let contextVerifyError = '';
 const tauri = {
   core: {
     async invoke(command, args = {}) {
@@ -431,6 +432,15 @@ const tauri = {
               updatedAtMs: 123,
               bundleExists: true,
             }],
+          };
+        }
+        case 'verify_context_task': {
+          if (contextVerifyError) throw new Error(contextVerifyError);
+          return {
+            taskId: args.taskId,
+            bundleDir: `${args.contextRoot}/.supernova/tasks/${args.taskId}`,
+            manifestPath: `${args.contextRoot}/.supernova/tasks/${args.taskId}/manifest.json`,
+            files: 6,
           };
         }
         case 'generate_project_candidates': {
@@ -943,6 +953,15 @@ check(lastCall('search_context_directory').args.contextRoot === '/selected/conte
 check(el('context-results').children.length === 1 && el('context-results').children[0].children[0].textContent === 'Activate Save', 'context search must render matching indexed task');
 check(el('context-results').children[0].children[1].textContent.includes('bundle present'), 'context search must report bundle presence');
 check(el('context-status').textContent.includes('Found 1 of 1 indexed task(s) for "activate".'), 'context search result must render counts');
+const verifyContextButton = el('context-results').children[0].children[2];
+await verifyContextButton.trigger('click');
+check(lastCall('verify_context_task').args.contextRoot === '/selected/context' && lastCall('verify_context_task').args.taskId === 'task_save', 'context verification must target directory and searched task');
+check(el('context-status').textContent.includes('Verified context task task_save: 6 file(s) at /selected/context/.supernova/tasks/task_save.'), 'context verification must render file count and bundle path');
+contextVerifyError = 'context bundle asset hash mismatch';
+await verifyContextButton.trigger('click');
+check(el('context-status').textContent.includes('Context verification rejected: Error: context bundle asset hash mismatch'), 'context verification failure must render explicit error');
+check(verifyContextButton.disabled === false, 'failed context verification must re-enable retry');
+contextVerifyError = '';
 contextSearchError = 'context index is invalid';
 await el('search-context').trigger('click');
 check(el('context-results').children.length === 0 && el('context-status').textContent.includes('Context search rejected: Error: context index is invalid'), 'context search failure must clear stale results and show error');
