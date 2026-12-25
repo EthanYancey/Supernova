@@ -239,26 +239,6 @@
         </div>
         <p id="contract-status" role="status"></p>
       </div>
-      <div id="context-panel" hidden>
-        <h3>Local Context Directory</h3>
-        <p>Publish one approved contract into &lt;directory&gt;/.supernova/tasks with an atomic searchable index. Existing task bundles are never overwritten.</p>
-        <div class="node-row">
-          <select id="context-contract" aria-label="Approved contract to publish"></select>
-        </div>
-        <div class="node-row">
-          <input id="context-root" type="text" placeholder="/path/to/context-root" aria-label="Context directory">
-          <button id="browse-context-root" type="button">Browse</button>
-        </div>
-        <div class="actions" style="margin-top: 8px">
-          <button id="publish-context" type="button" disabled>Publish Context</button>
-        </div>
-        <div class="node-row">
-          <input id="context-query" type="text" placeholder="Search task ID or title" aria-label="Context search query">
-          <button id="search-context" type="button">Search Context</button>
-        </div>
-        <ul id="context-results" aria-label="Context search results"></ul>
-        <p id="context-status" role="status"></p>
-      </div>
       <div id="export-panel" hidden>
         <h3>Portable Export</h3>
         <p>Export requires an approved task contract. The bundle contains structure JSON, task JSON/Markdown, annotated crop/mask, raw capture frames, observed assets, and refined masks.</p>
@@ -283,6 +263,26 @@
         <pre id="export-clipboard" hidden></pre>
       </div>
       <ul id="project-node-list"></ul>
+    </section>
+    <section id="context-panel" aria-label="Local context directory">
+      <h3>Local Context Directory</h3>
+      <p>Publish one approved contract into &lt;directory&gt;/.supernova/tasks with an atomic searchable index. Existing task bundles are never overwritten.</p>
+      <div class="node-row">
+        <select id="context-contract" aria-label="Approved contract to publish"></select>
+      </div>
+      <div class="node-row">
+        <input id="context-root" type="text" placeholder="/path/to/context-root" aria-label="Context directory">
+        <button id="browse-context-root" type="button">Browse</button>
+      </div>
+      <div class="actions" style="margin-top: 8px">
+        <button id="publish-context" type="button" disabled>Publish Context</button>
+      </div>
+      <div class="node-row">
+        <input id="context-query" type="text" placeholder="Search task ID or title" aria-label="Context search query">
+        <button id="search-context" type="button">Search Context</button>
+      </div>
+      <ul id="context-results" aria-label="Context search results"></ul>
+      <p id="context-status" role="status"></p>
     </section>
     <section id="structure" aria-label="Latest observed structure" hidden>
       <h2>Observed Structure</h2>
@@ -702,13 +702,8 @@
       projectContractList.replaceChildren();
       contractPanel.hidden = true;
       contractStatus.textContent = '';
-      contextPanel.hidden = true;
       contextContract.replaceChildren();
-      contextRoot.value = '';
       publishContext.disabled = true;
-      contextQuery.value = '';
-      contextResults.replaceChildren();
-      contextStatus.textContent = '';
       exportPanel.hidden = true;
       exportContract.replaceChildren();
       exportAnnotated.replaceChildren();
@@ -790,7 +785,6 @@
       }
       exportPanel.hidden = false;
       const approvedContracts = view.contracts.filter(contract => contract.status === 'approved');
-      contextPanel.hidden = false;
       contextContract.replaceChildren(...approvedContracts.map(contract => {
         const option = document.createElement('option');
         option.value = contract.taskId;

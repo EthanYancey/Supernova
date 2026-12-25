@@ -647,6 +647,11 @@ pickedNativePath = '/selected/export';
 await el('browse-export-output').trigger('click');
 check(el('export-output').value === '/selected/export' && el('export-status').textContent.includes('Selected directory: /selected/export'), 'export browse must fill the selected directory');
 check(commandCount('save_project') === 0 && commandCount('open_project') === 0 && commandCount('import_project_bundle') === 0 && commandCount('import_candidate_proposals') === 0 && commandCount('export_project_bundle') === 0, 'path browsing must never execute project operations');
+check(el('context-panel').hidden === false && el('project-replay').hidden === true, 'context directory search must be available without an opened project');
+el('context-root').value = '/local/context';
+el('context-query').value = 'save';
+await el('search-context').trigger('click');
+check(lastCall('search_context_directory').args.contextRoot === '/local/context' && el('context-results').children.length === 1, 'standalone context search must query local index before project open');
 
 el('release-manifest').value = '/existing/release.json';
 pickedNativePath = null;
@@ -916,6 +921,7 @@ check(lastCall('approve_project_contract').args.evidenceId === 'ev_test', 'appro
 check(el('project-contract-list').children.length === 1, 'approved contract must appear in replay');
 check(el('export-bundle').disabled === false, 'approved contract must enable export');
 check(el('context-panel').hidden === false && el('publish-context').disabled === false, 'approved contract must enable local context publishing');
+el('context-root').value = '';
 await el('publish-context').trigger('click');
 check(commandCount('publish_project_context') === 0 && el('context-status').textContent.includes('Enter a local context directory before publishing.'), 'blank context directory must not invoke publish');
 pickedNativePath = '/selected/context';
@@ -989,5 +995,6 @@ nextOpenError = true;
 await el('open-project').trigger('click');
 check(el('project-replay').hidden === true, 'failed open must clear replay');
 check(el('project-status').textContent.includes('Open rejected'), 'failed open must render explicit error');
+check(el('context-root').value === '/selected/context' && el('context-query').value === 'activate' && el('context-results').children.length === 0, 'failed project open must preserve standalone context search state');
 
 console.log(`shell UI interaction tests passed: ${assertions} assertions`);
