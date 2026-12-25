@@ -27,8 +27,8 @@
     #release-verification { margin-top: 16px; padding: 12px; border: 1px solid #34405a; border-radius: 10px; background: #171d29; }
     #release-verification h2 { margin: 0 0 6px; font-size: 16px; }
     #release-verification p { margin: 0 0 8px; font-size: 13px; }
-    #release-manifest, #release-public-key, #release-artifact { box-sizing: border-box; flex: 1; min-width: 0; padding: 6px; border: 1px solid #4a5b7a; border-radius: 6px; background: #10131a; color: inherit; }
-    #release-verification-status { min-height: 1.2em; margin: 8px 0 0; color: #c8d2e4; font-size: 12px; overflow-wrap: anywhere; }
+    #release-manifest, #release-public-key, #release-artifact, #release-state-dir { box-sizing: border-box; flex: 1; min-width: 0; padding: 6px; border: 1px solid #4a5b7a; border-radius: 6px; background: #10131a; color: inherit; }
+    #release-verification-status, #release-state-status { min-height: 1.2em; margin: 8px 0 0; color: #c8d2e4; font-size: 12px; overflow-wrap: anywhere; }
     #freeze-result { min-height: 1.2em; margin: 12px 0 0; color: #c8d2e4; overflow-wrap: anywhere; }
     #project-save { margin-top: 14px; padding: 12px; border: 1px solid #34405a; border-radius: 10px; background: #171d29; }
     #project-save h2 { margin: 0 0 6px; font-size: 16px; }
@@ -386,10 +386,18 @@
         <input id="release-artifact" type="text" placeholder="Update artifact file" aria-label="Release artifact path">
         <button id="browse-release-artifact" type="button">Browse</button>
       </div>
+      <div class="node-row">
+        <input id="release-state-dir" type="text" placeholder="/path/to/staged-release-state" aria-label="Release state directory">
+        <button id="browse-release-state" type="button">Browse</button>
+      </div>
       <div class="actions" style="margin-top: 8px">
         <button id="verify-release-update" type="button">Verify Release</button>
+        <button id="stage-release-update" type="button">Stage Verified Release</button>
+        <button id="rollback-release-update" type="button">Rollback Release</button>
+        <button id="status-release-update" type="button">Release State</button>
       </div>
       <p id="release-verification-status" role="status"></p>
+      <p id="release-state-status" role="status"></p>
     </section>
   </main>
   <script>
@@ -480,8 +488,14 @@
     const browseReleasePublicKey = document.querySelector('#browse-release-public-key');
     const releaseArtifact = document.querySelector('#release-artifact');
     const browseReleaseArtifact = document.querySelector('#browse-release-artifact');
+    const releaseStateDir = document.querySelector('#release-state-dir');
+    const browseReleaseState = document.querySelector('#browse-release-state');
     const verifyReleaseUpdateButton = document.querySelector('#verify-release-update');
+    const stageReleaseUpdateButton = document.querySelector('#stage-release-update');
+    const rollbackReleaseUpdateButton = document.querySelector('#rollback-release-update');
+    const statusReleaseUpdateButton = document.querySelector('#status-release-update');
     const releaseVerificationStatus = document.querySelector('#release-verification-status');
+    const releaseStateStatus = document.querySelector('#release-state-status');
     const structurePanel = document.querySelector('#structure');
     const structureSummary = document.querySelector('#structure-summary');
     const nodeList = document.querySelector('#node-list');
@@ -1821,6 +1835,7 @@
     browseReleaseManifest.addEventListener('click', () => pickNativePath(browseReleaseManifest, 'json_file', 'Select signed release manifest JSON', releaseManifest, releaseVerificationStatus));
     browseReleasePublicKey.addEventListener('click', () => pickNativePath(browseReleasePublicKey, 'public_key_file', 'Select release public key PEM', releasePublicKey, releaseVerificationStatus));
     browseReleaseArtifact.addEventListener('click', () => pickNativePath(browseReleaseArtifact, 'artifact_file', 'Select release artifact', releaseArtifact, releaseVerificationStatus));
+    browseReleaseState.addEventListener('click', () => pickNativePath(browseReleaseState, 'directory', 'Select release state directory', releaseStateDir, releaseStateStatus));
     verifyReleaseUpdateButton.addEventListener('click', async () => {
       const manifestPath = releaseManifest.value.trim();
       const publicKeyPath = releasePublicKey.value.trim();
@@ -1844,6 +1859,62 @@
         releaseVerificationStatus.textContent = `Release verification rejected: ${error}`;
       } finally {
         verifyReleaseUpdateButton.disabled = false;
+      }
+    });
+    stageReleaseUpdateButton.addEventListener('click', async () => {
+      const manifestPath = releaseManifest.value.trim();
+      const publicKeyPath = releasePublicKey.value.trim();
+      const artifactPath = releaseArtifact.value.trim();
+      const stateDir = releaseStateDir.value.trim();
+      if (!manifestPath || !publicKeyPath || !artifactPath || !stateDir) {
+        releaseStateStatus.textContent = 'Enter release manifest, public key, artifact, and state directory paths before staging.';
+        return;
+      }
+      stageReleaseUpdateButton.disabled = true;
+      try {
+        const state = await tauri.core.invoke('stage_verified_release', {
+          manifestPath,
+          publicKeyPath,
+          artifactPath,
+          stateDir,
+        });
+        releaseStateStatus.textContent = `Staged verified release ${state.active.version}; previous ${state.previous ? state.previous.version : 'none'}; active SHA-256 ${state.active.sha256}.`;
+      } catch (error) {
+        releaseStateStatus.textContent = `Release stage rejected: ${error}`;
+      } finally {
+        stageReleaseUpdateButton.disabled = false;
+      }
+    });
+    rollbackReleaseUpdateButton.addEventListener('click', async () => {
+      const stateDir = releaseStateDir.value.trim();
+      if (!stateDir) {
+        releaseStateStatus.textContent = 'Enter a release state directory before rollback.';
+        return;
+      }
+      rollbackReleaseUpdateButton.disabled = true;
+      try {
+        const state = await tauri.core.invoke('rollback_staged_release', { stateDir });
+        releaseStateStatus.textContent = `Rolled back to ${state.active.version}; previous ${state.previous ? state.previous.version : 'none'}; history ${state.history.length} entries.`;
+      } catch (error) {
+        releaseStateStatus.textContent = `Release rollback rejected: ${error}`;
+      } finally {
+        rollbackReleaseUpdateButton.disabled = false;
+      }
+    });
+    statusReleaseUpdateButton.addEventListener('click', async () => {
+      const stateDir = releaseStateDir.value.trim();
+      if (!stateDir) {
+        releaseStateStatus.textContent = 'Enter a release state directory before checking status.';
+        return;
+      }
+      statusReleaseUpdateButton.disabled = true;
+      try {
+        const state = await tauri.core.invoke('get_staged_release_status', { stateDir });
+        releaseStateStatus.textContent = `Release state active ${state.active.version}; previous ${state.previous ? state.previous.version : 'none'}; history ${state.history.length} entries.`;
+      } catch (error) {
+        releaseStateStatus.textContent = `Release state rejected: ${error}`;
+      } finally {
+        statusReleaseUpdateButton.disabled = false;
       }
     });
     const EN_TO_ZH = {
@@ -1876,6 +1947,7 @@
       'Export Bundle': '导出 Bundle', 'Verify Export': '校验导出',
       'Copy Task Markdown': '复制任务 Markdown',
       'Offline Update Verification': '离线更新校验', 'Verify Release': '校验发布',
+      'Stage Verified Release': '暂存已验证发布', 'Rollback Release': '回滚发布', 'Release State': '发布状态',
       'Start Supernova at login': '登录时启动 Supernova',
       'Save writes the frozen frames, observed structure, correction layer, and derived masks only when clicked. Open reloads a saved revision for read-only replay without re-running screen capture.': '仅在点击时保存冻结帧、观察结构、修正层和派生 Mask。打开项目会只读回放已保存版本，不重新采集屏幕。',
       'Verify a signed release manifest and artifact locally. This does not download or install anything.': '在本地校验已签发布清单和产物；不会下载或安装任何内容。',
@@ -1929,6 +2001,7 @@
       'Regeneration feedback details': '重新生成反馈详情', 'Regeneration feedback summary': '重新生成反馈摘要',
       'Release artifact path': '发布产物路径', 'Release manifest JSON path': '发布清单 JSON 路径',
       'Release public key path': '发布公钥路径', 'Right version to compare': '右侧比较版本',
+      'Release state directory': '发布状态目录',
       'Selected version status': '所选版本状态', 'Split result IDs': '拆分结果 ID',
       'Task contract ID': '任务合同 ID', 'Task goal': '任务目标',
       'Context directory': '上下文目录', 'Approved contract to publish': '待发布的已批准合同',
@@ -1948,6 +2021,7 @@
       'Context search': '上下文搜索',
       'Context verification': '上下文件校验',
       'Clipboard copy': '剪贴板复制', 'Release verification': '发布校验', 'Mask paint': 'Mask 绘制',
+      'Release stage': '发布暂存', 'Release rollback': '发布回滚', 'Release state': '发布状态',
       'Mask reset': 'Mask 重置', 'Alpha edit': 'Alpha 编辑', 'Rename': '重命名', 'Edit': '编辑',
       'Undo unavailable': '无法撤销', 'Redo unavailable': '无法重做', 'Merge': '合并', 'Split': '拆分',
       'Candidate review': '候选审核', 'Mask preview unavailable': 'Mask 预览不可用',
@@ -2009,6 +2083,12 @@
         [/^Verified (\d+) file\(s\) for (.*) · (.*) · (.*)$/, '已校验 $1 个文件：任务 $2 · 证据 $3 · $4'],
         [/^Verified Supernova (.*) for (.*) \((.*)\); update (.*) is newer than current (.*)\..*$/, '已验证 Supernova $1（$3 / $2）：更新 $4 高于当前 $5。'],
         [/^Verified Supernova (.*) for (.*) \((.*)\); no newer version.*$/, '已验证 Supernova $1（$3 / $2）：没有高于当前版本的新版本。'],
+        [/^Enter release manifest, public key, artifact, and state directory paths before staging\.$/, '暂存前请输入发布清单、公钥、产物和状态目录路径。'],
+        [/^Enter a release state directory before rollback\.$/, '回滚前请输入发布状态目录。'],
+        [/^Enter a release state directory before checking status\.$/, '检查状态前请输入发布状态目录。'],
+        [/^Staged verified release (.*); previous (.*); active SHA-256 (.*)\.$/, '已暂存验证发布 $1；上一版本 $2；当前 SHA-256 $3。'],
+        [/^Rolled back to (.*); previous (.*); history (\d+) entries\.$/, '已回滚至 $1；上一版本 $2；历史 $3 条。'],
+        [/^Release state active (.*); previous (.*); history (\d+) entries\.$/, '发布状态当前 $1；上一版本 $2；历史 $3 条。'],
         [/^Selected (.*) for editing\.$/, '已选择 $1 进行编辑。'],
         [/^Renamed (.*); correction stored as user_provided.*$/, '已重命名 $1；修正以 user_provided 存入独立修正层。'],
         [/^Updated role for (.*) as user_provided\.$/, '已更新 $1 的角色为 user_provided。'],

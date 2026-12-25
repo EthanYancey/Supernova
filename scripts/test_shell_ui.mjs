@@ -214,6 +214,9 @@ let pickedNativePath = null;
 let nativePickerError = '';
 let releaseVerificationAvailable = true;
 let releaseVerificationError = '';
+let releaseStageError = '';
+let releaseRollbackError = '';
+let releaseStatusError = '';
 let modelCandidateError = '';
 let contextPublishError = '';
 let contextSearchError = '';
@@ -246,6 +249,33 @@ const tauri = {
             artifactSha256: 'a'.repeat(64),
             artifactSize: 123,
             keyId: `sha256:${'b'.repeat(64)}`,
+          };
+        }
+        case 'stage_verified_release': {
+          if (releaseStageError) throw new Error(releaseStageError);
+          return {
+            schemaVersion: 'supernova.release-state/v1', channel: 'internal', target: 'macos-arm64',
+            active: { version: '0.1.0-alpha.3', sha256: 'a'.repeat(64), artifactPath: `releases/${'a'.repeat(64)}/artifact.zip` },
+            previous: null,
+            history: [{ action: 'stage', atMs: 1, fromVersion: null, toVersion: '0.1.0-alpha.3', sha256: 'a'.repeat(64) }],
+          };
+        }
+        case 'rollback_staged_release': {
+          if (releaseRollbackError) throw new Error(releaseRollbackError);
+          return {
+            schemaVersion: 'supernova.release-state/v1', channel: 'internal', target: 'macos-arm64',
+            active: { version: '0.1.0-alpha.3', sha256: 'a'.repeat(64) },
+            previous: { version: '0.1.0-alpha.4', sha256: 'c'.repeat(64) },
+            history: [{}, {}, {}],
+          };
+        }
+        case 'get_staged_release_status': {
+          if (releaseStatusError) throw new Error(releaseStatusError);
+          return {
+            schemaVersion: 'supernova.release-state/v1', channel: 'internal', target: 'macos-arm64',
+            active: { version: '0.1.0-alpha.4', sha256: 'c'.repeat(64) },
+            previous: { version: '0.1.0-alpha.3', sha256: 'a'.repeat(64) },
+            history: [{}, {}],
           };
         }
         case 'freeze_capture': return {
@@ -704,6 +734,31 @@ check(el('release-verification-status').textContent.includes('Release verificati
 check(el('verify-release-update').disabled === false, 'rejected release must re-enable verification');
 releaseVerificationError = '';
 releaseVerificationAvailable = true;
+await el('stage-release-update').trigger('click');
+check(commandCount('stage_verified_release') === 0 && el('release-state-status').textContent.includes('Enter release manifest, public key, artifact, and state directory paths before staging.'), 'blank release state directory must not invoke staging');
+pickedNativePath = '/selected/release-state';
+await el('browse-release-state').trigger('click');
+check(el('release-state-dir').value === '/selected/release-state' && lastCall('pick_native_path').args.kind === 'directory', 'release state browse must select a directory');
+await el('stage-release-update').trigger('click');
+check(lastCall('stage_verified_release').args.stateDir === '/selected/release-state' && lastCall('stage_verified_release').args.manifestPath === '/selected/release.json', 'release stage must pass manifest and state directory');
+check(lastCall('stage_verified_release').args.publicKeyPath === '/selected/public.pem' && lastCall('stage_verified_release').args.artifactPath === '/selected/Supernova.zip', 'release stage must pass verified public key and artifact');
+check(el('release-state-status').textContent.includes(`Staged verified release 0.1.0-alpha.3; previous none; active SHA-256 ${'a'.repeat(64)}.`), 'release stage result must render active and previous');
+releaseStageError = 'release version must increase';
+await el('stage-release-update').trigger('click');
+check(el('release-state-status').textContent.includes('Release stage rejected: Error: release version must increase') && el('stage-release-update').disabled === false, 'release stage failure must render and re-enable');
+releaseStageError = '';
+await el('rollback-release-update').trigger('click');
+check(lastCall('rollback_staged_release').args.stateDir === '/selected/release-state' && el('release-state-status').textContent.includes('Rolled back to 0.1.0-alpha.3; previous 0.1.0-alpha.4; history 3 entries.'), 'release rollback must render active previous and history');
+releaseRollbackError = 'stored release artifact is corrupt';
+await el('rollback-release-update').trigger('click');
+check(el('release-state-status').textContent.includes('Release rollback rejected: Error: stored release artifact is corrupt') && el('rollback-release-update').disabled === false, 'release rollback failure must render and re-enable');
+releaseRollbackError = '';
+await el('status-release-update').trigger('click');
+check(lastCall('get_staged_release_status').args.stateDir === '/selected/release-state' && el('release-state-status').textContent.includes('Release state active 0.1.0-alpha.4; previous 0.1.0-alpha.3; history 2 entries.'), 'release status must render active previous and history');
+releaseStatusError = 'no release state is staged';
+await el('status-release-update').trigger('click');
+check(el('release-state-status').textContent.includes('Release state rejected: Error: no release state is staged') && el('status-release-update').disabled === false, 'release status failure must render and re-enable');
+releaseStatusError = '';
 el('project-dir').value = '';
 el('import-bundle-dir').value = '';
 el('candidate-file').value = '';

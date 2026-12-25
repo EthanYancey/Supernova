@@ -4402,11 +4402,11 @@ fn read_bounded_file(path: &Path, limit: u64, label: &str) -> Result<Vec<u8>, St
     Ok(bytes)
 }
 
-fn verify_release_update_snapshot(
+fn verify_release_update_manifest_snapshot(
     manifest_path: &Path,
     public_key_path: &Path,
     artifact_path: &Path,
-) -> Result<ReleaseVerificationView, String> {
+) -> Result<(ReleaseManifest, ReleaseVerificationView), String> {
     let manifest_bytes = read_bounded_file(
         manifest_path,
         MAX_RELEASE_MANIFEST_BYTES,
@@ -4464,16 +4464,323 @@ fn verify_release_update_snapshot(
         .map_err(|error| format!("current application version is invalid: {error}"))?;
     let candidate = semver::Version::parse(&manifest.version)
         .map_err(|error| format!("release version is invalid: {error}"))?;
-    Ok(ReleaseVerificationView {
-        version: manifest.version,
+    let view = ReleaseVerificationView {
+        version: manifest.version.clone(),
         current_version,
-        channel: manifest.channel,
-        target: manifest.target,
+        channel: manifest.channel.clone(),
+        target: manifest.target.clone(),
         available: candidate > current,
         artifact_sha256,
         artifact_size,
         key_id: expected_key_id,
-    })
+    };
+    Ok((manifest, view))
+}
+
+fn verify_release_update_snapshot(
+    manifest_path: &Path,
+    public_key_path: &Path,
+    artifact_path: &Path,
+) -> Result<ReleaseVerificationView, String> {
+    verify_release_update_manifest_snapshot(manifest_path, public_key_path, artifact_path)
+        .map(|(_, view)| view)
+}
+
+const LOCAL_RELEASE_STATE_SCHEMA: &str = "supernova.release-state/v1";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LocalReleaseRecord {
+    version: String,
+    channel: String,
+    target: String,
+    sha256: String,
+    size: u64,
+    file_name: String,
+    artifact_path: String,
+    published_at_ms: i64,
+    key_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LocalReleaseHistoryEntry {
+    action: String,
+    at_ms: i64,
+    from_version: Option<String>,
+    to_version: String,
+    sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LocalReleaseState {
+    schema_version: String,
+    channel: String,
+    target: String,
+    active: LocalReleaseRecord,
+    previous: Option<LocalReleaseRecord>,
+    history: Vec<LocalReleaseHistoryEntry>,
+}
+
+fn validate_local_release_record(record: &LocalReleaseRecord) -> Result<(), String> {
+    semver::Version::parse(&record.version)
+        .map_err(|_| "local release state version is invalid".to_string())?;
+    if !RELEASE_CHANNELS.contains(&record.channel.as_str())
+        || !RELEASE_TARGETS.contains(&record.target.as_str())
+    {
+        return Err("local release state channel or target is invalid".into());
+    }
+    if !is_lower_hex_sha256(&record.sha256) || record.size == 0 {
+        return Err("local release state artifact metadata is invalid".into());
+    }
+    if record.file_name.is_empty()
+        || record.file_name.contains('/')
+        || record.file_name.contains('\\')
+    {
+        return Err("local release state fileName is invalid".into());
+    }
+    let expected_path = format!("releases/{}/{}", record.sha256, record.file_name);
+    if record.artifact_path != expected_path {
+        return Err("local release state artifactPath is invalid".into());
+    }
+    if record.published_at_ms <= 0
+        || !record.key_id.starts_with("sha256:")
+        || !is_lower_hex_sha256(&record.key_id[7..])
+    {
+        return Err("local release state key or timestamp is invalid".into());
+    }
+    Ok(())
+}
+
+fn validate_local_release_state(state: &LocalReleaseState) -> Result<(), String> {
+    if state.schema_version != LOCAL_RELEASE_STATE_SCHEMA {
+        return Err("unsupported local release state schema".into());
+    }
+    validate_local_release_record(&state.active)?;
+    if state.active.channel != state.channel || state.active.target != state.target {
+        return Err("active release does not match state channel or target".into());
+    }
+    if let Some(previous) = &state.previous {
+        validate_local_release_record(previous)?;
+        if previous.channel != state.channel || previous.target != state.target {
+            return Err("previous release does not match state channel or target".into());
+        }
+    }
+    for entry in &state.history {
+        if !matches!(entry.action.as_str(), "stage" | "rollback")
+            || entry.at_ms <= 0
+            || !is_lower_hex_sha256(&entry.sha256)
+            || semver::Version::parse(&entry.to_version).is_err()
+            || entry
+                .from_version
+                .as_deref()
+                .is_some_and(|version| semver::Version::parse(version).is_err())
+        {
+            return Err("local release history is invalid".into());
+        }
+    }
+    Ok(())
+}
+
+fn local_release_state_path(state_dir: &Path) -> PathBuf {
+    state_dir.join("state.json")
+}
+
+fn load_local_release_state(state_dir: &Path) -> Result<Option<LocalReleaseState>, String> {
+    let path = local_release_state_path(state_dir);
+    if !path.exists() {
+        return Ok(None);
+    }
+    let metadata = std::fs::metadata(&path).map_err(|error| error.to_string())?;
+    if metadata.len() > 4 * 1024 * 1024 {
+        return Err("local release state exceeds 4 MiB limit".into());
+    }
+    let state: LocalReleaseState =
+        serde_json::from_slice(&std::fs::read(&path).map_err(|error| error.to_string())?)
+            .map_err(|error| format!("local release state JSON is invalid: {error}"))?;
+    validate_local_release_state(&state)?;
+    Ok(Some(state))
+}
+
+fn write_local_release_state(
+    state_dir: &Path,
+    state: &LocalReleaseState,
+    at_ms: i64,
+) -> Result<(), String> {
+    validate_local_release_state(state)?;
+    std::fs::create_dir_all(state_dir).map_err(|error| error.to_string())?;
+    let target = local_release_state_path(state_dir);
+    let temporary = state_dir.join(format!("state.json.tmp-{}-{at_ms}", std::process::id()));
+    std::fs::write(
+        &temporary,
+        serde_json::to_vec_pretty(state).map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| error.to_string())?;
+    if let Err(error) = std::fs::rename(&temporary, &target) {
+        #[cfg(windows)]
+        {
+            if target.exists() {
+                std::fs::remove_file(&target).map_err(|remove| remove.to_string())?;
+                std::fs::rename(&temporary, &target).map_err(|_| error.to_string())?;
+                return Ok(());
+            }
+        }
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error.to_string());
+    }
+    Ok(())
+}
+
+fn verify_stored_release_artifact(
+    state_dir: &Path,
+    record: &LocalReleaseRecord,
+) -> Result<PathBuf, String> {
+    let path = state_dir.join(
+        record
+            .artifact_path
+            .replace('/', std::path::MAIN_SEPARATOR_STR),
+    );
+    if !path.is_file() {
+        return Err(format!(
+            "stored release artifact is missing: {}",
+            record.version
+        ));
+    }
+    let (size, sha256) = release_artifact_digest(&path)?;
+    if size != record.size || sha256 != record.sha256 {
+        return Err(format!(
+            "stored release artifact is corrupt: {}",
+            record.version
+        ));
+    }
+    Ok(path)
+}
+
+fn stage_verified_release_snapshot(
+    manifest_path: &Path,
+    public_key_path: &Path,
+    artifact_path: &Path,
+    state_dir: &Path,
+    at_ms: i64,
+) -> Result<LocalReleaseState, String> {
+    if at_ms <= 0 {
+        return Err("release stage timestamp must be positive".into());
+    }
+    let (manifest, verification) =
+        verify_release_update_manifest_snapshot(manifest_path, public_key_path, artifact_path)?;
+    let existing = load_local_release_state(state_dir)?;
+    if let Some(state) = &existing {
+        verify_stored_release_artifact(state_dir, &state.active)?;
+        if state.channel != manifest.channel || state.target != manifest.target {
+            return Err("release channel or target does not match the staged state".into());
+        }
+        let current =
+            semver::Version::parse(&state.active.version).map_err(|error| error.to_string())?;
+        let candidate =
+            semver::Version::parse(&manifest.version).map_err(|error| error.to_string())?;
+        if candidate <= current {
+            return Err(format!(
+                "release version must increase: active {}, candidate {}",
+                state.active.version, manifest.version
+            ));
+        }
+    }
+    let artifact_dir = state_dir.join("releases").join(&manifest.artifact.sha256);
+    std::fs::create_dir_all(&artifact_dir).map_err(|error| error.to_string())?;
+    let stored_path = artifact_dir.join(&manifest.artifact.file_name);
+    if stored_path.exists() {
+        let (size, sha256) = release_artifact_digest(&stored_path)?;
+        if size != manifest.artifact.size || sha256 != manifest.artifact.sha256 {
+            return Err("existing staged artifact does not match signed digest".into());
+        }
+    } else {
+        let temporary = artifact_dir.join(format!(
+            ".{}.tmp-{}-{at_ms}",
+            manifest.artifact.file_name,
+            std::process::id()
+        ));
+        std::fs::copy(artifact_path, &temporary)
+            .map_err(|error| format!("artifact staging copy failed: {error}"))?;
+        let (size, sha256) = release_artifact_digest(&temporary)?;
+        if size != manifest.artifact.size || sha256 != manifest.artifact.sha256 {
+            let _ = std::fs::remove_file(&temporary);
+            return Err("copied artifact failed post-copy verification".into());
+        }
+        std::fs::rename(&temporary, &stored_path)
+            .map_err(|error| format!("artifact staging rename failed: {error}"))?;
+    }
+    let active = LocalReleaseRecord {
+        version: manifest.version.clone(),
+        channel: manifest.channel.clone(),
+        target: manifest.target.clone(),
+        sha256: manifest.artifact.sha256.clone(),
+        size: manifest.artifact.size,
+        file_name: manifest.artifact.file_name.clone(),
+        artifact_path: format!(
+            "releases/{}/{}",
+            manifest.artifact.sha256, manifest.artifact.file_name
+        ),
+        published_at_ms: manifest.published_at_ms,
+        key_id: verification.key_id,
+    };
+    let history_entry = LocalReleaseHistoryEntry {
+        action: "stage".into(),
+        at_ms,
+        from_version: existing.as_ref().map(|state| state.active.version.clone()),
+        to_version: manifest.version.clone(),
+        sha256: manifest.artifact.sha256,
+    };
+    let next = LocalReleaseState {
+        schema_version: LOCAL_RELEASE_STATE_SCHEMA.into(),
+        channel: manifest.channel,
+        target: manifest.target,
+        active,
+        previous: existing.as_ref().map(|state| state.active.clone()),
+        history: existing
+            .map(|mut state| {
+                state.history.push(history_entry.clone());
+                state.history
+            })
+            .unwrap_or_else(|| vec![history_entry]),
+    };
+    write_local_release_state(state_dir, &next, at_ms)?;
+    Ok(next)
+}
+
+fn rollback_staged_release_snapshot(
+    state_dir: &Path,
+    at_ms: i64,
+) -> Result<LocalReleaseState, String> {
+    if at_ms <= 0 {
+        return Err("rollback timestamp must be positive".into());
+    }
+    let mut state = load_local_release_state(state_dir)?
+        .ok_or_else(|| "no active release is staged".to_string())?;
+    let previous = state
+        .previous
+        .clone()
+        .ok_or_else(|| "no previous release is available for rollback".to_string())?;
+    verify_stored_release_artifact(state_dir, &previous)?;
+    let old_active = state.active.clone();
+    state.history.push(LocalReleaseHistoryEntry {
+        action: "rollback".into(),
+        at_ms,
+        from_version: Some(old_active.version.clone()),
+        to_version: previous.version.clone(),
+        sha256: previous.sha256.clone(),
+    });
+    state.active = previous;
+    state.previous = Some(old_active);
+    write_local_release_state(state_dir, &state, at_ms)?;
+    Ok(state)
+}
+
+fn get_staged_release_status_snapshot(state_dir: &Path) -> Result<LocalReleaseState, String> {
+    let state = load_local_release_state(state_dir)?
+        .ok_or_else(|| "no release state is staged".to_string())?;
+    verify_stored_release_artifact(state_dir, &state.active)?;
+    Ok(state)
 }
 
 #[tauri::command]
@@ -4493,6 +4800,53 @@ fn verify_release_update(
         Path::new(public_key_path),
         Path::new(artifact_path),
     )
+}
+
+#[tauri::command]
+fn stage_verified_release(
+    manifest_path: String,
+    public_key_path: String,
+    artifact_path: String,
+    state_dir: String,
+) -> Result<LocalReleaseState, String> {
+    let manifest_path = manifest_path.trim();
+    let public_key_path = public_key_path.trim();
+    let artifact_path = artifact_path.trim();
+    let state_dir = state_dir.trim();
+    if manifest_path.is_empty()
+        || public_key_path.is_empty()
+        || artifact_path.is_empty()
+        || state_dir.is_empty()
+    {
+        return Err(
+            "release manifest, public key, artifact, and state directory paths are required".into(),
+        );
+    }
+    stage_verified_release_snapshot(
+        Path::new(manifest_path),
+        Path::new(public_key_path),
+        Path::new(artifact_path),
+        Path::new(state_dir),
+        current_unix_ms()?,
+    )
+}
+
+#[tauri::command]
+fn rollback_staged_release(state_dir: String) -> Result<LocalReleaseState, String> {
+    let state_dir = state_dir.trim();
+    if state_dir.is_empty() {
+        return Err("release state directory must not be empty".into());
+    }
+    rollback_staged_release_snapshot(Path::new(state_dir), current_unix_ms()?)
+}
+
+#[tauri::command]
+fn get_staged_release_status(state_dir: String) -> Result<LocalReleaseState, String> {
+    let state_dir = state_dir.trim();
+    if state_dir.is_empty() {
+        return Err("release state directory must not be empty".into());
+    }
+    get_staged_release_status_snapshot(Path::new(state_dir))
 }
 
 fn localized_window_title(language: &str) -> Result<&'static str, String> {
@@ -4642,6 +4996,9 @@ fn main() {
             copy_export_markdown,
             pick_native_path,
             verify_release_update,
+            stage_verified_release,
+            rollback_staged_release,
+            get_staged_release_status,
             set_ui_language,
             get_autostart_enabled,
             set_autostart_enabled
@@ -7134,6 +7491,78 @@ for _ in range(2):
                 .unwrap_err()
                 .contains("paths are required")
         );
+    }
+
+    #[test]
+    fn stages_and_rolls_back_verified_releases_with_node_compatible_state() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = current_release_target();
+        let state_dir = temp.path().join("release-state");
+        let first = signed_release_fixture(&temp, "0.1.0-alpha.3", target);
+        let staged =
+            stage_verified_release_snapshot(&first.0, &first.1, &first.2, &state_dir, 10).unwrap();
+        assert_eq!(staged.active.version, "0.1.0-alpha.3");
+        assert!(staged.previous.is_none());
+        assert_eq!(staged.history.len(), 1);
+        assert_eq!(staged.history[0].action, "stage");
+        assert!(state_dir.join(&staged.active.artifact_path).exists());
+        let state_json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(state_dir.join("state.json")).unwrap()).unwrap();
+        assert_eq!(state_json["schemaVersion"], LOCAL_RELEASE_STATE_SCHEMA);
+        assert_eq!(
+            state_json["active"]["artifactPath"],
+            staged.active.artifact_path
+        );
+
+        let error = stage_verified_release_snapshot(&first.0, &first.1, &first.2, &state_dir, 11)
+            .unwrap_err();
+        assert!(error.contains("version must increase"), "{error}");
+
+        let second = signed_release_fixture(&temp, "0.1.0-alpha.4", target);
+        let staged_second =
+            stage_verified_release_snapshot(&second.0, &second.1, &second.2, &state_dir, 20)
+                .unwrap();
+        assert_eq!(staged_second.active.version, "0.1.0-alpha.4");
+        assert_eq!(
+            staged_second.previous.as_ref().unwrap().version,
+            "0.1.0-alpha.3"
+        );
+        assert_eq!(staged_second.history.len(), 2);
+        assert_eq!(
+            get_staged_release_status_snapshot(&state_dir)
+                .unwrap()
+                .active
+                .version,
+            "0.1.0-alpha.4"
+        );
+
+        let previous = staged_second.previous.as_ref().unwrap();
+        let previous_path = state_dir.join(
+            previous
+                .artifact_path
+                .replace('/', std::path::MAIN_SEPARATOR_STR),
+        );
+        let previous_bytes = std::fs::read(&previous_path).unwrap();
+        std::fs::write(&previous_path, b"corrupt previous release").unwrap();
+        let error = rollback_staged_release_snapshot(&state_dir, 30).unwrap_err();
+        assert!(
+            error.contains("stored release artifact is corrupt"),
+            "{error}"
+        );
+        let unchanged = load_local_release_state(&state_dir).unwrap().unwrap();
+        assert_eq!(unchanged.active.version, "0.1.0-alpha.4");
+        assert_eq!(unchanged.history.len(), 2);
+
+        std::fs::write(&previous_path, previous_bytes).unwrap();
+        let rolled_back = rollback_staged_release_snapshot(&state_dir, 40).unwrap();
+        assert_eq!(rolled_back.active.version, "0.1.0-alpha.3");
+        assert_eq!(
+            rolled_back.previous.as_ref().unwrap().version,
+            "0.1.0-alpha.4"
+        );
+        assert_eq!(rolled_back.history.len(), 3);
+        assert_eq!(rolled_back.history[2].action, "rollback");
+        assert!(verify_stored_release_artifact(&state_dir, &rolled_back.active).is_ok());
     }
 
     #[test]
