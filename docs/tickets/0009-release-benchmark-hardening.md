@@ -32,6 +32,7 @@
 - 新增 `scripts/release_update.mjs` 与 `scripts/test_release_update.mjs`，用 Node 内置 Ed25519 对 `supernova.release-manifest/v1` 固定字段载荷签名，绑定产品、通道、目标平台、语义版本、发布时间、产物名/大小/SHA-256 与 key ID；校验拒绝未知字段、错误公钥、同尺寸产物篡改与签名改动。
 - `scripts/package_macos_adhoc.sh` 与 `scripts/package_windows_cross_zip.sh` 已接入可选签名：设置 `SUPERNOVA_RELEASE_PRIVATE_KEY` 时分别签 ZIP/DMG 与 Windows cross ZIP，通道由 `SUPERNOVA_RELEASE_CHANNEL` 指定；未设置时保持未签名输出。临时密钥集成演练已验签 3 个真实打包产物并完成清理。
 - 新增 Windows 原生 CI job 与 `scripts/package_windows_native_zip.ps1`：在 `windows-latest` 上原生运行回归、严格 Clippy、Release 构建并上传 ZIP/SHA256 产物；保留 Ubuntu cross gate，非交互 CI 不冒充真实桌面验收。
+- 新增 `scripts/release_benchmark_gate.mjs` 与 16 条测试：对 `supernova.release-benchmark-results/v1` 强制 300 任务、平台/界面配额、真实来源、成功率/耗时/合同/P95 阈值并输出 JSON；真实 300 任务尚未采集，门禁通过前不得声明 T20 完成。
 - 暂存状态 `supernova.release-state/v1` 使用内容寻址 `releases/<sha256>/<fileName>`、严格升版、通道/平台一致、副本后复核与原子 rename；rollback 只切换到磁盘复核通过的 previous，previous 损坏时失败且状态不变，active 损坏时仍可恢复。CLI 覆盖 keygen/sign/verify/stage/rollback/status；36 条自动断言与 CI 门禁已接入。该能力是离线发布工具，不代表已接入 Tauri 在线更新、正式发布密钥、Developer ID、公证或 Authenticode。
 
 ## 风险

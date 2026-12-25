@@ -53,6 +53,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 node scripts/test_shell_ui.mjs
 node scripts/test_release_update.mjs
+node scripts/test_release_benchmark_gate.mjs
 ```
 
 On macOS, audit the capture core with OS-enforced file-write and network denial:
