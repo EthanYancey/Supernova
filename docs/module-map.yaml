@@ -1,0 +1,29 @@
+project: supernova
+
+layout:
+  language: rust
+  workspace: Cargo.toml
+
+auth:
+  - path: services/model-ops-aliyun/src/credentials.rs
+    package: supernova-model-ops-aliyun
+    role: Aliyun RAM/STS credential loading, principal validation, and redaction
+  - path: services/model-ops-aliyun/src/signers.rs
+    package: supernova-model-ops-aliyun
+    role: request signing for Aliyun service boundaries
+
+scheduled_jobs:
+  - path: null
+    status: none
+    reason: The desktop and cloud adapter crates are request-driven; no repository-owned cron or timer scheduler exists.
+
+storage:
+  - path: crates/project-store
+    package: supernova-project-store
+    role: local project and workspace state
+  - path: crates/evidence
+    package: supernova-evidence
+    role: evidence snapshots and versioned source records
+  - path: services/model-ops-aliyun/src/oss.rs
+    package: supernova-model-ops-aliyun
+    role: isolated Aliyun OSS artifacts under supernova-* buckets and supernova/ prefixes
