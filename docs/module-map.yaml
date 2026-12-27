@@ -27,3 +27,9 @@ storage:
   - path: services/model-ops-aliyun/src/oss.rs
     package: supernova-model-ops-aliyun
     role: isolated Aliyun OSS artifacts under supernova-* buckets and supernova/ prefixes
+  - path: crates/context-bridge
+    package: supernova-context-bridge
+    role: self-contained approved task bundles and atomic local task index
+  - path: apps/shell/src/main.rs
+    package: supernova-shell
+    role: local content-addressed release staging state and project path references
