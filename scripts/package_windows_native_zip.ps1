@@ -10,12 +10,16 @@ Push-Location $repoRoot
 try {
     & cargo build --release -p supernova-shell
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed with exit code $LASTEXITCODE" }
+    & cargo build --release -p supernova-windows-ocr-helper
+    if ($LASTEXITCODE -ne 0) { throw "OCR helper build failed with exit code $LASTEXITCODE" }
 
     if (Test-Path $packageDir) { Remove-Item -Recurse -Force $packageDir }
     New-Item -ItemType Directory -Path $packageDir -Force | Out-Null
     $exe = Join-Path $packageDir "supernova-shell.exe"
     Copy-Item "target\release\supernova-shell.exe" $exe
-    Compress-Archive -Path $exe -DestinationPath $zipPath -CompressionLevel Optimal
+    $ocr = Join-Path $packageDir "supernova-vision-ocr.exe"
+    Copy-Item "target\release\supernova-vision-ocr.exe" $ocr
+    Compress-Archive -Path $exe,$ocr -DestinationPath $zipPath -CompressionLevel Optimal
 
     $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
     "$hash  $zipName" | Set-Content -Path (Join-Path $packageDir "SHA256SUMS.txt") -Encoding ascii

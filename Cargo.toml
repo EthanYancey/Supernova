@@ -3,6 +3,7 @@ resolver = "3"
 members = [
   "apps/desktop",
   "apps/shell",
+  "apps/windows-ocr-helper",
   "crates/archive",
   "crates/capture",
   "crates/context-bridge",

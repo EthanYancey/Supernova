@@ -4397,6 +4397,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "supernova-windows-ocr-helper"
+version = "0.1.0-alpha.2"
+dependencies = [
+ "serde",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
 name = "swift-rs"
 version = "1.0.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"

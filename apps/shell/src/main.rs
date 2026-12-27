@@ -1255,7 +1255,14 @@ fn vision_ocr_helper_path() -> Result<PathBuf, String> {
     let parent = executable
         .parent()
         .ok_or_else(|| "current executable has no parent directory".to_string())?;
-    Ok(parent.join("supernova-vision-ocr"))
+    #[cfg(target_os = "windows")]
+    {
+        Ok(parent.join("supernova-vision-ocr.exe"))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(parent.join("supernova-vision-ocr"))
+    }
 }
 
 fn read_helper_pipe(
