@@ -53,6 +53,7 @@
 - 新模型提升时旧稳定版转为 `Standby`，避免版本视图出现多个 active；自动更新策略按账号分别保存和查询。
 - 训练作业只接受已确认训练包；候选模型必须通过冻结 benchmark、回归、隐私/安全、签名验证后才能灰度；异常或人工可回滚到原稳定版本，用户可关闭自动更新并查看模型状态。
 - 未接入真实云、真实训练、真实 KMS/HSM 或真实模型下发；这些属于 `0008B`，需要单独批准和真实后端测试。
+- 桌面壳已接入真实 `DeterministicModelOps` 只读状态与账号级自动更新开关：`get_model_ops_status` 返回 active、canary、Candidate releases、发布计数、云推理/训练授权和偏好错误；`set_model_auto_update` 先把 `supernova.model-preferences/v1` 原子写入应用配置目录，再更新控制面。损坏或写入失败时关闭自动更新且不改内存状态；本地命名空间为 `local-desktop`，云推理/训练仍关闭，不触发下载、训练或安装。
 
 ## 风险
 

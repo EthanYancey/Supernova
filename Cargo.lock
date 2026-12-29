@@ -4346,6 +4346,8 @@ dependencies = [
  "supernova-inference",
  "supernova-mask-refinement",
  "supernova-model",
+ "supernova-model-ops",
+ "supernova-model-router",
  "supernova-observation",
  "supernova-project-store",
  "supernova-structure",

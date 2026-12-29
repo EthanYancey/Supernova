@@ -29,6 +29,10 @@
     #release-verification p { margin: 0 0 8px; font-size: 13px; }
     #release-manifest, #release-public-key, #release-artifact, #release-state-dir { box-sizing: border-box; flex: 1; min-width: 0; padding: 6px; border: 1px solid #4a5b7a; border-radius: 6px; background: #10131a; color: inherit; }
     #release-verification-status, #release-state-status { min-height: 1.2em; margin: 8px 0 0; color: #c8d2e4; font-size: 12px; overflow-wrap: anywhere; }
+    #modelops-panel { margin-top: 16px; padding: 12px; border: 1px solid #34405a; border-radius: 10px; background: #171d29; }
+    #modelops-panel h2 { margin: 0 0 6px; font-size: 16px; }
+    #modelops-panel p { margin: 0 0 8px; font-size: 13px; }
+    #modelops-status, #model-update-status { min-height: 1.2em; margin: 8px 0 0; color: #c8d2e4; font-size: 12px; overflow-wrap: anywhere; }
     #freeze-result { min-height: 1.2em; margin: 12px 0 0; color: #c8d2e4; overflow-wrap: anywhere; }
     #project-save { margin-top: 14px; padding: 12px; border: 1px solid #34405a; border-radius: 10px; background: #171d29; }
     #project-save h2 { margin: 0 0 6px; font-size: 16px; }
@@ -385,6 +389,13 @@
         <p id="mask-status" role="status"></p>
       </div>
     </section>
+    <section id="modelops-panel" aria-label="Local model control">
+      <h2>Local Model Control</h2>
+      <p>Local deterministic ModelOps status only. Cloud inference and training remain off; nothing is downloaded, trained, or installed here.</p>
+      <p id="modelops-status"></p>
+      <label class="merge-check"><input id="model-auto-update" type="checkbox" disabled aria-label="Allow model auto-updates"><span>Allow model auto-updates</span></label>
+      <p id="model-update-status" role="status"></p>
+    </section>
     <section id="settings">
       <label><input id="autostart" type="checkbox" disabled> <span id="autostart-label">Start Supernova at login</span></label>
       <small id="autostart-note">Off by default. Changes only when you toggle this setting.</small>
@@ -508,6 +519,9 @@
     const exportClipboard = document.querySelector('#export-clipboard');
     const autostart = document.querySelector('#autostart');
     const autostartNote = document.querySelector('#autostart-note');
+    const modelAutoUpdate = document.querySelector('#model-auto-update');
+    const modelOpsStatus = document.querySelector('#modelops-status');
+    const modelUpdateStatus = document.querySelector('#model-update-status');
     const uiLanguage = document.querySelector('#ui-language');
     const releaseManifest = document.querySelector('#release-manifest');
     const browseReleaseManifest = document.querySelector('#browse-release-manifest');
@@ -2051,6 +2065,9 @@
       'Save writes the frozen frames, observed structure, correction layer, and derived masks only when clicked. Open reloads a saved revision for read-only replay without re-running screen capture.': '仅在点击时保存冻结帧、观察结构、修正层和派生 Mask。打开项目会只读回放已保存版本，不重新采集屏幕。',
       'Verify a signed release manifest and artifact locally. This does not download or install anything.': '在本地校验已签发布清单和产物；不会下载或安装任何内容。',
       'Off by default. Changes only when you toggle this setting.': '默认关闭。只有切换此设置时才会更改。',
+      'Local Model Control': '本地模型控制',
+      'Local deterministic ModelOps status only. Cloud inference and training remain off; nothing is downloaded, trained, or installed here.': '仅显示本地确定性 ModelOps 状态。云端推理与训练保持关闭；此处不会下载、训练或安装任何内容。',
+      'Allow model auto-updates': '允许模型自动更新',
       'Interface language': '界面语言',
       'Draft': '草稿', 'Accepted': '已接受', 'Rejected': '已拒绝',
       'Inspect': '检查', 'Locate': '定位', 'Activate': '激活', 'Toggle': '切换',
@@ -2087,6 +2104,7 @@
       'Forbidden action': '禁止操作', 'Geometry X max': '几何 X 最大值',
       'Geometry X min': '几何 X 最小值', 'Geometry Y max': '几何 Y 最大值',
       'Geometry Y min': '几何 Y 最小值', 'Interface language': '界面语言',
+      'Allow model auto-updates': '允许模型自动更新',
       'Latest observed structure': '最新观察结构', 'Left version to compare': '左侧比较版本',
       'Local project directory': '本地项目目录', 'Local project save and open': '本地项目保存与打开',
       'Mask X': 'Mask X', 'Mask Y': 'Mask Y', 'Mask asset': 'Mask 资产',
@@ -2137,6 +2155,11 @@
       if (rejected && ZH_STATUS_PREFIX[rejected[1]]) return `${ZH_STATUS_PREFIX[rejected[1]]}被拒绝：${rejected[2]}`;
       const unavailable = /^(.+?) unavailable: (.*)$/s.exec(value);
       if (unavailable && ZH_STATUS_PREFIX[unavailable[1]]) return `${ZH_STATUS_PREFIX[unavailable[1]]}：${unavailable[2]}`;
+      const modelOps = /^Local ModelOps status: active (.*?); canary (.*?); candidates (.*?); releases (\d+); cloud inference (on|off); training (on|off)\.$/.exec(value);
+      if (modelOps) {
+        const label = item => ({ none: '无', on: '开启', off: '关闭' }[item] || item);
+        return `本地 ModelOps 状态：当前模型 ${label(modelOps[1])}；灰度模型 ${label(modelOps[2])}；候选模型 ${label(modelOps[3])}；发布 ${modelOps[4]}；云端推理 ${label(modelOps[5])}；训练 ${label(modelOps[6])}。`;
+      }
       const rules = [
         [/^(\d+) frame\(s\), (\d+) byte\(s\) in memory$/, '$1 帧，内存 $2 字节'],
         [/^Selected (directory|JSON file|public key|artifact): (.*)$/, '已选择$1：$2'],
@@ -2213,6 +2236,11 @@
         [/^Split selected target into user_provided derived targets\.$/, '已将所选目标拆分为 user_provided 派生目标。'],
         [/^Autostart status unavailable: (.*)$/, '无法读取自启动状态：$1'],
         [/^Autostart change failed: (.*)$/, '自启动修改失败：$1'],
+        [/^ModelOps status unavailable: (.*)$/, '无法读取 ModelOps 状态：$1'],
+        [/^Model auto-update change failed: (.*)$/, '模型自动更新修改失败：$1'],
+        [/^Model auto-updates allowed\. Cloud inference remains off until separately authorized\.$/, '已允许模型自动更新。云端推理在单独授权前保持关闭。'],
+        [/^Model auto-updates disabled\. Existing local models remain usable\.$/, '已关闭模型自动更新。现有本地模型仍可使用。'],
+        [/^Model preference warning: (.*)\. Auto-updates are disabled\.$/, '模型偏好警告：$1。已关闭模型自动更新。'],
         [/^Enabled for this login account\.$/, '已为当前登录账户启用。'],
         [/^Off\. Supernova will not start at login\.$/, '关闭。Supernova 不会在登录时启动。'],
         [/^Enter (.*)$/, '请输入$1'],
@@ -2308,9 +2336,52 @@
         autostart.disabled = false;
       }
     });
+    function modelOpsStatusText(view) {
+      const value = item => item || 'none';
+      return `Local ModelOps status: active ${value(view.activeModel)}; canary ${value(view.canaryModel)}; candidates ${view.candidateModels.length ? view.candidateModels.join(', ') : 'none'}; releases ${view.releaseCount}; cloud inference ${view.cloudInferenceAuthorized ? 'on' : 'off'}; training ${view.trainingAuthorized ? 'on' : 'off'}.`;
+    }
+    function modelAutoUpdateDescription(enabled) {
+      return enabled
+        ? 'Model auto-updates allowed. Cloud inference remains off until separately authorized.'
+        : 'Model auto-updates disabled. Existing local models remain usable.';
+    }
+    function renderModelOpsStatus(view) {
+      modelAutoUpdate.checked = view.autoUpdate;
+      modelAutoUpdate.disabled = false;
+      setDynamicText(modelOpsStatus, modelOpsStatusText(view));
+      setDynamicText(
+        modelUpdateStatus,
+        view.preferenceError
+          ? `Model preference warning: ${view.preferenceError}. Auto-updates are disabled.`
+          : modelAutoUpdateDescription(view.autoUpdate),
+      );
+    }
+    async function loadModelOpsStatus() {
+      try {
+        const view = await tauri.core.invoke('get_model_ops_status');
+        renderModelOpsStatus(view);
+      } catch (error) {
+        modelAutoUpdate.disabled = true;
+        modelOpsStatus.textContent = '';
+        setDynamicText(modelUpdateStatus, `ModelOps status unavailable: ${error}`);
+      }
+    }
+    modelAutoUpdate.addEventListener('change', async () => {
+      const requested = modelAutoUpdate.checked;
+      modelAutoUpdate.disabled = true;
+      try {
+        const view = await tauri.core.invoke('set_model_auto_update', { enabled: requested });
+        renderModelOpsStatus(view);
+      } catch (error) {
+        modelAutoUpdate.checked = !requested;
+        modelAutoUpdate.disabled = false;
+        setDynamicText(modelUpdateStatus, `Model auto-update change failed: ${error}`);
+      }
+    });
     tauri.event.listen('capture-status', event => render(event.payload));
     invoke('get_capture_status');
     loadAutostart();
+    loadModelOpsStatus();
   </script>
 </body>
 </html>

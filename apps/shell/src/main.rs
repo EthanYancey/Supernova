@@ -38,6 +38,8 @@ use supernova_mask_refinement::{MaskRect, RefinedMask};
 use supernova_model::{
     Provenance, StructureTree, TargetView, normalized_bbox_from_fixed, normalized_bbox_to_fixed,
 };
+use supernova_model_ops::{DeterministicModelOps, ReleaseStatus};
+use supernova_model_router::{AccountId, ConsentRegistry};
 use supernova_observation::{ObservedFreeze, freeze_and_build};
 use supernova_project_store::{
     LoadedProject, ProjectAsset, ProjectDocument, ProjectId, ProjectStore,
@@ -93,7 +95,176 @@ struct ShellState {
     redo_corrections: Arc<Mutex<Vec<CorrectionRecord>>>,
     edit_target: Arc<Mutex<Option<ProjectEditTarget>>>,
     vision_worker: Arc<Mutex<Option<VisionWorker>>>,
+    model_ops: LocalModelOpsState,
     started: Instant,
+}
+
+const LOCAL_MODEL_PREFERENCE_SCHEMA: &str = "supernova.model-preferences/v1";
+const MAX_LOCAL_MODEL_PREFERENCE_BYTES: u64 = 64 * 1024;
+
+#[derive(Clone)]
+struct LocalModelOpsState {
+    ops: Arc<Mutex<DeterministicModelOps>>,
+    account: AccountId,
+    preference_path: Option<PathBuf>,
+    preference_error: Arc<Mutex<Option<String>>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LocalModelPreferences {
+    schema_version: String,
+    auto_update: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModelOpsStatusView {
+    active_model: Option<String>,
+    canary_model: Option<String>,
+    candidate_models: Vec<String>,
+    release_count: usize,
+    auto_update: bool,
+    cloud_inference_authorized: bool,
+    training_authorized: bool,
+    preference_error: Option<String>,
+}
+
+fn local_model_account() -> AccountId {
+    AccountId::new("local-desktop").expect("static local model account id is valid")
+}
+
+impl LocalModelOpsState {
+    fn load(preference_path: Option<PathBuf>, at_ms: i64) -> Self {
+        let mut ops = DeterministicModelOps::deterministic(ConsentRegistry::default());
+        let account = local_model_account();
+        let mut preference_error = None;
+        let loaded = match preference_path.as_deref() {
+            None => None,
+            Some(path) => match load_local_model_auto_update(path) {
+                Ok(value) => value,
+                Err(error) => {
+                    preference_error = Some(error);
+                    Some(false)
+                }
+            },
+        };
+        if let Some(auto_update) = loaded {
+            ops.set_auto_update(&account, auto_update, at_ms);
+        }
+        Self {
+            ops: Arc::new(Mutex::new(ops)),
+            account,
+            preference_path,
+            preference_error: Arc::new(Mutex::new(preference_error)),
+        }
+    }
+}
+
+fn load_local_model_auto_update(path: &Path) -> Result<Option<bool>, String> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let metadata = std::fs::metadata(path).map_err(|error| error.to_string())?;
+    if metadata.len() > MAX_LOCAL_MODEL_PREFERENCE_BYTES {
+        return Err("model preference exceeds 64 KiB limit".into());
+    }
+    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > MAX_LOCAL_MODEL_PREFERENCE_BYTES {
+        return Err("model preference exceeds 64 KiB limit".into());
+    }
+    let preferences: LocalModelPreferences = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("model preference JSON is invalid: {error}"))?;
+    if preferences.schema_version != LOCAL_MODEL_PREFERENCE_SCHEMA {
+        return Err("model preference schema is invalid".into());
+    }
+    Ok(Some(preferences.auto_update))
+}
+
+fn write_local_model_auto_update(path: &Path, enabled: bool, at_ms: i64) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| "model preference path has no parent".to_string())?;
+    std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    let temporary = parent.join(format!(
+        "model-preferences.json.tmp-{}-{at_ms}",
+        std::process::id()
+    ));
+    let preferences = LocalModelPreferences {
+        schema_version: LOCAL_MODEL_PREFERENCE_SCHEMA.into(),
+        auto_update: enabled,
+    };
+    let mut bytes = serde_json::to_vec_pretty(&preferences).map_err(|error| error.to_string())?;
+    bytes.push(b'\n');
+    std::fs::write(&temporary, bytes).map_err(|error| error.to_string())?;
+    if let Err(error) = std::fs::rename(&temporary, path) {
+        #[cfg(windows)]
+        {
+            if path.exists() {
+                std::fs::remove_file(path).map_err(|remove| remove.to_string())?;
+                std::fs::rename(&temporary, path).map_err(|_| error.to_string())?;
+                return Ok(());
+            }
+        }
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error.to_string());
+    }
+    Ok(())
+}
+
+fn model_ops_status_snapshot(state: &LocalModelOpsState) -> Result<ModelOpsStatusView, String> {
+    let ops = state
+        .ops
+        .lock()
+        .map_err(|_| "model ops lock poisoned".to_string())?;
+    let status = ops.model_status(&state.account);
+    let consent = ops.consent().get(&state.account);
+    let preference_error = state
+        .preference_error
+        .lock()
+        .map_err(|_| "model preference lock poisoned".to_string())?
+        .clone();
+    Ok(ModelOpsStatusView {
+        active_model: status.active.map(|version| version.as_str().to_owned()),
+        canary_model: status.canary.map(|version| version.as_str().to_owned()),
+        candidate_models: status
+            .releases
+            .iter()
+            .filter(|release| release.status == ReleaseStatus::Candidate)
+            .map(|release| release.model_version.as_str().to_owned())
+            .collect(),
+        release_count: status.releases.len(),
+        auto_update: status.auto_update,
+        cloud_inference_authorized: consent.is_some_and(|value| value.cloud_inference_enabled()),
+        training_authorized: consent.is_some_and(|value| value.training_granted()),
+        preference_error,
+    })
+}
+
+fn set_model_auto_update_snapshot(
+    state: &LocalModelOpsState,
+    enabled: bool,
+    at_ms: i64,
+) -> Result<ModelOpsStatusView, String> {
+    let mut ops = state
+        .ops
+        .lock()
+        .map_err(|_| "model ops lock poisoned".to_string())?;
+    if let Some(path) = &state.preference_path
+        && let Err(error) = write_local_model_auto_update(path, enabled, at_ms)
+    {
+        if let Ok(mut current) = state.preference_error.lock() {
+            *current = Some(error.clone());
+        }
+        return Err(error);
+    }
+    ops.set_auto_update(&state.account, enabled, at_ms);
+    drop(ops);
+    *state
+        .preference_error
+        .lock()
+        .map_err(|_| "model preference lock poisoned".to_string())? = None;
+    model_ops_status_snapshot(state)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4961,6 +5132,20 @@ fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<bool, String> 
     Ok(actual)
 }
 
+#[tauri::command]
+fn get_model_ops_status(state: State<'_, ShellState>) -> Result<ModelOpsStatusView, String> {
+    model_ops_status_snapshot(&state.model_ops)
+}
+
+#[tauri::command]
+fn set_model_auto_update(
+    enabled: bool,
+    state: State<'_, ShellState>,
+) -> Result<ModelOpsStatusView, String> {
+    let at_ms = current_unix_ms()?;
+    set_model_auto_update_snapshot(&state.model_ops, enabled, at_ms)
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -4979,6 +5164,15 @@ fn main() {
             let controller =
                 CaptureController::new(CapturePolicy::default(), PrivacyPolicy::default())?;
             let initial = CaptureView::from(controller.status());
+            let preference_path = app
+                .path()
+                .app_config_dir()
+                .map_err(|error| std::io::Error::other(error.to_string()))?
+                .join("model-preferences.json");
+            let model_ops = LocalModelOpsState::load(
+                Some(preference_path),
+                current_unix_ms().map_err(std::io::Error::other)?,
+            );
             let state = ShellState {
                 controller: Arc::new(Mutex::new(controller)),
                 status: Arc::new(Mutex::new(initial)),
@@ -4989,6 +5183,7 @@ fn main() {
                 redo_corrections: Arc::new(Mutex::new(Vec::new())),
                 edit_target: Arc::new(Mutex::new(None)),
                 vision_worker: Arc::new(Mutex::new(None)),
+                model_ops,
                 started: Instant::now(),
             };
             app.manage(state.clone());
@@ -5075,7 +5270,9 @@ fn main() {
             get_staged_release_status,
             set_ui_language,
             get_autostart_enabled,
-            set_autostart_enabled
+            set_autostart_enabled,
+            get_model_ops_status,
+            set_model_auto_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running Supernova shell");
@@ -5098,6 +5295,7 @@ mod tests {
             redo_corrections: Arc::new(Mutex::new(Vec::new())),
             edit_target: Arc::new(Mutex::new(None)),
             vision_worker: Arc::new(Mutex::new(None)),
+            model_ops: LocalModelOpsState::load(None, 0),
             started: Instant::now(),
         }
     }
@@ -7585,6 +7783,100 @@ for _ in range(2):
                 .unwrap_err()
                 .contains("paths are required")
         );
+    }
+
+    #[test]
+    fn local_model_preferences_persist_and_drive_real_model_ops_status() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config/model-preferences.json");
+        let state = LocalModelOpsState::load(Some(path.clone()), 10);
+        let initial = model_ops_status_snapshot(&state).unwrap();
+        assert!(initial.active_model.is_none());
+        assert!(initial.canary_model.is_none());
+        assert!(initial.candidate_models.is_empty());
+        assert_eq!(initial.release_count, 0);
+        assert!(initial.auto_update);
+        assert!(!initial.cloud_inference_authorized);
+        assert!(!initial.training_authorized);
+        assert!(initial.preference_error.is_none());
+
+        let disabled = set_model_auto_update_snapshot(&state, false, 20).unwrap();
+        assert!(!disabled.auto_update);
+        assert_eq!(load_local_model_auto_update(&path).unwrap(), Some(false));
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["schemaVersion"], LOCAL_MODEL_PREFERENCE_SCHEMA);
+        assert_eq!(saved["autoUpdate"], false);
+
+        let reloaded = LocalModelOpsState::load(Some(path.clone()), 30);
+        assert!(!model_ops_status_snapshot(&reloaded).unwrap().auto_update);
+        assert!(
+            set_model_auto_update_snapshot(&reloaded, true, 40)
+                .unwrap()
+                .auto_update
+        );
+        assert_eq!(load_local_model_auto_update(&path).unwrap(), Some(true));
+    }
+
+    #[test]
+    fn local_model_preferences_fail_closed_on_read_and_write_errors() {
+        let temp = tempfile::tempdir().unwrap();
+        let corrupt = temp.path().join("corrupt.json");
+        std::fs::write(&corrupt, b"{not-json").unwrap();
+        let state = LocalModelOpsState::load(Some(corrupt.clone()), 10);
+        let status = model_ops_status_snapshot(&state).unwrap();
+        assert!(!status.auto_update);
+        assert!(
+            status
+                .preference_error
+                .as_deref()
+                .unwrap()
+                .contains("model preference JSON is invalid")
+        );
+        let repaired = set_model_auto_update_snapshot(&state, true, 20).unwrap();
+        assert!(repaired.auto_update);
+        assert!(repaired.preference_error.is_none());
+        assert_eq!(load_local_model_auto_update(&corrupt).unwrap(), Some(true));
+
+        let wrong_schema = temp.path().join("wrong-schema.json");
+        std::fs::write(
+            &wrong_schema,
+            br#"{"schemaVersion":"other/v1","autoUpdate":false}"#,
+        )
+        .unwrap();
+        assert!(
+            load_local_model_auto_update(&wrong_schema)
+                .unwrap_err()
+                .contains("schema is invalid")
+        );
+        let unknown_field = temp.path().join("unknown-field.json");
+        std::fs::write(
+            &unknown_field,
+            br#"{"schemaVersion":"supernova.model-preferences/v1","autoUpdate":true,"extra":1}"#,
+        )
+        .unwrap();
+        assert!(
+            load_local_model_auto_update(&unknown_field)
+                .unwrap_err()
+                .contains("unknown field")
+        );
+        let oversized = temp.path().join("oversized.json");
+        std::fs::write(&oversized, vec![b' '; 64 * 1024 + 1]).unwrap();
+        assert!(
+            load_local_model_auto_update(&oversized)
+                .unwrap_err()
+                .contains("exceeds 64 KiB")
+        );
+
+        let blocked_parent = temp.path().join("blocked");
+        std::fs::write(&blocked_parent, b"file blocks directory").unwrap();
+        let blocked =
+            LocalModelOpsState::load(Some(blocked_parent.join("model-preferences.json")), 10);
+        assert!(model_ops_status_snapshot(&blocked).unwrap().auto_update);
+        assert!(set_model_auto_update_snapshot(&blocked, false, 20).is_err());
+        let unchanged = model_ops_status_snapshot(&blocked).unwrap();
+        assert!(unchanged.auto_update);
+        assert!(unchanged.preference_error.is_some());
     }
 
     #[test]

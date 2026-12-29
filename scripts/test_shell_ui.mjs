@@ -224,6 +224,20 @@ let contextVerifyError = '';
 let contextIndexError = '';
 let contextIndexFailure = false;
 let contextSearchFixture = null;
+let modelAutoUpdate = true;
+let modelPreferenceWarning = '';
+let modelOpsError = '';
+let modelAutoUpdateError = '';
+const modelOpsView = () => ({
+  activeModel: null,
+  canaryModel: null,
+  candidateModels: [],
+  releaseCount: 0,
+  autoUpdate: modelAutoUpdate,
+  cloudInferenceAuthorized: false,
+  trainingAuthorized: false,
+  preferenceError: modelPreferenceWarning || null,
+});
 const tauri = {
   core: {
     async invoke(command, args = {}) {
@@ -232,6 +246,16 @@ const tauri = {
         case 'get_capture_status': return captureView;
         case 'clear_capture': return captureView;
         case 'get_autostart_enabled': return autostartEnabled;
+        case 'get_model_ops_status': {
+          if (modelOpsError) throw new Error(modelOpsError);
+          return modelOpsView();
+        }
+        case 'set_model_auto_update': {
+          if (modelAutoUpdateError) throw new Error(modelAutoUpdateError);
+          modelAutoUpdate = args.enabled;
+          modelPreferenceWarning = '';
+          return modelOpsView();
+        }
         case 'set_ui_language': return null;
         case 'set_autostart_enabled': {
           if (autostartError) throw new Error(autostartError);
@@ -641,6 +665,7 @@ check(lastCall('set_ui_language').args.language === 'zh-CN', 'Chinese language m
 check(el('node-note').getAttribute('placeholder') === '追加用户备注' && el('project-dir').getAttribute('aria-label') === '本地项目目录', 'Chinese language must translate placeholders and aria labels');
 check(el('tree-query').getAttribute('placeholder') === '按标签、ID、角色、状态筛选' && el('tree-provenance').getAttribute('aria-label') === '按来源筛选', 'Chinese language must translate structure filter controls');
 check(el('context-sort').getAttribute('aria-label') === '排序上下文搜索结果', 'Chinese language must translate context sort control');
+check(el('model-auto-update').getAttribute('aria-label') === '允许模型自动更新', 'Chinese language must translate model auto-update control');
 el('ui-language').value = 'en';
 await el('ui-language').trigger('change');
 check(el('pause').textContent === 'Pause' && document.documentElement.lang === 'en', 'English language must restore source copy');
@@ -648,10 +673,12 @@ check(lastCall('set_ui_language').args.language === 'en', 'English language must
 check(el('node-note').getAttribute('placeholder') === 'Append user note', 'English language must restore placeholder copy');
 check(el('tree-query').getAttribute('placeholder') === 'Filter by label, ID, role, state' && el('tree-provenance').getAttribute('aria-label') === 'Filter by provenance', 'English language must restore structure filter copy');
 check(el('context-sort').getAttribute('aria-label') === 'Sort context results', 'English language must restore context sort copy');
+check(el('model-auto-update').getAttribute('aria-label') === 'Allow model auto-updates', 'English language must restore model auto-update copy');
 check(context.translateDynamicMessage('Saved revision 2: 4 asset(s)').startsWith('已保存版本 2'), 'dynamic success status must localize to Chinese');
 check(context.translateDynamicMessage('Save rejected: disk full') === '保存被拒绝：disk full', 'dynamic rejection prefix must localize while preserving technical detail');
 check(context.translateDynamicMessage('Revision 2 · current') === '版本 2 · 当前', 'dynamic revision options must localize to Chinese');
 check(context.translateDynamicMessage('Showing 1/5 target(s) and 1/2 unknown region(s).') === '显示 1/5 个目标与 1/2 个未知区域。', 'structure filter counts must localize to Chinese');
+check(context.translateDynamicMessage('Local ModelOps status: active none; canary none; candidates none; releases 0; cloud inference off; training off.') === '本地 ModelOps 状态：当前模型 无；灰度模型 无；候选模型 无；发布 0；云端推理 关闭；训练 关闭。', 'model control status must localize to Chinese');
 context.applyLanguage('en');
 check(el('import-candidates').disabled === true, 'model proposal import must wait for an opened project');
 check(el('generate-model-candidates').disabled === true, 'local model generation must wait for an opened project');
@@ -670,6 +697,34 @@ autostartError = '';
 el('autostart').checked = true;
 await el('autostart').trigger('change');
 check(el('autostart').checked === true && el('autostart-note').textContent === 'Enabled for this login account.', 'successful autostart enable must render persisted state');
+
+check(el('model-auto-update').checked === true && el('model-auto-update').disabled === false, 'local ModelOps status must load the default auto-update preference');
+check(el('modelops-status').textContent === 'Local ModelOps status: active none; canary none; candidates none; releases 0; cloud inference off; training off.', 'local ModelOps status must render real empty deterministic state');
+check(el('model-update-status').textContent === 'Model auto-updates allowed. Cloud inference remains off until separately authorized.', 'enabled model auto-update must render its cloud-off note');
+el('model-auto-update').checked = false;
+await el('model-auto-update').trigger('change');
+check(lastCall('set_model_auto_update').args.enabled === false && el('model-auto-update').checked === false && el('model-auto-update').disabled === false, 'disabling model auto-update must persist false and re-enable');
+check(el('model-update-status').textContent === 'Model auto-updates disabled. Existing local models remain usable.', 'disabled model auto-update must render its local fallback note');
+modelAutoUpdateError = 'preference directory is read-only';
+el('model-auto-update').checked = true;
+await el('model-auto-update').trigger('change');
+check(el('model-auto-update').checked === false && el('model-auto-update').disabled === false, 'failed model auto-update change must restore previous value');
+check(el('model-update-status').textContent === 'Model auto-update change failed: Error: preference directory is read-only', 'failed model auto-update change must show explicit error');
+modelAutoUpdateError = '';
+modelAutoUpdate = false;
+modelPreferenceWarning = 'model preference JSON is invalid: expected value';
+await context.loadModelOpsStatus();
+check(el('model-auto-update').checked === false && el('model-auto-update').disabled === false, 'corrupt model preference must fail closed and allow repair');
+check(el('model-update-status').textContent === 'Model preference warning: model preference JSON is invalid: expected value. Auto-updates are disabled.', 'corrupt model preference must show warning');
+el('model-auto-update').checked = true;
+await el('model-auto-update').trigger('change');
+check(el('model-auto-update').checked === true && modelPreferenceWarning === '' && el('model-update-status').textContent.includes('Cloud inference remains off'), 'successful model preference repair must clear warning');
+modelOpsError = 'model ops lock poisoned';
+await context.loadModelOpsStatus();
+check(el('model-auto-update').disabled === true && el('modelops-status').textContent === '' && el('model-update-status').textContent === 'ModelOps status unavailable: Error: model ops lock poisoned', 'failed ModelOps status read must disable control and show error');
+modelOpsError = '';
+await context.loadModelOpsStatus();
+check(el('model-auto-update').disabled === false && el('model-auto-update').checked === true, 'successful ModelOps status reload must restore controls');
 
 el('project-dir').value = '/existing/project';
 await el('browse-project-dir').trigger('click');
