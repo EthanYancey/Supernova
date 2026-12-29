@@ -223,6 +223,7 @@ let contextSearchError = '';
 let contextVerifyError = '';
 let contextIndexError = '';
 let contextIndexFailure = false;
+let contextSearchFixture = null;
 const tauri = {
   core: {
     async invoke(command, args = {}) {
@@ -452,19 +453,20 @@ const tauri = {
         }
         case 'search_context_directory': {
           if (contextSearchError) throw new Error(contextSearchError);
+          const entries = contextSearchFixture || [{
+            taskId: 'task_save',
+            title: 'Activate Save',
+            status: 'approved',
+            bundlePath: '.supernova/tasks/task_save',
+            updatedAtMs: 123,
+            bundleExists: true,
+          }];
           return {
             contextRoot: args.contextRoot,
             indexPath: `${args.contextRoot}/.supernova/tasks/index.json`,
             query: args.query.trim(),
-            totalIndexed: 1,
-            entries: [{
-              taskId: 'task_save',
-              title: 'Activate Save',
-              status: 'approved',
-              bundlePath: '.supernova/tasks/task_save',
-              updatedAtMs: 123,
-              bundleExists: true,
-            }],
+            totalIndexed: entries.length,
+            entries,
           };
         }
         case 'verify_context_task': {
@@ -638,12 +640,14 @@ check(el('pause').textContent === '暂停' && storage.get('supernova.ui.language
 check(lastCall('set_ui_language').args.language === 'zh-CN', 'Chinese language must update the native window title command');
 check(el('node-note').getAttribute('placeholder') === '追加用户备注' && el('project-dir').getAttribute('aria-label') === '本地项目目录', 'Chinese language must translate placeholders and aria labels');
 check(el('tree-query').getAttribute('placeholder') === '按标签、ID、角色、状态筛选' && el('tree-provenance').getAttribute('aria-label') === '按来源筛选', 'Chinese language must translate structure filter controls');
+check(el('context-sort').getAttribute('aria-label') === '排序上下文搜索结果', 'Chinese language must translate context sort control');
 el('ui-language').value = 'en';
 await el('ui-language').trigger('change');
 check(el('pause').textContent === 'Pause' && document.documentElement.lang === 'en', 'English language must restore source copy');
 check(lastCall('set_ui_language').args.language === 'en', 'English language must update the native window title command');
 check(el('node-note').getAttribute('placeholder') === 'Append user note', 'English language must restore placeholder copy');
 check(el('tree-query').getAttribute('placeholder') === 'Filter by label, ID, role, state' && el('tree-provenance').getAttribute('aria-label') === 'Filter by provenance', 'English language must restore structure filter copy');
+check(el('context-sort').getAttribute('aria-label') === 'Sort context results', 'English language must restore context sort copy');
 check(context.translateDynamicMessage('Saved revision 2: 4 asset(s)').startsWith('已保存版本 2'), 'dynamic success status must localize to Chinese');
 check(context.translateDynamicMessage('Save rejected: disk full') === '保存被拒绝：disk full', 'dynamic rejection prefix must localize while preserving technical detail');
 check(context.translateDynamicMessage('Revision 2 · current') === '版本 2 · 当前', 'dynamic revision options must localize to Chinese');
@@ -1112,6 +1116,38 @@ await el('search-context').trigger('click');
 check(el('context-results').children.length === 0 && el('context-status').textContent.includes('Context search rejected: Error: context index is invalid'), 'context search failure must clear stale results and show error');
 check(el('search-context').disabled === false, 'failed context search must re-enable retry');
 contextSearchError = '';
+
+contextSearchFixture = [
+  { taskId: 'task_a', title: 'Zeta', status: 'approved', bundlePath: '.supernova/tasks/task_a', updatedAtMs: 300, bundleExists: true },
+  { taskId: 'task_c', title: 'Alpha', status: 'approved', bundlePath: '.supernova/tasks/task_c', updatedAtMs: 200, bundleExists: true },
+  { taskId: 'task_b', title: 'Beta', status: 'approved', bundlePath: '.supernova/tasks/task_b', updatedAtMs: 100, bundleExists: false },
+];
+el('context-query').value = '';
+await el('search-context').trigger('click');
+const contextResultIds = () => el('context-results').children.map(row => row.children[1].textContent.split(' · ')[0]);
+const contextSortCalls = commandCount('search_context_directory');
+check(contextResultIds().join('|') === 'task_a|task_c|task_b', 'context search must default to newest updated first');
+el('context-sort').value = 'updated_asc';
+await el('context-sort').trigger('change');
+check(contextResultIds().join('|') === 'task_b|task_c|task_a', 'oldest-updated sort must reverse timestamps');
+el('context-sort').value = 'title_asc';
+await el('context-sort').trigger('change');
+check(contextResultIds().join('|') === 'task_c|task_b|task_a', 'title sort must be case-insensitive and stable');
+el('context-sort').value = 'task_id_asc';
+await el('context-sort').trigger('change');
+check(contextResultIds().join('|') === 'task_a|task_b|task_c', 'task ID sort must order IDs lexically');
+check(commandCount('search_context_directory') === contextSortCalls, 'changing context sort must reorder locally without another search');
+el('context-root').value = '/changed/context';
+const sortedVerify = el('context-results').children[0].children[2];
+await sortedVerify.trigger('click');
+check(lastCall('verify_context_task').args.contextRoot === '/selected/context' && lastCall('verify_context_task').args.taskId === 'task_a', 'sorted results must verify against the original search directory');
+check(el('context-results').children[1].children[1].textContent.includes('bundle missing'), 'sorted rows must preserve bundle presence metadata');
+el('context-root').value = '/selected/context';
+contextSearchFixture = [];
+el('context-sort').value = 'updated_desc';
+el('context-query').value = 'activate';
+await el('search-context').trigger('click');
+contextSearchFixture = null;
 
 await el('export-bundle').trigger('click');
 check(commandCount('export_project_bundle') === 0, 'blank export directory must not invoke backend');

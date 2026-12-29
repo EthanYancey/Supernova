@@ -60,7 +60,7 @@
     #contract-panel[hidden], #context-panel[hidden], #export-panel[hidden] { display: none; }
     #contract-panel h3, #context-panel h3, #export-panel h3 { margin: 0 0 8px; font-size: 14px; }
     #contract-panel p, #context-panel p, #export-panel p { margin: 8px 0 0; font-size: 12px; color: #9eabc1; overflow-wrap: anywhere; }
-    #contract-panel input, #contract-panel select, #context-root, #context-query, #context-contract, #export-output, #export-contract, #export-annotated { box-sizing: border-box; flex: 1; min-width: 0; padding: 6px; border: 1px solid #4a5b7a; border-radius: 6px; background: #171d29; color: inherit; }
+    #contract-panel input, #contract-panel select, #context-root, #context-query, #context-contract, #context-sort, #export-output, #export-contract, #export-annotated { box-sizing: border-box; flex: 1; min-width: 0; padding: 6px; border: 1px solid #4a5b7a; border-radius: 6px; background: #171d29; color: inherit; }
     #contract-status, #context-status, #export-status { min-height: 1.2em; }
     #context-results { display: grid; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; }
     #context-results button { width: 100%; margin-top: 8px; padding: 5px 8px; font-size: 12px; }
@@ -285,6 +285,14 @@
         <button id="search-context" type="button">Search Context</button>
         <button id="verify-context-index" type="button">Verify Index</button>
       </div>
+      <div class="node-row">
+        <select id="context-sort" aria-label="Sort context results">
+          <option value="updated_desc">Newest updated</option>
+          <option value="updated_asc">Oldest updated</option>
+          <option value="title_asc">Title A-Z</option>
+          <option value="task_id_asc">Task ID A-Z</option>
+        </select>
+      </div>
       <ul id="context-results" aria-label="Context search results"></ul>
       <p id="context-status" role="status"></p>
     </section>
@@ -482,10 +490,12 @@
     const browseContextRoot = document.querySelector('#browse-context-root');
     const publishContext = document.querySelector('#publish-context');
     const contextQuery = document.querySelector('#context-query');
+    const contextSort = document.querySelector('#context-sort');
     const searchContextButton = document.querySelector('#search-context');
     const verifyContextIndexButton = document.querySelector('#verify-context-index');
     const contextResults = document.querySelector('#context-results');
     const contextStatus = document.querySelector('#context-status');
+    contextSort.value = 'updated_desc';
     const exportPanel = document.querySelector('#export-panel');
     const exportContract = document.querySelector('#export-contract');
     const exportAnnotated = document.querySelector('#export-annotated');
@@ -563,6 +573,8 @@
     let latestNodes = [];
     let latestDerived = [];
     let latestUnknowns = [];
+    let contextSearchEntries = [];
+    let contextSearchRoot = '';
     let latestReplay = null;
     let openedProjectDir = '';
     let editorLoaded = false;
@@ -1769,6 +1781,48 @@
         publishContext.disabled = !latestReplay?.contracts.some(contract => contract.status === 'approved');
       }
     });
+    function renderContextSearchResults() {
+      const mode = contextSort.value || 'updated_desc';
+      const compareText = (left, right) => String(left).localeCompare(String(right), 'en', { sensitivity: 'base' });
+      const sorted = contextSearchEntries
+        .map((entry, index) => ({ entry, index }))
+        .sort((left, right) => {
+          let order = 0;
+          if (mode === 'updated_asc') order = Number(left.entry.updatedAtMs) - Number(right.entry.updatedAtMs);
+          else if (mode === 'title_asc') order = compareText(left.entry.title, right.entry.title);
+          else if (mode === 'task_id_asc') order = compareText(left.entry.taskId, right.entry.taskId);
+          else order = Number(right.entry.updatedAtMs) - Number(left.entry.updatedAtMs);
+          return order || left.index - right.index;
+        })
+        .map(entry => entry.entry);
+      contextResults.replaceChildren(...sorted.map(entry => {
+        const item = treeItem(
+          entry.title,
+          `${entry.taskId} · ${entry.status} · ${entry.bundleExists ? 'bundle present' : 'bundle missing'} · ${entry.bundlePath} · updated ${entry.updatedAtMs} ms`,
+        );
+        const verify = document.createElement('button');
+        verify.type = 'button';
+        verify.textContent = 'Verify';
+        verify.setAttribute('aria-label', `Verify context task ${entry.taskId}`);
+        verify.addEventListener('click', async () => {
+          verify.disabled = true;
+          try {
+            const verified = await tauri.core.invoke('verify_context_task', {
+              contextRoot: contextSearchRoot,
+              taskId: entry.taskId,
+            });
+            contextStatus.textContent = `Verified context task ${verified.taskId}: ${verified.files} file(s) at ${verified.bundleDir}. Manifest: ${verified.manifestPath}`;
+          } catch (error) {
+            contextStatus.textContent = `Context verification rejected: ${error}`;
+          } finally {
+            verify.disabled = false;
+          }
+        });
+        item.append(verify);
+        return item;
+      }));
+    }
+    contextSort.addEventListener('change', renderContextSearchResults);
     searchContextButton.addEventListener('click', async () => {
       const root = contextRoot.value.trim();
       if (!root) {
@@ -1781,34 +1835,13 @@
           contextRoot: root,
           query: contextQuery.value,
         });
-        contextResults.replaceChildren(...result.entries.map(entry => {
-          const item = treeItem(
-            entry.title,
-            `${entry.taskId} · ${entry.status} · ${entry.bundleExists ? 'bundle present' : 'bundle missing'} · ${entry.bundlePath} · updated ${entry.updatedAtMs} ms`,
-          );
-          const verify = document.createElement('button');
-          verify.type = 'button';
-          verify.textContent = 'Verify';
-          verify.setAttribute('aria-label', `Verify context task ${entry.taskId}`);
-          verify.addEventListener('click', async () => {
-            verify.disabled = true;
-            try {
-              const verified = await tauri.core.invoke('verify_context_task', {
-                contextRoot: root,
-                taskId: entry.taskId,
-              });
-              contextStatus.textContent = `Verified context task ${verified.taskId}: ${verified.files} file(s) at ${verified.bundleDir}. Manifest: ${verified.manifestPath}`;
-            } catch (error) {
-              contextStatus.textContent = `Context verification rejected: ${error}`;
-            } finally {
-              verify.disabled = false;
-            }
-          });
-          item.append(verify);
-          return item;
-        }));
+        contextSearchEntries = result.entries;
+        contextSearchRoot = root;
+        renderContextSearchResults();
         contextStatus.textContent = `Found ${result.entries.length} of ${result.totalIndexed} indexed task(s) for "${result.query}".`;
       } catch (error) {
+        contextSearchEntries = [];
+        contextSearchRoot = '';
         contextResults.replaceChildren();
         contextStatus.textContent = `Context search rejected: ${error}`;
       } finally {
@@ -2004,6 +2037,8 @@
       'Publish one approved contract into <directory>/.supernova/tasks with an atomic searchable index. Existing task bundles are never overwritten.': '将一份已批准合同发布到 <目录>/.supernova/tasks，并原子更新可检索索引；绝不覆盖已有任务 Bundle。',
       'Publish Context': '发布到上下文目录',
       'Search Context': '搜索上下文目录',
+      'Newest updated': '最近更新优先', 'Oldest updated': '最早更新优先',
+      'Title A-Z': '标题 A-Z', 'Task ID A-Z': '任务 ID A-Z',
       'Verify': '校验',
       'Verify Index': '校验索引',
       'Preview Draft': '预览草稿', 'Save Draft': '保存草稿',
@@ -2070,6 +2105,7 @@
       'Task contract ID': '任务合同 ID', 'Task goal': '任务目标',
       'Context directory': '上下文目录', 'Approved contract to publish': '待发布的已批准合同',
       'Context search query': '上下文搜索关键词',
+      'Sort context results': '排序上下文搜索结果',
       'Search task ID or title': '搜索任务 ID 或标题',
       'Context search results': '上下文搜索结果',
       'Filter by label, ID, role, state': '按标签、ID、角色、状态筛选',
