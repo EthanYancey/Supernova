@@ -60,10 +60,26 @@ class MockCanvas extends MockElement {
     super(tagName, id);
     this.width = 1;
     this.height = 1;
+    this.operations = [];
+    this.context2d = null;
   }
 
   getContext() {
-    return { clearRect() {}, drawImage() {} };
+    if (!this.context2d) {
+      const record = type => (...args) => this.operations.push({ type, args });
+      this.context2d = {
+        clearRect: record('clearRect'),
+        drawImage: record('drawImage'),
+        fillRect: record('fillRect'),
+        strokeRect: record('strokeRect'),
+        fillText: record('fillText'),
+        setLineDash: record('setLineDash'),
+        save: record('save'),
+        restore: record('restore'),
+      };
+      this.context2d.operations = this.operations;
+    }
+    return this.context2d;
   }
 
   getBoundingClientRect() {
@@ -224,6 +240,7 @@ let contextVerifyError = '';
 let contextIndexError = '';
 let contextIndexFailure = false;
 let contextSearchFixture = null;
+let overlayPreviewError = '';
 let modelAutoUpdate = true;
 let modelPreferenceWarning = '';
 let modelOpsError = '';
@@ -310,6 +327,16 @@ const tauri = {
           evidenceId: 'ev_test', frames: 1, nodes: 1, unknowns: 0, assets: 2,
         };
         case 'get_latest_structure': return editorStructure;
+        case 'get_primary_frame_preview': {
+          if (overlayPreviewError) throw new Error(overlayPreviewError);
+          return {
+            evidenceId: 'ev_test',
+            frameId: 'frame-1',
+            width: 100,
+            height: 50,
+            pngBase64: 'ZmFrZS1mcmFtZQ==',
+          };
+        }
         case 'set_structure_node_geometry': {
           editorStructure = {
             ...editorStructure,
@@ -664,6 +691,7 @@ check(el('pause').textContent === '暂停' && storage.get('supernova.ui.language
 check(lastCall('set_ui_language').args.language === 'zh-CN', 'Chinese language must update the native window title command');
 check(el('node-note').getAttribute('placeholder') === '追加用户备注' && el('project-dir').getAttribute('aria-label') === '本地项目目录', 'Chinese language must translate placeholders and aria labels');
 check(el('tree-query').getAttribute('placeholder') === '按标签、ID、角色、状态筛选' && el('tree-provenance').getAttribute('aria-label') === '按来源筛选', 'Chinese language must translate structure filter controls');
+check(el('frame-overlay').getAttribute('aria-label') === '冻结帧叠加层；点击重叠目标可循环选择', 'Chinese language must translate frozen frame overlay');
 check(el('context-sort').getAttribute('aria-label') === '排序上下文搜索结果', 'Chinese language must translate context sort control');
 check(el('model-auto-update').getAttribute('aria-label') === '允许模型自动更新', 'Chinese language must translate model auto-update control');
 el('ui-language').value = 'en';
@@ -672,12 +700,14 @@ check(el('pause').textContent === 'Pause' && document.documentElement.lang === '
 check(lastCall('set_ui_language').args.language === 'en', 'English language must update the native window title command');
 check(el('node-note').getAttribute('placeholder') === 'Append user note', 'English language must restore placeholder copy');
 check(el('tree-query').getAttribute('placeholder') === 'Filter by label, ID, role, state' && el('tree-provenance').getAttribute('aria-label') === 'Filter by provenance', 'English language must restore structure filter copy');
+check(el('frame-overlay').getAttribute('aria-label') === 'Frozen frame overlay; click overlapping targets to cycle selection', 'English language must restore frozen frame overlay copy');
 check(el('context-sort').getAttribute('aria-label') === 'Sort context results', 'English language must restore context sort copy');
 check(el('model-auto-update').getAttribute('aria-label') === 'Allow model auto-updates', 'English language must restore model auto-update copy');
 check(context.translateDynamicMessage('Saved revision 2: 4 asset(s)').startsWith('已保存版本 2'), 'dynamic success status must localize to Chinese');
 check(context.translateDynamicMessage('Save rejected: disk full') === '保存被拒绝：disk full', 'dynamic rejection prefix must localize while preserving technical detail');
 check(context.translateDynamicMessage('Revision 2 · current') === '版本 2 · 当前', 'dynamic revision options must localize to Chinese');
 check(context.translateDynamicMessage('Showing 1/5 target(s) and 1/2 unknown region(s).') === '显示 1/5 个目标与 1/2 个未知区域。', 'structure filter counts must localize to Chinese');
+check(context.translateDynamicMessage('Selected ax:save via overlay (1/2 overlapping).') === '已通过叠加层选择 ax:save（重叠 1/2）。', 'overlay selection status must localize to Chinese');
 check(context.translateDynamicMessage('Local ModelOps status: active none; canary none; candidates none; releases 0; cloud inference off; training off.') === '本地 ModelOps 状态：当前模型 无；灰度模型 无；候选模型 无；发布 0；云端推理 关闭；训练 关闭。', 'model control status must localize to Chinese');
 context.applyLanguage('en');
 check(el('import-candidates').disabled === true, 'model proposal import must wait for an opened project');
@@ -843,6 +873,11 @@ await el('freeze').trigger('click');
 check(el('freeze-result').textContent.includes('Frozen ev_test'), 'freeze result must render');
 check(el('node-list').children.length === 1, 'observed node list must render');
 await new Promise(resolve => setTimeout(resolve, 0));
+const overlayContext = el('frame-overlay').getContext('2d');
+check(lastCall('get_primary_frame_preview') && el('frame-overlay').width === 100 && el('frame-overlay').height === 50, 'freeze must load and size the primary frame overlay preview');
+check(overlayContext.operations.some(operation => operation.type === 'drawImage'), 'frame overlay must draw the frozen frame bitmap');
+const initialOverlayStrokes = overlayContext.operations.filter(operation => operation.type === 'strokeRect');
+check(initialOverlayStrokes.length === 1 && initialOverlayStrokes[0].args.join(',') === '10,10,20,10', 'frame overlay must draw normalized target bounds');
 check(el('mask-editor').hidden === false, 'freeze must reveal derived mask editor');
 check(el('mask-select').value === 'assets/masks/test.png', 'mask selector must select available derived mask');
 check(el('mask-canvas').width === 2 && el('mask-canvas').height === 2, 'mask preview must size canvas to mask');
@@ -879,11 +914,22 @@ editorStructure = {
   ],
 };
 await context.loadStructure();
+await new Promise(resolve => setTimeout(resolve, 0));
 const structureReads = commandCount('get_latest_structure');
 const rowTitles = () => el('node-list').children.map(row => row.children[0].textContent);
 check(el('node-list').children.length === 5, 'hierarchy must render observed and derived nodes depth-first');
 check(rowTitles().join('|') === 'Save|Options|Export|Grouped save|Cancel', 'tree order must follow parent-child hierarchy before roots');
 check(el('node-list').children[2].style.paddingLeft === '46px', 'nested node indentation must follow depth');
+await el('frame-overlay').trigger('pointerdown', { clientX: 1.5, clientY: 1.5 });
+check(el('rename-target').value === 'ax:save' && el('overlay-status').textContent === 'Selected ax:save via overlay (1/2 overlapping).', 'overlay click must select the smallest overlapping target first');
+await el('frame-overlay').trigger('pointerdown', { clientX: 1.5, clientY: 1.5 });
+check(el('rename-target').value === 'merged:group' && el('geom-x-max').value === 0.5, 'repeated overlay click must penetrate to the next overlapping target');
+check(el('overlay-status').textContent === 'Selected merged:group via overlay (2/2 overlapping).', 'overlay cycle must report the selected overlap index');
+await el('frame-overlay').trigger('pointerdown', { clientX: 1.5, clientY: 1.5 });
+check(el('rename-target').value === 'ax:save' && el('overlay-status').textContent.includes('(1/2 overlapping)'), 'overlay overlap cycle must wrap to the first target');
+check(commandCount('get_latest_structure') === structureReads, 'overlay selection must stay view-only without backend reload');
+await el('frame-overlay').trigger('pointerdown', { clientX: 9.5, clientY: 9.5 });
+check(el('overlay-status').textContent === 'No target at overlay point.' && el('rename-target').value === 'ax:save', 'overlay click outside targets must not clear the selected editor target');
 await el('node-list').children[0].children[2].children[0].trigger('click');
 check(rowTitles().join('|') === 'Save|Cancel', 'collapsing a node must hide its entire subtree');
 check(commandCount('get_latest_structure') === structureReads, 'expand/collapse must stay view-only without backend reload');
@@ -938,14 +984,18 @@ editorStructure = {
   ],
 };
 await context.loadStructure();
+await new Promise(resolve => setTimeout(resolve, 0));
 const filterReads = commandCount('get_latest_structure');
 const unknownTitles = () => el('unknown-list').children.map(row => row.children[0].textContent);
 const filterStatus = () => el('tree-filter-status').textContent;
 check(el('node-list').children.length === 5 && unknownTitles().length === 2, 'filter fixture must show every target and unknown region by default');
 check(filterStatus() === 'Showing 5/5 target(s) and 2/2 unknown region(s).', 'unfiltered structure must report full target and unknown counts');
+overlayContext.operations.length = 0;
 el('tree-query').value = 'CANCEL';
 await el('tree-query').trigger('input');
 check(rowTitles().join('|') === 'Cancel' && unknownTitles().join('|') === 'Unknown: inaccessible', 'label and related-target query must filter targets and unknown regions');
+const cancelOverlayLabels = overlayContext.operations.filter(operation => operation.type === 'fillText').map(operation => operation.args[0]);
+check(cancelOverlayLabels.join('|') === 'Cancel|Unknown: inaccessible', 'filtered structure must redraw only matching target and unknown boxes');
 check(filterStatus() === 'Showing 1/5 target(s) and 1/2 unknown region(s).', 'label filter must report narrowed counts');
 el('tree-query').value = 'VISIBLE';
 await el('tree-query').trigger('input');
@@ -964,10 +1014,13 @@ el('tree-provenance').value = 'unknown';
 await el('tree-provenance').trigger('change');
 check(el('node-list').children.length === 0 && unknownTitles().length === 2, 'unknown provenance filter must isolate unknown regions');
 el('tree-provenance').value = 'all';
+overlayContext.operations.length = 0;
 el('tree-query').value = 'OCCLUDED';
 el('tree-unknown-only').checked = true;
 await el('tree-unknown-only').trigger('change');
 check(el('node-list').children.length === 0 && unknownTitles().join('|') === 'Unknown: occluded', 'unknown-only filter must hide targets and match unknown reason');
+const unknownOverlayLabels = overlayContext.operations.filter(operation => operation.type === 'fillText').map(operation => operation.args[0]);
+check(unknownOverlayLabels.join('|') === 'Unknown: occluded', 'unknown-only filter must redraw only matching unknown boxes');
 check(filterStatus() === 'Showing 0/5 target(s) and 1/2 unknown region(s).', 'unknown-only filter must report hidden target count');
 el('tree-query').value = '';
 el('tree-provenance').value = 'all';
@@ -981,8 +1034,19 @@ el('tree-unknown-only').checked = true;
 await el('clear').trigger('click');
 check(el('tree-query').value === '' && el('tree-provenance').value === 'all' && el('tree-unknown-only').checked === false, 'clearing capture must reset structure filters');
 check(el('tree-filter-status').textContent === '' && el('node-list').children.length === 0 && el('unknown-list').children.length === 0, 'clearing capture must clear filtered structure output');
+check(el('frame-overlay').width === 1 && el('frame-overlay').height === 1 && el('overlay-status').textContent === '', 'clearing capture must clear the frame overlay and status');
+await el('frame-overlay').trigger('pointerdown', { clientX: 1.5, clientY: 1.5 });
+check(el('overlay-status').textContent === 'Overlay preview is not ready.', 'cleared overlay must reject selection until the next preview loads');
+overlayPreviewError = 'frame PNG encoding failed';
 editorStructure = structureView;
 await context.loadStructure();
+await new Promise(resolve => setTimeout(resolve, 0));
+check(el('frame-overlay').width === 1 && el('frame-overlay').height === 1, 'overlay error must clear stale canvas dimensions');
+check(el('overlay-status').textContent === 'Overlay preview unavailable: Error: frame PNG encoding failed', 'overlay error must render explicitly without breaking the tree');
+overlayPreviewError = '';
+await context.loadStructure();
+await new Promise(resolve => setTimeout(resolve, 0));
+check(el('frame-overlay').width === 100 && el('frame-overlay').height === 50 && el('overlay-status').textContent === '', 'successful overlay reload must restore preview and clear previous error');
 
 await el('save-project').trigger('click');
 check(commandCount('save_project') === 0, 'blank save directory must not invoke backend');

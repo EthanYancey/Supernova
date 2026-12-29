@@ -4172,6 +4172,80 @@ impl From<&RefinedMask> for MaskRefinementView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct PrimaryFramePreviewView {
+    evidence_id: String,
+    frame_id: String,
+    width: u32,
+    height: u32,
+    png_base64: String,
+}
+
+fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
+    let expected = usize::try_from(width)
+        .ok()
+        .and_then(|width| {
+            usize::try_from(height)
+                .ok()
+                .and_then(|height| width.checked_mul(height))
+        })
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or_else(|| "primary frame dimensions overflow".to_string())?;
+    if width == 0 || height == 0 || rgba.len() != expected {
+        return Err("primary frame RGBA payload does not match dimensions".into());
+    }
+    let mut output = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut output, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder
+            .write_header()
+            .map_err(|error| format!("primary frame PNG header failed: {error}"))?;
+        writer
+            .write_image_data(rgba)
+            .map_err(|error| format!("primary frame PNG encoding failed: {error}"))?;
+    }
+    Ok(output)
+}
+
+fn primary_frame_preview_snapshot(state: &ShellState) -> Result<PrimaryFramePreviewView, String> {
+    let frozen = state
+        .frozen
+        .lock()
+        .map_err(|_| "frozen evidence lock poisoned".to_string())?;
+    let frozen = frozen
+        .as_ref()
+        .ok_or_else(|| "no frozen evidence; click Freeze first".to_string())?;
+    let evidence = &frozen.capture.evidence;
+    let primary = evidence
+        .frames()
+        .iter()
+        .find(|frame| &frame.frame_id == evidence.primary_frame_id())
+        .ok_or_else(|| "frozen primary frame metadata is missing".to_string())?;
+    let captured = frozen
+        .capture
+        .frames
+        .iter()
+        .find(|frame| {
+            frame.captured_at_ms() == primary.captured_at_ms as u64
+                && frame.content_hash() == primary.frame_hash
+        })
+        .ok_or_else(|| "primary frozen frame pixels are unavailable".to_string())?;
+    if captured.width() != primary.width || captured.height() != primary.height {
+        return Err("primary frozen frame dimensions do not match evidence".into());
+    }
+    let png = encode_rgba_png(primary.width, primary.height, captured.rgba())?;
+    Ok(PrimaryFramePreviewView {
+        evidence_id: evidence.evidence_id().to_string(),
+        frame_id: primary.frame_id.to_string(),
+        width: primary.width,
+        height: primary.height,
+        png_base64: BASE64_STANDARD.encode(png),
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct MaskPreviewView {
     source_ref: String,
     width: u32,
@@ -4263,6 +4337,13 @@ fn get_mask_preview(
 ) -> Result<MaskPreviewView, String> {
     let mask = current_mask(&state, &mask_ref)?;
     mask_preview_view(&mask)
+}
+
+#[tauri::command]
+fn get_primary_frame_preview(
+    state: State<'_, ShellState>,
+) -> Result<PrimaryFramePreviewView, String> {
+    primary_frame_preview_snapshot(&state)
 }
 
 #[tauri::command]
@@ -5235,6 +5316,7 @@ fn main() {
             split_structure_node,
             list_refinable_masks,
             get_mask_preview,
+            get_primary_frame_preview,
             paint_mask_alpha,
             refine_mask_alpha,
             reset_mask_refinement,
@@ -5511,6 +5593,74 @@ mod tests {
         );
         let markdown = "# Task\n\n- Activate **Save**\n";
         assert_eq!(clipboard_text_payload(markdown), Ok(markdown));
+    }
+
+    #[test]
+    fn primary_frame_preview_round_trips_frozen_rgba_png() {
+        let state = frozen_state();
+        let preview = primary_frame_preview_snapshot(&state).unwrap();
+        let (expected_evidence, expected_frame, expected_rgba) = {
+            let frozen = state.frozen.lock().unwrap();
+            let frozen = frozen.as_ref().unwrap();
+            (
+                frozen.capture.evidence.evidence_id().to_string(),
+                frozen.capture.evidence.primary_frame_id().to_string(),
+                frozen.capture.frames[0].rgba().to_vec(),
+            )
+        };
+        assert_eq!(preview.evidence_id, expected_evidence);
+        assert_eq!(preview.frame_id, expected_frame);
+        assert_eq!((preview.width, preview.height), (4, 3));
+        let png = BASE64_STANDARD.decode(&preview.png_base64).unwrap();
+        let decoder = png::Decoder::new(std::io::Cursor::new(&png));
+        let mut reader = decoder.read_info().unwrap();
+        assert_eq!(
+            reader.output_color_type(),
+            (png::ColorType::Rgba, png::BitDepth::Eight)
+        );
+        let mut decoded = vec![0; reader.output_buffer_size().unwrap()];
+        let frame = reader.next_frame(&mut decoded).unwrap();
+        assert_eq!(frame.width, 4);
+        assert_eq!(frame.height, 3);
+        assert_eq!(&decoded[..frame.buffer_size()], expected_rgba.as_slice());
+    }
+
+    #[test]
+    fn primary_frame_preview_rejects_missing_or_mismatched_pixels() {
+        let empty = state();
+        assert!(
+            primary_frame_preview_snapshot(&empty)
+                .unwrap_err()
+                .contains("no frozen evidence")
+        );
+
+        let state = frozen_state();
+        let (captured_at_ms, width, height) = {
+            let frozen = state.frozen.lock().unwrap();
+            let frame = &frozen.as_ref().unwrap().capture.frames[0];
+            (frame.captured_at_ms(), frame.width(), frame.height())
+        };
+        let replacement = CapturedFrame::from_rgba(
+            captured_at_ms,
+            width,
+            height,
+            vec![7; (width * height * 4) as usize],
+            None,
+        )
+        .unwrap();
+        state
+            .frozen
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .capture
+            .frames[0] = replacement;
+        assert!(
+            primary_frame_preview_snapshot(&state)
+                .unwrap_err()
+                .contains("primary frozen frame pixels are unavailable")
+        );
     }
 
     #[test]

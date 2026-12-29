@@ -4332,6 +4332,7 @@ dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
  "hex",
+ "png",
  "semver",
  "serde",
  "serde_json",

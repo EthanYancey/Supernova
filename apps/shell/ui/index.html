@@ -96,6 +96,8 @@
     #rename-label, #node-role, #node-state, #node-parent, #node-z, #node-note, #geom-x-min, #geom-y-min, #geom-x-max, #geom-y-max, #merge-targets, #merge-result, #merge-label, #split-ids { flex: 1; min-width: 0; }
     #tree-query, #tree-provenance { flex: 1; min-width: 0; }
     #tree-filter-status { margin: 6px 0 8px; font-size: 12px; color: #9eabc1; }
+    #frame-overlay { display: block; width: 100%; margin-top: 8px; border: 1px solid #4a5b7a; border-radius: 6px; background: #0b0d12; cursor: pointer; touch-action: none; }
+    #overlay-status { margin: 6px 0 10px; font-size: 12px; color: #9eabc1; overflow-wrap: anywhere; }
     #rename-status { margin: 8px 0 0; font-size: 12px; color: #9eabc1; }
     #mask-select { width: 100%; margin-bottom: 8px; }
     .mask-fields { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
@@ -316,6 +318,10 @@
       </div>
       <label class="merge-check"><input id="tree-unknown-only" type="checkbox" aria-label="Show unknown regions only"><span>Unknown only</span></label>
       <p id="tree-filter-status" role="status"></p>
+      <h3>Frozen Frame Overlay</h3>
+      <p>Click a target box to select it. Repeated clicks cycle overlapping targets.</p>
+      <canvas id="frame-overlay" width="1" height="1" aria-label="Frozen frame overlay; click overlapping targets to cycle selection"></canvas>
+      <p id="overlay-status" role="status"></p>
       <div id="rename-editor">
         <select id="rename-target" aria-label="Observed target to rename"></select>
         <div class="node-row">
@@ -544,6 +550,8 @@
     const treeUnknownOnly = document.querySelector('#tree-unknown-only');
     const treeFilterStatus = document.querySelector('#tree-filter-status');
     treeProvenance.value = 'all';
+    const overlayCanvas = document.querySelector('#frame-overlay');
+    const overlayStatus = document.querySelector('#overlay-status');
     const nodeList = document.querySelector('#node-list');
     const unknownList = document.querySelector('#unknown-list');
     const maskEditor = document.querySelector('#mask-editor');
@@ -587,6 +595,11 @@
     let latestNodes = [];
     let latestDerived = [];
     let latestUnknowns = [];
+    let overlayPreview = null;
+    let overlayPreviewToken = 0;
+    let overlayVisibleNodes = [];
+    let overlayVisibleUnknowns = [];
+    let overlayLastClick = null;
     let contextSearchEntries = [];
     let contextSearchRoot = '';
     let latestReplay = null;
@@ -917,6 +930,14 @@
       structureSummary.textContent = '';
       nodeList.replaceChildren();
       unknownList.replaceChildren();
+      overlayPreviewToken += 1;
+      overlayPreview = null;
+      overlayVisibleNodes = [];
+      overlayVisibleUnknowns = [];
+      overlayLastClick = null;
+      overlayCanvas.width = 1;
+      overlayCanvas.height = 1;
+      overlayStatus.textContent = '';
       treeQuery.value = '';
       treeProvenance.value = 'all';
       treeUnknownOnly.checked = false;
@@ -1093,6 +1114,133 @@
       return rows;
     }
 
+    function drawStructureOverlay() {
+      if (!overlayPreview) return;
+      const context = overlayCanvas.getContext('2d');
+      const width = overlayCanvas.width;
+      const height = overlayCanvas.height;
+      context.clearRect(0, 0, width, height);
+      context.drawImage(overlayPreview.image, 0, 0, width, height);
+      const observedIds = new Set(latestNodes.map(node => node.targetId));
+      for (const node of overlayVisibleNodes) {
+        const bbox = node.bbox;
+        if (!Array.isArray(bbox) || bbox.length !== 4) continue;
+        const x = bbox[0] * width;
+        const y = bbox[1] * height;
+        const boxWidth = (bbox[2] - bbox[0]) * width;
+        const boxHeight = (bbox[3] - bbox[1]) * height;
+        if (boxWidth <= 0 || boxHeight <= 0) continue;
+        const selected = node.targetId === renameTarget.value;
+        const observed = observedIds.has(node.targetId);
+        const color = selected ? '#6ea8fe' : node.excluded ? '#7f8ca5' : observed ? '#45d483' : '#ffb86b';
+        context.save();
+        context.lineWidth = selected ? 3 : 1.5;
+        context.strokeStyle = color;
+        context.fillStyle = selected ? 'rgba(110,168,254,0.14)' : observed ? 'rgba(69,212,131,0.08)' : 'rgba(255,184,107,0.10)';
+        context.setLineDash(node.excluded ? [5, 4] : []);
+        context.fillRect(x, y, boxWidth, boxHeight);
+        context.strokeRect(x, y, boxWidth, boxHeight);
+        context.fillStyle = color;
+        context.font = '20px sans-serif';
+        context.fillText(node.label || node.targetId, x + 3, Math.max(18, y - 5));
+        context.restore();
+      }
+      for (const region of overlayVisibleUnknowns) {
+        const bbox = region.bbox;
+        if (!Array.isArray(bbox) || bbox.length !== 4) continue;
+        const x = bbox[0] * width;
+        const y = bbox[1] * height;
+        const boxWidth = (bbox[2] - bbox[0]) * width;
+        const boxHeight = (bbox[3] - bbox[1]) * height;
+        if (boxWidth <= 0 || boxHeight <= 0) continue;
+        context.save();
+        context.lineWidth = 1.5;
+        context.strokeStyle = '#ff6b6b';
+        context.fillStyle = 'rgba(255,107,107,0.10)';
+        context.setLineDash([6, 4]);
+        context.fillRect(x, y, boxWidth, boxHeight);
+        context.strokeRect(x, y, boxWidth, boxHeight);
+        context.fillStyle = '#ff6b6b';
+        context.font = '20px sans-serif';
+        context.fillText(`Unknown: ${region.reason}`, x + 3, Math.max(18, y - 5));
+        context.restore();
+      }
+    }
+
+    async function loadOverlayPreview() {
+      const token = ++overlayPreviewToken;
+      overlayPreview = null;
+      overlayLastClick = null;
+      overlayStatus.textContent = '';
+      const context = overlayCanvas.getContext('2d');
+      context.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+      try {
+        const preview = await tauri.core.invoke('get_primary_frame_preview');
+        if (token !== overlayPreviewToken) return;
+        const image = new Image();
+        image.onload = () => {
+          if (token !== overlayPreviewToken) return;
+          const scale = Math.min(1, 768 / preview.width);
+          overlayCanvas.width = Math.max(1, Math.round(preview.width * scale));
+          overlayCanvas.height = Math.max(1, Math.round(preview.height * scale));
+          overlayPreview = { image, width: preview.width, height: preview.height };
+          drawStructureOverlay();
+        };
+        image.src = `data:image/png;base64,${preview.pngBase64}`;
+      } catch (error) {
+        if (token !== overlayPreviewToken) return;
+        overlayCanvas.width = 1;
+        overlayCanvas.height = 1;
+        setDynamicText(overlayStatus, `Overlay preview unavailable: ${error}`);
+      }
+    }
+
+    function overlayHitsAt(x, y) {
+      return overlayVisibleNodes
+        .filter(node => {
+          const bbox = node.bbox;
+          return Array.isArray(bbox) && bbox.length === 4
+            && x >= bbox[0] && x <= bbox[2] && y >= bbox[1] && y <= bbox[3];
+        })
+        .sort((left, right) => {
+          const leftArea = (left.bbox[2] - left.bbox[0]) * (left.bbox[3] - left.bbox[1]);
+          const rightArea = (right.bbox[2] - right.bbox[0]) * (right.bbox[3] - right.bbox[1]);
+          return leftArea - rightArea
+            || Number(right.zIndex || 0) - Number(left.zIndex || 0)
+            || left.targetId.localeCompare(right.targetId, 'en');
+        });
+    }
+
+    function selectOverlayTarget(event) {
+      if (!overlayPreview) {
+        setDynamicText(overlayStatus, 'Overlay preview is not ready.');
+        return;
+      }
+      const rect = overlayCanvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const x = (event.clientX - rect.left) / rect.width;
+      const y = (event.clientY - rect.top) / rect.height;
+      if (x < 0 || x > 1 || y < 0 || y > 1) return;
+      const hits = overlayHitsAt(x, y);
+      if (!hits.length) {
+        overlayLastClick = null;
+        setDynamicText(overlayStatus, 'No target at overlay point.');
+        return;
+      }
+      let index = 0;
+      if (overlayLastClick?.x === x && overlayLastClick?.y === y) {
+        const previous = hits.findIndex(node => node.targetId === overlayLastClick.targetId);
+        if (previous >= 0) index = (previous + 1) % hits.length;
+      }
+      const selected = hits[index];
+      overlayLastClick = { x, y, targetId: selected.targetId };
+      renameTarget.value = selected.targetId;
+      syncSelectedNodeEditor();
+      renderStructureNodes();
+      renameStatus.textContent = `Selected ${selected.targetId} for editing.`;
+      setDynamicText(overlayStatus, `Selected ${selected.targetId} via overlay (${index + 1}/${hits.length} overlapping).`);
+    }
+
     function renderStructureNodes() {
       const observedIds = new Set(latestNodes.map(node => node.targetId));
       const allTargets = [...latestNodes, ...latestDerived];
@@ -1170,6 +1318,9 @@
         const bbox = region.bbox.map(value => `${Math.round(value * 100)}%`).join(', ');
         return treeItem(`Unknown: ${region.reason}`, `${region.provenance} · bbox ${bbox}`);
       }));
+      overlayVisibleNodes = rows.map(row => row.node);
+      overlayVisibleUnknowns = unknowns;
+      drawStructureOverlay();
     }
 
     async function loadStructure() {
@@ -1189,6 +1340,7 @@
         syncSelectedNodeEditor();
         renderStructureNodes();
         structurePanel.hidden = false;
+        void loadOverlayPreview();
         await loadMasks();
       } catch (error) {
         resetStructure();
@@ -1237,9 +1389,14 @@
       syncSelectedNodeEditor();
       renderStructureNodes();
     });
-    treeQuery.addEventListener('input', renderStructureNodes);
-    treeProvenance.addEventListener('change', renderStructureNodes);
-    treeUnknownOnly.addEventListener('change', renderStructureNodes);
+    const applyStructureFilter = () => {
+      overlayLastClick = null;
+      renderStructureNodes();
+    };
+    treeQuery.addEventListener('input', applyStructureFilter);
+    treeProvenance.addEventListener('change', applyStructureFilter);
+    treeUnknownOnly.addEventListener('change', applyStructureFilter);
+    overlayCanvas.addEventListener('pointerdown', selectOverlayTarget);
     renameApply.addEventListener('click', async () => {
       if (!renameTarget.value) return;
       renameApply.disabled = true;
@@ -2038,6 +2195,8 @@
       'Load Into Editor': '载入编辑器', 'Create Child Version': '创建子版本',
       'Generate Candidates': '生成候选', 'Generate Model Candidates': '生成模型候选',
       'Import Model JSON': '导入模型 JSON', 'Observed Structure': '观察结构',
+      'Frozen Frame Overlay': '冻结帧叠加层',
+      'Click a target box to select it. Repeated clicks cycle overlapping targets.': '点击目标框进行选择；重复点击可循环选择重叠目标。',
       'All provenance': '全部来源', 'Unknown only': '仅未知区域',
       'Derived Mask Alpha Edit': '派生 Mask Alpha 编辑', 'Apply Alpha': '应用 Alpha',
       'Reset Mask': '重置 Mask', 'Rename': '重命名', 'Set Role': '设置角色',
@@ -2130,6 +2289,7 @@
       'Filter observed structure': '筛选观察结构',
       'Filter by provenance': '按来源筛选',
       'Show unknown regions only': '仅显示未知区域',
+      'Frozen frame overlay; click overlapping targets to cycle selection': '冻结帧叠加层；点击重叠目标可循环选择',
       'Unknown regions': '未知区域', 'User note': '用户备注', 'Z index': 'Z 顺序',
     };
     const ZH_STATUS_PREFIX = {
@@ -2221,6 +2381,10 @@
         [/^Rolled back to (.*); previous (.*); history (\d+) entries\.$/, '已回滚至 $1；上一版本 $2；历史 $3 条。'],
         [/^Release state active (.*); previous (.*); history (\d+) entries\.$/, '发布状态当前 $1；上一版本 $2；历史 $3 条。'],
         [/^Selected (.*) for editing\.$/, '已选择 $1 进行编辑。'],
+        [/^Overlay preview unavailable: (.*)$/, '叠加预览不可用：$1'],
+        [/^Overlay preview is not ready\.$/, '叠加预览尚未就绪。'],
+        [/^No target at overlay point\.$/, '叠加层该位置没有目标。'],
+        [/^Selected (.*) via overlay \((\d+)\/(\d+) overlapping\)\.$/, '已通过叠加层选择 $1（重叠 $2/$3）。'],
         [/^Showing (\d+)\/(\d+) target\(s\) and (\d+)\/(\d+) unknown region\(s\)\.$/, '显示 $1/$2 个目标与 $3/$4 个未知区域。'],
         [/^Renamed (.*); correction stored as user_provided.*$/, '已重命名 $1；修正以 user_provided 存入独立修正层。'],
         [/^Updated role for (.*) as user_provided\.$/, '已更新 $1 的角色为 user_provided。'],
