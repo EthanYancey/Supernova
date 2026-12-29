@@ -229,6 +229,7 @@ const tauri = {
       calls.push({ command, args });
       switch (command) {
         case 'get_capture_status': return captureView;
+        case 'clear_capture': return captureView;
         case 'get_autostart_enabled': return autostartEnabled;
         case 'set_ui_language': return null;
         case 'set_autostart_enabled': {
@@ -636,14 +637,17 @@ context.applyLanguage('zh-CN');
 check(el('pause').textContent === '暂停' && storage.get('supernova.ui.language') === 'zh-CN', 'Chinese language must translate controls and persist');
 check(lastCall('set_ui_language').args.language === 'zh-CN', 'Chinese language must update the native window title command');
 check(el('node-note').getAttribute('placeholder') === '追加用户备注' && el('project-dir').getAttribute('aria-label') === '本地项目目录', 'Chinese language must translate placeholders and aria labels');
+check(el('tree-query').getAttribute('placeholder') === '按标签、ID、角色、状态筛选' && el('tree-provenance').getAttribute('aria-label') === '按来源筛选', 'Chinese language must translate structure filter controls');
 el('ui-language').value = 'en';
 await el('ui-language').trigger('change');
 check(el('pause').textContent === 'Pause' && document.documentElement.lang === 'en', 'English language must restore source copy');
 check(lastCall('set_ui_language').args.language === 'en', 'English language must update the native window title command');
 check(el('node-note').getAttribute('placeholder') === 'Append user note', 'English language must restore placeholder copy');
+check(el('tree-query').getAttribute('placeholder') === 'Filter by label, ID, role, state' && el('tree-provenance').getAttribute('aria-label') === 'Filter by provenance', 'English language must restore structure filter copy');
 check(context.translateDynamicMessage('Saved revision 2: 4 asset(s)').startsWith('已保存版本 2'), 'dynamic success status must localize to Chinese');
 check(context.translateDynamicMessage('Save rejected: disk full') === '保存被拒绝：disk full', 'dynamic rejection prefix must localize while preserving technical detail');
 check(context.translateDynamicMessage('Revision 2 · current') === '版本 2 · 当前', 'dynamic revision options must localize to Chinese');
+check(context.translateDynamicMessage('Showing 1/5 target(s) and 1/2 unknown region(s).') === '显示 1/5 个目标与 1/2 个未知区域。', 'structure filter counts must localize to Chinese');
 context.applyLanguage('en');
 check(el('import-candidates').disabled === true, 'model proposal import must wait for an opened project');
 check(el('generate-model-candidates').disabled === true, 'local model generation must wait for an opened project');
@@ -855,6 +859,69 @@ check(lastCall('merge_structure_nodes').args.targetIds.join('|') === 'ax:save|ax
 check(lastCall('merge_structure_nodes').args.resultingId === 'merged:top', 'merge action must submit the result ID');
 check(el('merge-targets').value === '', 'merged targets must leave the checked set');
 check(rowTitles().includes('Merged top'), 'merged derived group must render after refresh');
+editorStructure = structureView;
+await context.loadStructure();
+
+editorStructure = {
+  ...structureView,
+  nodes: [
+    { ...node('Save', 'observed'), targetId: 'ax:save', parentId: null, role: 'button', state: 'enabled' },
+    { ...node('Options', 'inferred'), targetId: 'ax:options', parentId: 'ax:save', role: 'menu', state: null },
+    { ...node('Export', 'generated'), targetId: 'ax:export', parentId: 'ax:options', role: 'menuitem', state: 'visible' },
+    { ...node('Cancel', 'observed'), targetId: 'ax:cancel', parentId: null, role: 'button', state: 'disabled' },
+  ],
+  derivedNodes: [
+    { ...node('Grouped save', 'user_provided'), targetId: 'merged:group', parentId: 'ax:save', role: 'group', state: null, bbox: [0.1, 0.1, 0.5, 0.5] },
+  ],
+  unknowns: [
+    { unknownId: 'unknown-occluded', bbox: [0.1, 0.1, 0.2, 0.2], reason: 'occluded', relatedTargetIds: ['ax:save'], provenance: 'unknown', maskRef: 'assets/masks/u1.png' },
+    { unknownId: 'unknown-inaccessible', bbox: [0.3, 0.3, 0.4, 0.4], reason: 'inaccessible', relatedTargetIds: ['ax:cancel'], provenance: 'unknown', maskRef: 'assets/masks/u2.png' },
+  ],
+};
+await context.loadStructure();
+const filterReads = commandCount('get_latest_structure');
+const unknownTitles = () => el('unknown-list').children.map(row => row.children[0].textContent);
+const filterStatus = () => el('tree-filter-status').textContent;
+check(el('node-list').children.length === 5 && unknownTitles().length === 2, 'filter fixture must show every target and unknown region by default');
+check(filterStatus() === 'Showing 5/5 target(s) and 2/2 unknown region(s).', 'unfiltered structure must report full target and unknown counts');
+el('tree-query').value = 'CANCEL';
+await el('tree-query').trigger('input');
+check(rowTitles().join('|') === 'Cancel' && unknownTitles().join('|') === 'Unknown: inaccessible', 'label and related-target query must filter targets and unknown regions');
+check(filterStatus() === 'Showing 1/5 target(s) and 1/2 unknown region(s).', 'label filter must report narrowed counts');
+el('tree-query').value = 'VISIBLE';
+await el('tree-query').trigger('input');
+check(rowTitles().join('|') === 'Export' && unknownTitles().length === 0, 'state query must be case-insensitive and hide nonmatching unknowns');
+el('tree-query').value = 'menu';
+await el('tree-query').trigger('input');
+check(rowTitles().join('|') === 'Options|Export', 'role query must match role prefixes across hierarchy');
+el('tree-query').value = ' AX:OPT ';
+await el('tree-query').trigger('input');
+check(rowTitles().join('|') === 'Options', 'target ID query must trim whitespace and match case-insensitively');
+el('tree-query').value = '';
+el('tree-provenance').value = 'inferred';
+await el('tree-provenance').trigger('change');
+check(rowTitles().join('|') === 'Options' && unknownTitles().length === 0, 'provenance filter must isolate inferred targets');
+el('tree-provenance').value = 'unknown';
+await el('tree-provenance').trigger('change');
+check(el('node-list').children.length === 0 && unknownTitles().length === 2, 'unknown provenance filter must isolate unknown regions');
+el('tree-provenance').value = 'all';
+el('tree-query').value = 'OCCLUDED';
+el('tree-unknown-only').checked = true;
+await el('tree-unknown-only').trigger('change');
+check(el('node-list').children.length === 0 && unknownTitles().join('|') === 'Unknown: occluded', 'unknown-only filter must hide targets and match unknown reason');
+check(filterStatus() === 'Showing 0/5 target(s) and 1/2 unknown region(s).', 'unknown-only filter must report hidden target count');
+el('tree-query').value = '';
+el('tree-provenance').value = 'all';
+el('tree-unknown-only').checked = false;
+await el('tree-query').trigger('input');
+check(el('node-list').children.length === 5 && unknownTitles().length === 2, 'clearing filters must restore every target and unknown region');
+check(commandCount('get_latest_structure') === filterReads, 'structure filters must stay view-only without backend reload');
+el('tree-query').value = 'save';
+el('tree-provenance').value = 'observed';
+el('tree-unknown-only').checked = true;
+await el('clear').trigger('click');
+check(el('tree-query').value === '' && el('tree-provenance').value === 'all' && el('tree-unknown-only').checked === false, 'clearing capture must reset structure filters');
+check(el('tree-filter-status').textContent === '' && el('node-list').children.length === 0 && el('unknown-list').children.length === 0, 'clearing capture must clear filtered structure output');
 editorStructure = structureView;
 await context.loadStructure();
 

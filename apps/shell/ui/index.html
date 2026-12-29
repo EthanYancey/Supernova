@@ -86,10 +86,12 @@
     #mask-editor[hidden] { display: none; }
     #mask-editor h3 { margin: 0 0 8px; font-size: 14px; }
     #rename-editor { margin: 0 0 8px; padding: 12px; border: 1px solid #34405a; border-radius: 10px; background: #171d29; }
-    #rename-target, #rename-label, #node-role, #node-state, #node-parent, #node-z, #node-note, #geom-x-min, #geom-y-min, #geom-x-max, #geom-y-max, #merge-targets, #merge-result, #merge-label, #split-ids { box-sizing: border-box; padding: 6px; border: 1px solid #4a5b7a; border-radius: 6px; background: #10131a; color: inherit; }
+    #rename-target, #rename-label, #node-role, #node-state, #node-parent, #node-z, #node-note, #geom-x-min, #geom-y-min, #geom-x-max, #geom-y-max, #merge-targets, #merge-result, #merge-label, #split-ids, #tree-query, #tree-provenance { box-sizing: border-box; padding: 6px; border: 1px solid #4a5b7a; border-radius: 6px; background: #10131a; color: inherit; }
     #rename-target { width: 100%; margin-bottom: 6px; }
     .node-row { display: flex; gap: 6px; margin-top: 6px; }
     #rename-label, #node-role, #node-state, #node-parent, #node-z, #node-note, #geom-x-min, #geom-y-min, #geom-x-max, #geom-y-max, #merge-targets, #merge-result, #merge-label, #split-ids { flex: 1; min-width: 0; }
+    #tree-query, #tree-provenance { flex: 1; min-width: 0; }
+    #tree-filter-status { margin: 6px 0 8px; font-size: 12px; color: #9eabc1; }
     #rename-status { margin: 8px 0 0; font-size: 12px; color: #9eabc1; }
     #mask-select { width: 100%; margin-bottom: 8px; }
     .mask-fields { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
@@ -289,6 +291,19 @@
     <section id="structure" aria-label="Latest observed structure" hidden>
       <h2>Observed Structure</h2>
       <p id="structure-summary"></p>
+      <div class="node-row">
+        <input id="tree-query" type="search" placeholder="Filter by label, ID, role, state" aria-label="Filter observed structure">
+        <select id="tree-provenance" aria-label="Filter by provenance">
+          <option value="all">All provenance</option>
+          <option value="observed">observed</option>
+          <option value="user_provided">user_provided</option>
+          <option value="inferred">inferred</option>
+          <option value="generated">generated</option>
+          <option value="unknown">unknown</option>
+        </select>
+      </div>
+      <label class="merge-check"><input id="tree-unknown-only" type="checkbox" aria-label="Show unknown regions only"><span>Unknown only</span></label>
+      <p id="tree-filter-status" role="status"></p>
       <div id="rename-editor">
         <select id="rename-target" aria-label="Observed target to rename"></select>
         <div class="node-row">
@@ -500,6 +515,11 @@
     const releaseStateStatus = document.querySelector('#release-state-status');
     const structurePanel = document.querySelector('#structure');
     const structureSummary = document.querySelector('#structure-summary');
+    const treeQuery = document.querySelector('#tree-query');
+    const treeProvenance = document.querySelector('#tree-provenance');
+    const treeUnknownOnly = document.querySelector('#tree-unknown-only');
+    const treeFilterStatus = document.querySelector('#tree-filter-status');
+    treeProvenance.value = 'all';
     const nodeList = document.querySelector('#node-list');
     const unknownList = document.querySelector('#unknown-list');
     const maskEditor = document.querySelector('#mask-editor');
@@ -542,6 +562,7 @@
     const renameStatus = document.querySelector('#rename-status');
     let latestNodes = [];
     let latestDerived = [];
+    let latestUnknowns = [];
     let latestReplay = null;
     let openedProjectDir = '';
     let editorLoaded = false;
@@ -870,12 +891,17 @@
       structureSummary.textContent = '';
       nodeList.replaceChildren();
       unknownList.replaceChildren();
+      treeQuery.value = '';
+      treeProvenance.value = 'all';
+      treeUnknownOnly.checked = false;
+      treeFilterStatus.textContent = '';
       maskEditor.hidden = true;
       maskSelect.replaceChildren();
       maskStatus.textContent = '';
       renameTarget.replaceChildren();
       latestNodes = [];
       latestDerived = [];
+      latestUnknowns = [];
       renameLabel.value = '';
       nodeRole.value = '';
       nodeState.value = '';
@@ -1047,7 +1073,20 @@
       const validIds = new Set(allTargets.map(node => node.targetId));
       selectedMergeTargets = new Set(parseIds(mergeTargets.value).filter(id => validIds.has(id)));
       mergeTargets.value = allTargets.map(node => node.targetId).filter(id => selectedMergeTargets.has(id)).join(', ');
-      nodeList.replaceChildren(...orderedStructureRows(allTargets).map(({ node, depth, hasChildren }) => {
+      const query = treeQuery.value.trim().toLowerCase();
+      const provenance = treeProvenance.value || 'all';
+      const unknownOnly = treeUnknownOnly.checked;
+      const textMatches = (...values) => !query || values.some(value => String(value ?? '').toLowerCase().includes(query));
+      const rows = unknownOnly ? [] : orderedStructureRows(allTargets).filter(({ node }) => (
+        (provenance === 'all' || node.provenance === provenance)
+        && textMatches(node.label, node.targetId, node.role, node.state)
+      ));
+      const unknowns = latestUnknowns.filter(region => (
+        (provenance === 'all' || region.provenance === provenance)
+        && (textMatches(region.reason, region.unknownId) || region.relatedTargetIds?.some(id => textMatches(id)))
+      ));
+      setDynamicText(treeFilterStatus, `Showing ${rows.length}/${allTargets.length} target(s) and ${unknowns.length}/${latestUnknowns.length} unknown region(s).`);
+      nodeList.replaceChildren(...rows.map(({ node, depth, hasChildren }) => {
         const title = node.label || node.role || node.targetId;
         const geometry = node.bbox ? ` · bbox ${node.bbox.map(value => `${Math.round(value * 100)}%`).join(', ')}` : '';
         const meta = observedIds.has(node.targetId)
@@ -1101,6 +1140,10 @@
         item.append(actions);
         return item;
       }));
+      unknownList.replaceChildren(...unknowns.map(region => {
+        const bbox = region.bbox.map(value => `${Math.round(value * 100)}%`).join(', ');
+        return treeItem(`Unknown: ${region.reason}`, `${region.provenance} · bbox ${bbox}`);
+      }));
     }
 
     async function loadStructure() {
@@ -1108,6 +1151,7 @@
         const structure = await tauri.core.invoke('get_latest_structure');
         latestNodes = structure.nodes;
         latestDerived = structure.derivedNodes;
+        latestUnknowns = structure.unknowns;
         structureSummary.textContent = `${structure.engineVersion} · evidence ${structure.evidenceId}`;
         const allTargets = [...structure.nodes, ...structure.derivedNodes];
         renameTarget.replaceChildren(...allTargets.map(node => {
@@ -1118,10 +1162,6 @@
         }));
         syncSelectedNodeEditor();
         renderStructureNodes();
-        unknownList.replaceChildren(...structure.unknowns.map(region => {
-          const bbox = region.bbox.map(value => `${Math.round(value * 100)}%`).join(', ');
-          return treeItem(`Unknown: ${region.reason}`, `${region.provenance} · bbox ${bbox}`);
-        }));
         structurePanel.hidden = false;
         await loadMasks();
       } catch (error) {
@@ -1171,6 +1211,9 @@
       syncSelectedNodeEditor();
       renderStructureNodes();
     });
+    treeQuery.addEventListener('input', renderStructureNodes);
+    treeProvenance.addEventListener('change', renderStructureNodes);
+    treeUnknownOnly.addEventListener('change', renderStructureNodes);
     renameApply.addEventListener('click', async () => {
       if (!renameTarget.value) return;
       renameApply.disabled = true;
@@ -1948,6 +1991,7 @@
       'Load Into Editor': '载入编辑器', 'Create Child Version': '创建子版本',
       'Generate Candidates': '生成候选', 'Generate Model Candidates': '生成模型候选',
       'Import Model JSON': '导入模型 JSON', 'Observed Structure': '观察结构',
+      'All provenance': '全部来源', 'Unknown only': '仅未知区域',
       'Derived Mask Alpha Edit': '派生 Mask Alpha 编辑', 'Apply Alpha': '应用 Alpha',
       'Reset Mask': '重置 Mask', 'Rename': '重命名', 'Set Role': '设置角色',
       'Set State': '设置状态', 'Set Parent': '设置父级', 'Set Z': '设置 Z',
@@ -2028,6 +2072,10 @@
       'Context search query': '上下文搜索关键词',
       'Search task ID or title': '搜索任务 ID 或标题',
       'Context search results': '上下文搜索结果',
+      'Filter by label, ID, role, state': '按标签、ID、角色、状态筛选',
+      'Filter observed structure': '筛选观察结构',
+      'Filter by provenance': '按来源筛选',
+      'Show unknown regions only': '仅显示未知区域',
       'Unknown regions': '未知区域', 'User note': '用户备注', 'Z index': 'Z 顺序',
     };
     const ZH_STATUS_PREFIX = {
@@ -2114,6 +2162,7 @@
         [/^Rolled back to (.*); previous (.*); history (\d+) entries\.$/, '已回滚至 $1；上一版本 $2；历史 $3 条。'],
         [/^Release state active (.*); previous (.*); history (\d+) entries\.$/, '发布状态当前 $1；上一版本 $2；历史 $3 条。'],
         [/^Selected (.*) for editing\.$/, '已选择 $1 进行编辑。'],
+        [/^Showing (\d+)\/(\d+) target\(s\) and (\d+)\/(\d+) unknown region\(s\)\.$/, '显示 $1/$2 个目标与 $3/$4 个未知区域。'],
         [/^Renamed (.*); correction stored as user_provided.*$/, '已重命名 $1；修正以 user_provided 存入独立修正层。'],
         [/^Updated role for (.*) as user_provided\.$/, '已更新 $1 的角色为 user_provided。'],
         [/^Updated state for (.*) as user_provided\.$/, '已更新 $1 的状态为 user_provided。'],
