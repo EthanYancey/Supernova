@@ -620,6 +620,23 @@ struct ContextBundleVerificationView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct ContextVerificationFailure {
+    task_id: String,
+    error: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ContextIndexVerificationView {
+    context_root: String,
+    index_path: String,
+    indexed: usize,
+    verified: usize,
+    failures: Vec<ContextVerificationFailure>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ProjectExportVerificationView {
     manifest_path: String,
     task_id: String,
@@ -2867,6 +2884,46 @@ fn verify_context_task_snapshot(
     })
 }
 
+fn verify_context_index_snapshot(
+    context_root: &Path,
+) -> Result<ContextIndexVerificationView, String> {
+    const MAX_INDEX_BYTES: u64 = 4 * 1024 * 1024;
+    let index_path = context_root
+        .join(CONTEXT_ROOT_NAME)
+        .join(TASKS_DIRECTORY)
+        .join("index.json");
+    let metadata = std::fs::metadata(&index_path)
+        .map_err(|error| format!("context index is unavailable: {error}"))?;
+    if metadata.len() > MAX_INDEX_BYTES {
+        return Err("context index exceeds 4 MiB limit".into());
+    }
+    let bytes = std::fs::read(&index_path)
+        .map_err(|error| format!("context index read failed: {error}"))?;
+    if bytes.len() as u64 > MAX_INDEX_BYTES {
+        return Err("context index exceeds 4 MiB limit".into());
+    }
+    let index: supernova_context_bridge::TaskIndex = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("context index is invalid: {error}"))?;
+    let mut verified = 0usize;
+    let mut failures = Vec::new();
+    for entry in &index.tasks {
+        match verify_context_task_snapshot(context_root, entry.task_id.as_str()) {
+            Ok(_) => verified += 1,
+            Err(error) => failures.push(ContextVerificationFailure {
+                task_id: entry.task_id.to_string(),
+                error,
+            }),
+        }
+    }
+    Ok(ContextIndexVerificationView {
+        context_root: context_root.to_string_lossy().into_owned(),
+        index_path: index_path.to_string_lossy().into_owned(),
+        indexed: index.tasks.len(),
+        verified,
+        failures,
+    })
+}
+
 fn project_dir_from_input(project_dir: &str) -> Result<&Path, String> {
     let project_dir = project_dir.trim();
     if project_dir.is_empty() {
@@ -3189,6 +3246,15 @@ fn verify_context_task(
         return Err("context directory must not be empty".into());
     }
     verify_context_task_snapshot(Path::new(context_root), &task_id)
+}
+
+#[tauri::command]
+fn verify_context_index(context_root: String) -> Result<ContextIndexVerificationView, String> {
+    let context_root = context_root.trim();
+    if context_root.is_empty() {
+        return Err("context directory must not be empty".into());
+    }
+    verify_context_index_snapshot(Path::new(context_root))
 }
 
 #[tauri::command]
@@ -4993,6 +5059,7 @@ fn main() {
             publish_project_context,
             search_context_directory,
             verify_context_task,
+            verify_context_index,
             verify_project_export,
             verify_project_history,
             import_project_bundle,
@@ -6019,7 +6086,7 @@ mod tests {
             error.contains("context bundle asset size mismatch"),
             "{error}"
         );
-        std::fs::write(markdown_path, original_markdown).unwrap();
+        std::fs::write(markdown_path, &original_markdown).unwrap();
         assert_eq!(
             verify_context_task_snapshot(&context_root, "task_save")
                 .unwrap()
@@ -6030,6 +6097,26 @@ mod tests {
             verify_context_task_snapshot(&context_root, "task_missing")
                 .unwrap_err()
                 .contains("manifest is unavailable")
+        );
+        let index_verified = verify_context_index_snapshot(&context_root).unwrap();
+        assert_eq!(index_verified.indexed, 1);
+        assert_eq!(index_verified.verified, 1);
+        assert!(index_verified.failures.is_empty());
+        let mut corrupt_markdown = original_markdown.clone();
+        corrupt_markdown.push(b'!');
+        std::fs::write(markdown_path, corrupt_markdown).unwrap();
+        let failed_index = verify_context_index_snapshot(&context_root).unwrap();
+        assert_eq!(failed_index.indexed, 1);
+        assert_eq!(failed_index.verified, 0);
+        assert_eq!(failed_index.failures.len(), 1);
+        assert_eq!(failed_index.failures[0].task_id, "task_save");
+        assert!(failed_index.failures[0].error.contains("size mismatch"));
+        std::fs::write(markdown_path, original_markdown).unwrap();
+        assert_eq!(
+            verify_context_index_snapshot(&context_root)
+                .unwrap()
+                .verified,
+            1
         );
 
         let imported_dir = temp.path().join("imported-project");

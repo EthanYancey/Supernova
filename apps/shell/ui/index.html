@@ -281,6 +281,7 @@
       <div class="node-row">
         <input id="context-query" type="text" placeholder="Search task ID or title" aria-label="Context search query">
         <button id="search-context" type="button">Search Context</button>
+        <button id="verify-context-index" type="button">Verify Index</button>
       </div>
       <ul id="context-results" aria-label="Context search results"></ul>
       <p id="context-status" role="status"></p>
@@ -467,6 +468,7 @@
     const publishContext = document.querySelector('#publish-context');
     const contextQuery = document.querySelector('#context-query');
     const searchContextButton = document.querySelector('#search-context');
+    const verifyContextIndexButton = document.querySelector('#verify-context-index');
     const contextResults = document.querySelector('#context-results');
     const contextStatus = document.querySelector('#context-status');
     const exportPanel = document.querySelector('#export-panel');
@@ -1770,6 +1772,23 @@
         searchContextButton.disabled = false;
       }
     });
+    verifyContextIndexButton.addEventListener('click', async () => {
+      const root = contextRoot.value.trim();
+      if (!root) {
+        contextStatus.textContent = 'Enter a local context directory before verifying the index.';
+        return;
+      }
+      verifyContextIndexButton.disabled = true;
+      try {
+        const result = await tauri.core.invoke('verify_context_index', { contextRoot: root });
+        const firstFailure = result.failures.length ? ` First failure: ${result.failures[0].taskId}: ${result.failures[0].error}.` : '';
+        contextStatus.textContent = `Verified ${result.verified}/${result.indexed} indexed context task(s).${firstFailure}`;
+      } catch (error) {
+        contextStatus.textContent = `Context index verification rejected: ${error}`;
+      } finally {
+        verifyContextIndexButton.disabled = false;
+      }
+    });
     exportBundle.addEventListener('click', async () => {
       if (!openedProjectDir || !exportContract.value) return;
       const outputDir = exportOutput.value.trim();
@@ -1942,6 +1961,7 @@
       'Publish Context': '发布到上下文目录',
       'Search Context': '搜索上下文目录',
       'Verify': '校验',
+      'Verify Index': '校验索引',
       'Preview Draft': '预览草稿', 'Save Draft': '保存草稿',
       'Approve & Save': '批准并保存', 'Portable Export': '便携导出',
       'Export Bundle': '导出 Bundle', 'Verify Export': '校验导出',
@@ -2020,6 +2040,7 @@
       'Context publish': '上下文发布',
       'Context search': '上下文搜索',
       'Context verification': '上下文件校验',
+      'Context index verification': '上下文索引校验',
       'Clipboard copy': '剪贴板复制', 'Release verification': '发布校验', 'Mask paint': 'Mask 绘制',
       'Release stage': '发布暂存', 'Release rollback': '发布回滚', 'Release state': '发布状态',
       'Mask reset': 'Mask 重置', 'Alpha edit': 'Alpha 编辑', 'Rename': '重命名', 'Edit': '编辑',
@@ -2078,8 +2099,11 @@
         [/^Published (.*) \((.*)\) to (.*)\. Index: (.*)\. Reference: (.*)$/, '已发布 $1（证据 $2）至 $3。索引：$4。引用：$5'],
         [/^Enter a local context directory before publishing\.$/, '发布前请输入本地上下文目录。'],
         [/^Enter a local context directory before searching\.$/, '搜索前请输入本地上下文目录。'],
+        [/^Enter a local context directory before verifying the index\.$/, '校验索引前请输入本地上下文目录。'],
         [/^Found (\d+) of (\d+) indexed task\(s\) for "(.*)"\.$/, '匹配 "$3"：找到 $1 / $2 个索引任务。'],
         [/^Verified context task (.*): (\d+) file\(s\) at (.*)\. Manifest: (.*)$/, '已校验上下文件 $1：$2 个文件，目录 $3。Manifest：$4'],
+        [/^Verified (\d+)\/(\d+) indexed context task\(s\)\.$/, '已校验 $1/$2 个索引上下文任务。'],
+        [/^Verified (\d+)\/(\d+) indexed context task\(s\)\. First failure: (.*?): (.*)\.$/, '已校验 $1/$2 个索引上下文任务。首个失败：$3：$4。'],
         [/^Verified (\d+) file\(s\) for (.*) · (.*) · (.*)$/, '已校验 $1 个文件：任务 $2 · 证据 $3 · $4'],
         [/^Verified Supernova (.*) for (.*) \((.*)\); update (.*) is newer than current (.*)\..*$/, '已验证 Supernova $1（$3 / $2）：更新 $4 高于当前 $5。'],
         [/^Verified Supernova (.*) for (.*) \((.*)\); no newer version.*$/, '已验证 Supernova $1（$3 / $2）：没有高于当前版本的新版本。'],

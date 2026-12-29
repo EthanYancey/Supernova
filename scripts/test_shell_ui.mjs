@@ -221,6 +221,8 @@ let modelCandidateError = '';
 let contextPublishError = '';
 let contextSearchError = '';
 let contextVerifyError = '';
+let contextIndexError = '';
+let contextIndexFailure = false;
 const tauri = {
   core: {
     async invoke(command, args = {}) {
@@ -471,6 +473,16 @@ const tauri = {
             bundleDir: `${args.contextRoot}/.supernova/tasks/${args.taskId}`,
             manifestPath: `${args.contextRoot}/.supernova/tasks/${args.taskId}/manifest.json`,
             files: 6,
+          };
+        }
+        case 'verify_context_index': {
+          if (contextIndexError) throw new Error(contextIndexError);
+          return {
+            contextRoot: args.contextRoot,
+            indexPath: `${args.contextRoot}/.supernova/tasks/index.json`,
+            indexed: 1,
+            verified: contextIndexFailure ? 0 : 1,
+            failures: contextIndexFailure ? [{ taskId: 'task_save', error: 'context bundle asset hash mismatch: task.md' }] : [],
           };
         }
         case 'generate_project_candidates': {
@@ -1017,6 +1029,17 @@ await verifyContextButton.trigger('click');
 check(el('context-status').textContent.includes('Context verification rejected: Error: context bundle asset hash mismatch'), 'context verification failure must render explicit error');
 check(verifyContextButton.disabled === false, 'failed context verification must re-enable retry');
 contextVerifyError = '';
+await el('verify-context-index').trigger('click');
+check(lastCall('verify_context_index').args.contextRoot === '/selected/context' && el('context-status').textContent.includes('Verified 1/1 indexed context task(s).'), 'context index verification must render complete success');
+contextIndexFailure = true;
+await el('verify-context-index').trigger('click');
+check(el('context-status').textContent.includes('Verified 0/1 indexed context task(s). First failure: task_save: context bundle asset hash mismatch: task.md.'), 'context index verification must aggregate first failure');
+check(el('verify-context-index').disabled === false, 'partial index failure must re-enable retry');
+contextIndexError = 'context index is invalid';
+await el('verify-context-index').trigger('click');
+check(el('context-status').textContent.includes('Context index verification rejected: Error: context index is invalid') && el('verify-context-index').disabled === false, 'invalid index must render explicit error and re-enable');
+contextIndexError = '';
+contextIndexFailure = false;
 contextSearchError = 'context index is invalid';
 await el('search-context').trigger('click');
 check(el('context-results').children.length === 0 && el('context-status').textContent.includes('Context search rejected: Error: context index is invalid'), 'context search failure must clear stale results and show error');
